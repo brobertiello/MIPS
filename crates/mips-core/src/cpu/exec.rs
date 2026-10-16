@@ -228,13 +228,13 @@ pub(crate) fn execute(
         Lh => {
             let a = ea(rs, ins);
             *access = Some(MemAccess { addr: a, size: 2, store: false });
-            let v = mem.load_u16(a).map_err(mem_exception)?;
+            let v = mem.load_u16(a).map_err(halfword_exception)?;
             cpu.set_reg(ins.rt(), v as i16 as i32 as u32);
         }
         Lhu => {
             let a = ea(rs, ins);
             *access = Some(MemAccess { addr: a, size: 2, store: false });
-            let v = mem.load_u16(a).map_err(mem_exception)?;
+            let v = mem.load_u16(a).map_err(halfword_exception)?;
             cpu.set_reg(ins.rt(), v as u32);
         }
         Lw => {
@@ -253,13 +253,13 @@ pub(crate) fn execute(
         Lwl => {
             let a = ea(rs, ins);
             *access = Some(MemAccess { addr: a & !3, size: 4, store: false });
-            let word = mem.load_u32(a & !3).map_err(mem_exception)?;
+            let word = mem.load_u32(a & !3).map_err(|e| mem_exception(MemError { addr: a, ..e }))?;
             cpu.set_reg(ins.rt(), lwl_merge(rt, word, a & 3));
         }
         Lwr => {
             let a = ea(rs, ins);
             *access = Some(MemAccess { addr: a & !3, size: 4, store: false });
-            let word = mem.load_u32(a & !3).map_err(mem_exception)?;
+            let word = mem.load_u32(a & !3).map_err(|e| mem_exception(MemError { addr: a, ..e }))?;
             cpu.set_reg(ins.rt(), lwr_merge(rt, word, a & 3));
         }
 
@@ -272,7 +272,7 @@ pub(crate) fn execute(
         Sh => {
             let a = ea(rs, ins);
             *access = Some(MemAccess { addr: a, size: 2, store: true });
-            mem.store_u16(a, rt as u16).map_err(mem_exception)?;
+            mem.store_u16(a, rt as u16).map_err(halfword_exception)?;
         }
         Sw => {
             let a = ea(rs, ins);
@@ -286,7 +286,7 @@ pub(crate) fn execute(
             // rt into bytes 0..=b of the aligned word, where b = a & 3.
             let b = a & 3;
             let bytes = (rt >> (8 * (3 - b))).to_le_bytes();
-            store_partial(mem, a & !3, &bytes[..=b as usize])?;
+            store_partial(mem, a & !3, &bytes[..=b as usize], a)?;
         }
         Swr => {
             let a = ea(rs, ins);
@@ -295,7 +295,7 @@ pub(crate) fn execute(
             // rt into bytes b..=3 of the aligned word.
             let b = a & 3;
             let bytes = rt.to_le_bytes();
-            store_partial(mem, a, &bytes[..(4 - b) as usize])?;
+            store_partial(mem, a, &bytes[..(4 - b) as usize], a)?;
         }
         Sc => {
             let a = ea(rs, ins);
@@ -365,10 +365,17 @@ fn ea(base: u32, ins: Instr) -> u32 {
     base.wrapping_add(ins.simm() as u32)
 }
 
-/// Convert a memory fault into the exception it raises (AdEL / AdES with BadVAddr).
+/// Convert a memory fault of a word (or byte) access into the exception it
+/// raises (AdEL / AdES with BadVAddr).
 #[cold]
 pub(crate) fn mem_exception(e: MemError) -> Exception {
     Exception::with_addr(e.cause(), e.addr, e.message())
+}
+
+/// [`mem_exception`] for a halfword access (the message names the halfword boundary).
+#[cold]
+fn halfword_exception(e: MemError) -> Exception {
+    Exception::with_addr(e.cause(), e.addr, e.message_for_size(2))
 }
 
 /// The error a word store to `addr` would produce (used by a failing `sc`).
@@ -480,14 +487,15 @@ pub(crate) fn lwr_merge(reg: u32, word: u32, b: u32) -> u32 {
 
 /// Store `bytes` at consecutive addresses starting at `addr` (all within one
 /// aligned word), using the widest naturally aligned accesses so that a
-/// full-word store to a device register is a single write.
-fn store_partial(mem: &mut Memory, addr: u32, bytes: &[u8]) -> Result<(), Exception> {
+/// full-word store to a device register is a single write. A fault is
+/// reported at `ea`, the effective address of the `swl`/`swr` (BadVAddr).
+fn store_partial(mem: &mut Memory, addr: u32, bytes: &[u8], ea: u32) -> Result<(), Exception> {
     match bytes.len() {
         4 => mem.store_u32(addr, u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
         2 if addr.is_multiple_of(2) => mem.store_u16(addr, u16::from_le_bytes([bytes[0], bytes[1]])),
         _ => bytes.iter().enumerate().try_for_each(|(i, &b)| mem.store_u8(addr + i as u32, b)),
     }
-    .map_err(mem_exception)
+    .map_err(|e| mem_exception(MemError { addr: ea, ..e }))
 }
 
 /// `mfc0`: BadVAddr, Status, Cause and EPC are modelled; other registers read 0.
@@ -502,13 +510,22 @@ fn read_cp0(cpu: &CpuState, n: usize) -> u32 {
 /// `mtc0`: Status and EPC are fully writable; only the software-interrupt
 /// bits (8–9) of Cause are writable; BadVAddr is read-only; other register
 /// numbers are ignored.
-fn write_cp0(cpu: &mut CpuState, mem: &Memory, n: usize, value: u32) {
+///
+/// Bits 8–9 are also the keyboard and display lines, so `mfc0` reads them as
+/// set while a device interrupts. Writing such a bit back (a handler that
+/// saves and restores Cause) does not create a software request: a bit that
+/// a device currently drives is only kept if it was already latched. This is
+/// what makes Cause read-modify-write handlers work as they do in MARS,
+/// which has no software interrupts at all.
+pub(crate) fn write_cp0(cpu: &mut CpuState, mem: &Memory, n: usize, value: u32) {
     match n {
         CP0_STATUS | CP0_EPC => cpu.cp0[n] = value,
         CP0_CAUSE => {
-            let sw = value & SW_INTERRUPT_BITS;
-            cpu.cp0[SW_INTERRUPT_LATCH] = sw;
             let lines = mem.devices.interrupt_lines() & cause::IP_MASK;
+            let driven = lines & SW_INTERRUPT_BITS;
+            let latched = cpu.cp0[SW_INTERRUPT_LATCH];
+            let sw = (value & SW_INTERRUPT_BITS & !driven) | (value & driven & latched);
+            cpu.cp0[SW_INTERRUPT_LATCH] = sw;
             cpu.cp0[CP0_CAUSE] = (cpu.cp0[CP0_CAUSE] & !cause::IP_MASK) | sw | lines;
         }
         _ => {}

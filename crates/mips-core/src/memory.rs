@@ -6,12 +6,12 @@
 //!   registers to [`Devices`]. They are what the CPU and syscalls use.
 //! * `peek_*` / `poke_*` are side-effect-free debug accessors for the GUI.
 //! * Between [`Memory::begin_log`] and [`Memory::end_log`] every byte written
-//!   is journaled (address + old value), and the device state is snapshotted
-//!   before its first mutation, so a step can be undone exactly.
+//!   is journaled (address + old value), and the device state is saved
+//!   ([`DeviceUndo`]) before its first mutation, so a step can be undone exactly.
 
 use crate::exceptions::ExceptionCause;
 use crate::layout::{Segment, TEXT_BASE};
-use crate::mmio::Devices;
+use crate::mmio::{DeviceUndo, Devices};
 use std::collections::HashMap;
 
 pub const PAGE_BITS: u32 = 12;
@@ -42,15 +42,35 @@ impl MemError {
         if self.store { ExceptionCause::AddressStore } else { ExceptionCause::AddressLoad }
     }
 
+    /// The message for a word access (or a byte access, which is never
+    /// misaligned), worded as in MARS, e.g. "fetch address not aligned on
+    /// word boundary 0x10010002". Use [`MemError::message_for_size`] for
+    /// halfword and doubleword accesses.
     pub fn message(&self) -> String {
-        let kind = if self.store { "store" } else { "load" };
+        self.message_for_size(4)
+    }
+
+    /// The message for an access of `size` bytes (1, 2, 4 or 8), worded as in
+    /// MARS: "fetch address not aligned on halfword boundary 0x…" (loads and
+    /// instruction fetches) or "store address not aligned on … boundary 0x…",
+    /// "address out of range 0x…" below the text segment, and "store to text
+    /// segment address 0x… is not allowed (turn on self-modifying code)".
+    pub fn message_for_size(&self, size: u32) -> String {
+        let a = self.addr;
         match self.fault {
-            MemFault::Misaligned => format!("{kind} address 0x{:08x} is not aligned to the access size", self.addr),
-            MemFault::Reserved => format!("{kind} address 0x{:08x} is out of range (reserved memory)", self.addr),
-            MemFault::ReadOnlyText => format!(
-                "cannot store to text segment address 0x{:08x} (enable self-modifying code in settings)",
-                self.addr
-            ),
+            MemFault::Misaligned => {
+                let kind = if self.store { "store" } else { "fetch" };
+                let unit = match size {
+                    2 => "halfword",
+                    8 => "doubleword",
+                    _ => "word",
+                };
+                format!("{kind} address not aligned on {unit} boundary 0x{a:08x}")
+            }
+            MemFault::Reserved => format!("address out of range 0x{a:08x}"),
+            MemFault::ReadOnlyText => {
+                format!("store to text segment address 0x{a:08x} is not allowed (turn on self-modifying code)")
+            }
         }
     }
 }
@@ -63,7 +83,7 @@ pub struct MemUndo {
     /// `(address, previous byte)` in write order.
     pub bytes: Vec<(u32, u8)>,
     /// Device state before its first mutation during the step.
-    pub devices: Option<Box<Devices>>,
+    pub devices: Option<Box<DeviceUndo>>,
 }
 
 impl MemUndo {
@@ -149,7 +169,7 @@ impl Memory {
 
     fn snapshot_devices(&mut self) {
         if self.logging && self.log.devices.is_none() {
-            self.log.devices = Some(Box::new(self.devices.clone()));
+            self.log.devices = Some(Box::new(self.devices.undo_point()));
         }
     }
 
@@ -199,7 +219,7 @@ impl Memory {
             self.raw_write(addr, old);
         }
         if let Some(d) = undo.devices {
-            self.devices = *d;
+            self.devices.restore(*d);
         }
         self.generation += 1;
     }
@@ -219,9 +239,16 @@ impl Memory {
         Ok(())
     }
 
+    /// Only an access that includes byte 0 of a register counts as an access
+    /// to the register (MARS reacts to the register's own address only), so
+    /// reading bytes 1-3 of the receiver data register leaves the key there.
     fn device_read(&mut self, addr: u32, size: u32) -> u32 {
-        self.snapshot_devices();
-        let word = self.devices.read(addr & !3);
+        let word = if addr & 3 == 0 {
+            self.snapshot_devices();
+            self.devices.read(addr)
+        } else {
+            self.devices.peek(addr & !3)
+        };
         let shift = (addr & 3) * 8;
         match size {
             1 => (word >> shift) & 0xFF,
@@ -241,7 +268,12 @@ impl Memory {
                 (self.devices.peek(word_addr) & !mask) | ((value << shift) & mask)
             }
         };
-        self.devices.write(word_addr, merged);
+        if addr & 3 == 0 {
+            self.devices.write_journaled(word_addr, merged, self.log.devices.as_deref_mut());
+        } else {
+            // sb/sh to bytes 1-3: no side effects (see `device_read`).
+            self.devices.write_upper_bytes(word_addr, merged);
+        }
         self.generation += 1;
     }
 
@@ -484,6 +516,37 @@ mod tests {
         assert_eq!(m.store_u32(TEXT_BASE, 1).unwrap_err().fault, MemFault::ReadOnlyText);
         m.allow_text_write = true;
         assert!(m.store_u32(TEXT_BASE, 1).is_ok());
+    }
+
+    #[test]
+    fn fault_messages_follow_mars() {
+        let mut m = Memory::new();
+        let message = |r: Result<(), MemError>| r.unwrap_err().message();
+        assert_eq!(
+            m.load_u32(DATA_BASE + 2).unwrap_err().message(),
+            "fetch address not aligned on word boundary 0x10010002"
+        );
+        assert_eq!(
+            m.load_u16(DATA_BASE + 1).unwrap_err().message_for_size(2),
+            "fetch address not aligned on halfword boundary 0x10010001"
+        );
+        assert_eq!(message(m.store_u32(DATA_BASE + 2, 0)), "store address not aligned on word boundary 0x10010002");
+        assert_eq!(
+            m.store_u16(DATA_BASE + 3, 0).unwrap_err().message_for_size(2),
+            "store address not aligned on halfword boundary 0x10010003"
+        );
+        assert_eq!(
+            m.fetch(TEXT_BASE + 1).unwrap_err().message(),
+            "fetch address not aligned on word boundary 0x00400001"
+        );
+        assert_eq!(m.load_u8(0).unwrap_err().message(), "address out of range 0x00000000");
+        assert_eq!(message(m.store_u8(0x10, 0)), "address out of range 0x00000010");
+        assert_eq!(
+            message(m.store_u8(TEXT_BASE, 0)),
+            "store to text segment address 0x00400000 is not allowed (turn on self-modifying code)"
+        );
+        let e = MemError { fault: MemFault::Misaligned, addr: DATA_BASE + 4, store: false };
+        assert_eq!(e.message_for_size(8), "fetch address not aligned on doubleword boundary 0x10010004");
     }
 
     #[test]

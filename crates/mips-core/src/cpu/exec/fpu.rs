@@ -3,9 +3,10 @@
 //! IEEE-754 binary32/binary64 arithmetic is done with Rust's `f32`/`f64`
 //! (round to nearest even). A double occupies an even/odd register pair with
 //! the low word in the even register. No FP exceptions are raised: invalid
-//! operations produce NaN, and float-to-integer conversions whose result is
-//! NaN, infinite or out of range produce `0x7fffffff`, the MIPS default
-//! "invalid" result.
+//! operations produce NaN, always stored as the canonical quiet NaN that MARS
+//! shows (`0x7fc00000` / `0x7ff8000000000000`, see `CpuState::set_f32`), and
+//! float-to-integer conversions whose result is NaN, infinite or out of range
+//! produce `0x7fffffff`, the MIPS default "invalid" result.
 
 use super::{Flow, mem_exception};
 use crate::cpu::CpuState;
@@ -213,13 +214,8 @@ fn check_doubleword(addr: u32, store: bool) -> Result<(), Exception> {
     if addr.is_multiple_of(8) {
         return Ok(());
     }
-    let kind = if store { "store" } else { "load" };
     let e = MemError { fault: MemFault::Misaligned, addr, store };
-    Err(Exception::with_addr(
-        e.cause(),
-        addr,
-        format!("{kind} address 0x{addr:08x} is not aligned to a doubleword (8-byte) boundary"),
-    ))
+    Err(Exception::with_addr(e.cause(), addr, e.message_for_size(8)))
 }
 
 #[cfg(test)]

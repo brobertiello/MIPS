@@ -15,6 +15,7 @@ pub struct MachineConfig {
     /// Allow stores into the text segments (self-modifying code).
     pub self_modifying_code: bool,
     /// Maximum number of steps remembered for step-back (0 disables undo).
+    /// Each remembered step costs about 0.7 KB (see the default).
     pub history_limit: usize,
     /// Number of recent instructions kept for the pipeline view.
     pub trace_capacity: usize,
@@ -38,7 +39,12 @@ impl Default for MachineConfig {
             delay_slots: false,
             start_at_main: true,
             self_modifying_code: false,
-            // Each step costs ~620 bytes of undo data, so this is ~30 MB at most.
+            // Measured (release build, a full history): each remembered step
+            // costs about 670 bytes (the 624-byte record plus the trace entry
+            // that step-back restores), up to about 730 bytes for steps that
+            // touch the keyboard/display MMIO, so 50,000 steps use about 35 MB.
+            // The history grows with use and never past the limit, so memory
+            // is roughly 0.7 KB × history_limit.
             history_limit: 50_000,
             trace_capacity: 512,
             file_io: true,

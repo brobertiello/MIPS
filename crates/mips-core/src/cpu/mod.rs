@@ -37,6 +37,11 @@ pub mod cause {
     pub const EXC_CODE_SHIFT: u32 = 2;
 }
 
+/// The NaN that floating-point results are stored as (see [`CpuState::set_f32`]).
+pub const CANONICAL_NAN_F32: u32 = 0x7fc0_0000;
+/// The NaN that double-precision results are stored as (see [`CpuState::set_f64`]).
+pub const CANONICAL_NAN_F64: u64 = 0x7ff8_0000_0000_0000;
+
 /// The complete architectural register state.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CpuState {
@@ -108,9 +113,17 @@ impl CpuState {
         f32::from_bits(self.fpr[i & 31])
     }
 
+    /// Write a single-precision value. Any NaN is stored as the canonical
+    /// quiet NaN `0x7fc00000`: the NaN bits a host FPU produces are not
+    /// specified (x86 gives the negative `0xffc00000`), and this is the value
+    /// MARS shows, since Java's `Float.floatToIntBits` canonicalises NaN.
+    /// (Legacy MIPS hardware would produce `0x7fbfffff`; we follow MARS so
+    /// the results agree with it and are the same on every host.) Raw moves
+    /// (`mtc1`, `lwc1`, `mov.s`, `abs.s`, `neg.s`) write `fpr` directly and
+    /// keep the bits.
     #[inline]
     pub fn set_f32(&mut self, i: usize, v: f32) {
-        self.fpr[i & 31] = v.to_bits();
+        self.fpr[i & 31] = if v.is_nan() { CANONICAL_NAN_F32 } else { v.to_bits() };
     }
 
     /// Read the double stored in the pair `$f(i)` (low word) / `$f(i+1)` (high word).
@@ -120,10 +133,13 @@ impl CpuState {
         f64::from_bits(((self.fpr[i + 1] as u64) << 32) | self.fpr[i] as u64)
     }
 
+    /// Write a double into the pair `$f(i)`/`$f(i+1)`. Any NaN is stored as
+    /// the canonical quiet NaN `0x7ff8000000000000`, as in MARS (see
+    /// [`CpuState::set_f32`]).
     #[inline]
     pub fn set_f64(&mut self, i: usize, v: f64) {
         let i = i & 30;
-        let bits = v.to_bits();
+        let bits = if v.is_nan() { CANONICAL_NAN_F64 } else { v.to_bits() };
         self.fpr[i] = bits as u32;
         self.fpr[i + 1] = (bits >> 32) as u32;
     }

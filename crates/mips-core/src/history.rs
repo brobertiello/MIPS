@@ -97,6 +97,14 @@ impl History {
         while self.records.len() >= self.limit {
             evicted = self.records.pop_front();
         }
+        let len = self.records.len();
+        if len == self.records.capacity() {
+            // Grow by doubling, but never past the limit: a plain push would
+            // round the storage up to a power of two (65,536 records for the
+            // default 50,000), i.e. up to twice the memory actually needed.
+            let target = (2 * len).max(8).min(self.limit);
+            self.records.reserve_exact(target - len);
+        }
         self.records.push_back(rec);
         evicted
     }
@@ -136,8 +144,8 @@ impl History {
         while self.records.len() > limit {
             self.records.pop_front();
         }
-        if self.records.capacity() > 2 * limit.max(16) {
-            self.records.shrink_to_fit();
+        if self.records.capacity() > limit.max(8) {
+            self.records.shrink_to(limit);
         }
     }
 
@@ -179,6 +187,24 @@ mod tests {
         assert_eq!(h.push(rec(0x0040_0000)).map(|r| r.cpu.pc), Some(0x0040_0000), "handed straight back");
         assert!(h.is_empty());
         assert_eq!(h.limit(), 0);
+    }
+
+    #[test]
+    fn storage_never_grows_past_the_limit() {
+        for limit in [1, 5, 100, 1000] {
+            let mut h = History::new(limit);
+            for pc in 0..(2 * limit as u32 + 3) {
+                h.push(rec(0x0040_0000 + 4 * pc));
+                assert!(h.records.capacity() <= limit.max(8), "limit {limit}: capacity {}", h.records.capacity());
+            }
+            assert_eq!(h.len(), limit);
+        }
+        let mut h = History::new(1000);
+        for pc in 0..1000u32 {
+            h.push(rec(0x0040_0000 + 4 * pc));
+        }
+        h.set_limit(100);
+        assert!(h.records.capacity() <= 100, "a lower limit releases the storage");
     }
 
     #[test]
