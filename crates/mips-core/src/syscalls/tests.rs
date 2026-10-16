@@ -387,11 +387,22 @@ fn read_string_empty_line_and_crlf() {
 fn read_string_multibyte_characters_are_not_split() {
     let mut m = machine();
     m.mem.load_image(BUF, &[0xAA; 8]);
-    m.input.push("héé\n");
+    m.input.push("héé\nhé\nhé\n");
     set_args(&mut m, BUF, 5, 0);
     ok(&mut m, 8);
-    // Room for 4 bytes: "hé" (3 bytes) fits, the next "é" does not; then '\n'.
-    assert_eq!(bytes_at(&m, BUF, 6), "hé\n\0\u{AA}".as_bytes()[..5].iter().copied().chain([0xAA]).collect::<Vec<_>>());
+    // Room for 4 bytes: "hé" (3 bytes) fits, the next "é" does not. The line
+    // was cut short, so no '\n' follows (MARS stores it only when the whole
+    // line fits).
+    assert_eq!(bytes_at(&m, BUF, 5), [b'h', 0xC3, 0xA9, 0, 0xAA]);
+    // "hé" fills the 3 bytes of room exactly: no room for the '\n'.
+    m.mem.load_image(BUF, &[0xAA; 8]);
+    set_args(&mut m, BUF, 4, 0);
+    ok(&mut m, 8);
+    assert_eq!(bytes_at(&m, BUF, 5), [b'h', 0xC3, 0xA9, 0, 0xAA]);
+    // With 4 bytes of room the whole line and its '\n' fit.
+    set_args(&mut m, BUF, 5, 0);
+    ok(&mut m, 8);
+    assert_eq!(bytes_at(&m, BUF, 5), [b'h', 0xC3, 0xA9, b'\n', 0]);
 }
 
 #[test]
@@ -831,7 +842,9 @@ fn file_io_disabled() {
     let mut m = file_machine(&dir);
     m.config.file_io = false;
     assert_eq!(open(&mut m, "out.txt", 1), -1);
-    assert!(last_info(&m).contains("file I/O is disabled"));
+    // Neutral wording: the GUI has a setting for this, the CLI does not.
+    assert!(last_info(&m).contains("file I/O is turned off"), "{}", last_info(&m));
+    assert!(!last_info(&m).contains("settings"), "{}", last_info(&m));
     assert!(!dir.path().join("out.txt").exists());
     // The console descriptors still work.
     assert_eq!(write(&mut m, 1, b"still here"), 10);
@@ -955,7 +968,8 @@ fn input_int_dialog() {
         (Some("4.5"), 0, -1),
         (None, 0, -2),
         (Some(""), 0, -3),
-        (Some("   "), 0, -3),
+        // MARS: only a zero-length answer is "empty"; blanks do not parse.
+        (Some("   "), 0, -1),
     ];
     for &(text, value, status) in cases {
         set_args(&mut m, STR, 77, 0);
@@ -987,6 +1001,12 @@ fn input_float_and_double_dialogs() {
     m.cpu.set_reg(A0, STR);
     respond(&mut m, 53, DialogResponse::Input(Some("".into())));
     assert_eq!((m.cpu.f64(0), m.cpu.reg(A1) as i32), (0.0, -3));
+    m.cpu.set_reg(A0, STR);
+    respond(&mut m, 53, DialogResponse::Input(Some("  ".into())));
+    assert_eq!((m.cpu.f64(0), m.cpu.reg(A1) as i32), (0.0, -1), "blanks are not empty, they do not parse");
+    m.cpu.set_reg(A0, STR);
+    respond(&mut m, 52, DialogResponse::Input(Some(" \t".into())));
+    assert_eq!((m.cpu.f32(0), m.cpu.reg(A1) as i32), (0.0, -1));
 }
 
 #[test]
@@ -1000,6 +1020,8 @@ fn input_string_dialog() {
         (Some("Grace Hopper"), 6, b"Grace\0\xAA", -4),
         (Some("Al"), 1, b"\0\xAA", -4),
         (Some("Al"), 0, b"\xAA", -4),
+        (Some("Al"), -1, b"\xAA", -4),
+        (Some("Al"), i32::MIN, b"\xAA", -4),
         (Some(""), 10, b"\xAA", -3),
         (None, 10, b"\xAA", -2),
     ];

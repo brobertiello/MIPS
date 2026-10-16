@@ -45,10 +45,11 @@ fn typed_text(response: DialogResponse) -> Option<String> {
 }
 
 /// Interprets an input dialog's answer as a number: `(value, status)`.
+/// As in MARS, only a zero-length answer is empty; blanks are unparsable.
 fn parse_answer<T: Default>(response: DialogResponse, parse: impl Fn(&str) -> Option<T>) -> (T, i32) {
     match typed_text(response) {
         None => (T::default(), status::CANCELLED),
-        Some(t) if t.trim().is_empty() => (T::default(), status::EMPTY),
+        Some(t) if t.is_empty() => (T::default(), status::EMPTY),
         Some(t) => match parse(&t) {
             Some(v) => (v, status::OK),
             None => (T::default(), status::UNPARSABLE),
@@ -127,7 +128,8 @@ pub fn input_string(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
         None => status::CANCELLED,
         Some(text) if text.is_empty() => status::EMPTY,
         Some(text) => {
-            let room = (max - 1).max(0) as usize;
+            // Checked before subtracting: `max - 1` overflows for i32::MIN.
+            let room = if max >= 1 { (max - 1) as usize } else { 0 };
             if max >= 1 {
                 let mut bytes = utf8_prefix(&text, room).to_vec();
                 bytes.push(0);

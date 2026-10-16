@@ -28,14 +28,48 @@ pub fn has_kernel_text(program: &Program) -> bool {
     program.text.iter().any(|e| Segment::of(e.addr) == Segment::KText)
 }
 
-/// The user `.text` words, one 8-digit hex number per line.
-pub fn hex_lines(program: &Program) -> Vec<String> {
-    user_text(program).map(|e| format!("{:08x}", e.word)).collect()
+/// The holes in the user `.text` segment (left by `.text <address>`), as
+/// `(first, last)` byte addresses.
+pub fn text_gaps(program: &Program) -> Vec<(u32, u32)> {
+    let mut gaps = Vec::new();
+    let mut next = None;
+    for e in user_text(program) {
+        if let Some(n) = next
+            && e.addr > n
+        {
+            gaps.push((n, e.addr - 1));
+        }
+        next = Some(e.addr.wrapping_add(4));
+    }
+    gaps
 }
 
-/// The user `.text` words, one 32-digit binary number per line.
+/// The user `.text` segment as a memory image, from its first word to its
+/// last: word i is the one at the first address + 4i, with zero words in the
+/// gaps, so that loading it at consecutive addresses keeps every jump target.
+fn text_image(program: &Program) -> Vec<u32> {
+    let mut words = Vec::new();
+    let mut next = None;
+    for e in user_text(program) {
+        if let Some(n) = next
+            && e.addr > n
+        {
+            words.extend(std::iter::repeat_n(0, ((e.addr - n) / 4) as usize));
+        }
+        words.push(e.word);
+        next = Some(e.addr.wrapping_add(4));
+    }
+    words
+}
+
+/// The user `.text` image (see [`text_image`]), one 8-digit hex word per line.
+pub fn hex_lines(program: &Program) -> Vec<String> {
+    text_image(program).iter().map(|w| format!("{w:08x}")).collect()
+}
+
+/// The user `.text` image (see [`text_image`]), one 32-digit binary word per line.
 pub fn bin_lines(program: &Program) -> Vec<String> {
-    user_text(program).map(|e| format!("{:032b}", e.word)).collect()
+    text_image(program).iter().map(|w| format!("{w:032b}")).collect()
 }
 
 fn file_name(program: &Program, file: u16) -> &str {
@@ -120,19 +154,18 @@ pub fn trace_line(program: &Program, addr: u32, word: u32) -> String {
     format!("[trace] 0x{addr:08x}  {word:08x}  {basic:<30}{source}").trim_end().to_string()
 }
 
-/// "file:line:col: error: message" followed, when the line is in the main
-/// file, by the source line and a caret under the column.
-pub fn format_diagnostic(d: &Diagnostic, file: &str, source: &str) -> String {
+/// "file:line:col: error: message" followed, when the text of that file is
+/// known, by the source line and a caret under the column. `file` and
+/// `source` are the name and text of the file the diagnostic is in
+/// (`d.loc.file`), which may be an `.include`d one.
+pub fn format_diagnostic(d: &Diagnostic, file: &str, source: Option<&str>) -> String {
     let kind = match d.severity {
         Severity::Error => "error",
         Severity::Warning => "warning",
     };
     let col = d.column.map(|c| format!(":{c}")).unwrap_or_default();
-    let place = if d.loc.file == 0 { file.to_string() } else { format!("{file} (included file #{})", d.loc.file) };
-    let mut out = format!("{place}:{}{col}: {kind}: {}", d.loc.line, d.message);
-    if d.loc.file == 0
-        && let Some(text) = source.lines().nth((d.loc.line as usize).saturating_sub(1))
-    {
+    let mut out = format!("{file}:{}{col}: {kind}: {}", d.loc.line, d.message);
+    if let Some(text) = source.and_then(|s| s.lines().nth((d.loc.line as usize).saturating_sub(1))) {
         let number = d.loc.line.to_string();
         let _ = write!(out, "\n {number} | {}", text.trim_end());
         if let Some(c) = d.column {
@@ -198,6 +231,20 @@ mod tests {
         assert_eq!(bin.len(), 4);
         assert_eq!(bin[0], "00100100000000100000000000000100");
         assert!(has_kernel_text(&p));
+        assert!(text_gaps(&p).is_empty());
+    }
+
+    #[test]
+    fn gaps_in_the_text_are_filled_with_zero_words() {
+        let mut p = sample();
+        // `.text 0x00400018` after the jump: two missing words.
+        p.text.insert(4, entry(0x0040_0018, 0x0000_000c, 7, "syscall", 0, 1));
+        assert_eq!(
+            hex_lines(&p),
+            vec!["24020004", "3c011001", "34240000", "08100000", "00000000", "00000000", "0000000c"]
+        );
+        assert_eq!(bin_lines(&p)[5], "0".repeat(32));
+        assert_eq!(text_gaps(&p), vec![(0x0040_0010, 0x0040_0017)]);
     }
 
     #[test]
@@ -234,10 +281,17 @@ mod tests {
         let src = "main:\n\tlii $v0, 4\n";
         let d = Diagnostic::error(SourceLoc::new(0, 2), "unknown instruction `lii`").at_column(2);
         assert_eq!(
-            format_diagnostic(&d, "x.asm", src),
+            format_diagnostic(&d, "x.asm", Some(src)),
             "x.asm:2:2: error: unknown instruction `lii`\n 2 | \tlii $v0, 4\n   | \t^"
         );
-        let w = Diagnostic::warning(SourceLoc::new(3, 7), "label never used");
-        assert_eq!(format_diagnostic(&w, "x.asm", src), "x.asm (included file #3):7: warning: label never used");
+        // The file is named by the caller, which knows the included files.
+        let w = Diagnostic::warning(SourceLoc::new(3, 1), "label never used");
+        assert_eq!(
+            format_diagnostic(&w, "lib.asm", Some("x: nop\n")),
+            "lib.asm:1: warning: label never used\n 1 | x: nop"
+        );
+        assert_eq!(format_diagnostic(&w, "lib.asm", None), "lib.asm:1: warning: label never used");
+        let past_the_end = Diagnostic::error(SourceLoc::new(0, 9), "missing .end_macro");
+        assert_eq!(format_diagnostic(&past_the_end, "x.asm", Some(src)), "x.asm:9: error: missing .end_macro");
     }
 }

@@ -213,7 +213,10 @@ pub fn read_string(m: &mut Machine, rec: &mut StepRecord) -> SysResult {
     let content = content.strip_suffix('\r').unwrap_or(content);
     let room = (n - 1) as usize;
     let mut bytes = utf8_prefix(content, room).to_vec();
-    if bytes.len() < room {
+    // The '\n' follows only a line that was stored whole (MARS). Comparing
+    // `bytes` instead would mistake the room left when a multi-byte character
+    // did not fit for room for the newline.
+    if content.len() < room {
         bytes.push(b'\n');
     }
     bytes.push(0);

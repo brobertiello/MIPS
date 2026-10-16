@@ -46,6 +46,9 @@ pub struct RunArgs {
     pub self_modifying: bool,
     pub allow_pseudo: bool,
     pub quiet: bool,
+    /// Copy consumed input that is not typed at a terminal into standard
+    /// output (off with `--no-echo`).
+    pub echo: bool,
 }
 
 impl RunArgs {
@@ -63,6 +66,7 @@ impl RunArgs {
             self_modifying: false,
             allow_pseudo: true,
             quiet: false,
+            echo: true,
         }
     }
 }
@@ -98,7 +102,7 @@ impl std::fmt::Display for UsageError {
 }
 
 const RUN_FLAGS: &[&str] =
-    &["delay-slots", "no-main", "regs", "stats", "trace", "self-modifying", "no-pseudo", "quiet", "help"];
+    &["delay-slots", "no-main", "regs", "stats", "trace", "self-modifying", "no-pseudo", "no-echo", "quiet", "help"];
 const RUN_VALUES: &[&str] = &["input", "input-file", "max-steps", "seed"];
 const ASM_FLAGS: &[&str] = &["delay-slots", "no-pseudo", "help"];
 const ASM_VALUES: &[&str] = &["format"];
@@ -255,6 +259,7 @@ fn parse_run(args: &[String]) -> Result<Command, UsageError> {
             "trace" => run.trace = true,
             "self-modifying" => run.self_modifying = true,
             "no-pseudo" => run.allow_pseudo = false,
+            "no-echo" => run.echo = false,
             "quiet" => run.quiet = true,
             _ => unreachable!("flag list and match agree"),
         }
@@ -332,6 +337,8 @@ RUN OPTIONS:
     --no-main             Start at the first instruction instead of the label main.
     --self-modifying      Allow the program to store into its text segment.
     --no-pseudo           Accept real instructions only (no li, la, blt, ...).
+    --no-echo             Do not copy the input the program reads into standard
+                          output (see below).
     --trace               Print every executed instruction to standard error.
     --regs                Print the registers when the program stops.
     --stats               Print instruction counts and speed when it stops.
@@ -339,9 +346,14 @@ RUN OPTIONS:
                           handled exceptions (errors are still printed).
 
     The program's output goes to standard output; everything else (traces,
-    reports, notes and errors) goes to standard error. When standard input is
-    a terminal you type the program's input there; dialog syscalls (50-59) ask
-    their questions on standard error and read the answer from the same input:
+    reports, notes and errors) goes to standard error. When the input is not
+    typed at a terminal (--input, --input-file, a pipe or a file), each input
+    line the program consumes is also copied into standard output where it is
+    read, so the output reads like the terminal session; use --no-echo to turn
+    this off (for example to compare the output with a file, or for a program
+    that copies its input). When standard input is a terminal you type the
+    program's input there; dialog syscalls (50-59) ask their questions on
+    standard error and read the answer from the same input:
     answer y/n/c for yes/no/cancel, and type !cancel to press Cancel in an
     input dialog. When the input runs out (end of --input, of a pipe or file,
     or end-of-file typed at the terminal), reads see the end of the input:
@@ -360,7 +372,10 @@ ASM OPTIONS:
     --delay-slots         Assemble for branch delay slots.
     --no-pseudo           Accept real instructions only.
 
-    hex and bin print the user .text segment; use listing to also see .ktext.
+    hex and bin print the user .text segment as a memory image: line i is the
+    word at the first address + 4*i, so gaps left by `.text <address>` are
+    filled with zero words (a note on standard error says where). Use listing
+    to see the addresses and .ktext.
 ";
     let exit = "\
 EXIT STATUS:
@@ -405,17 +420,17 @@ mod tests {
         let r = run_args("run prog.asm");
         assert_eq!(r, RunArgs::new(PathBuf::from("prog.asm")));
         assert_eq!(r.max_steps, DEFAULT_MAX_STEPS);
-        assert!(r.start_at_main && r.allow_pseudo && !r.delay_slots);
+        assert!(r.start_at_main && r.allow_pseudo && !r.delay_slots && r.echo);
     }
 
     #[test]
     fn run_with_every_option() {
         let r = run_args(
             "run --delay-slots prog.asm --no-main --max-steps 1_000 --input a\\nb --seed 0x10 --regs --stats \
-             --trace --self-modifying --no-pseudo -q",
+             --trace --self-modifying --no-pseudo --no-echo -q",
         );
         assert!(r.delay_slots && !r.start_at_main && r.regs && r.stats && r.trace && r.self_modifying && r.quiet);
-        assert!(!r.allow_pseudo);
+        assert!(!r.allow_pseudo && !r.echo);
         assert_eq!(r.max_steps, 1000);
         assert_eq!(r.seed, Some(16));
         assert_eq!(r.input, Some(InputArg::Text("a\\nb".into())));
@@ -501,7 +516,9 @@ mod tests {
             }
         }
         assert!(general.contains("EXIT STATUS"));
+        assert!(general.contains("\n    74    "), "every exit status is listed");
         assert!(help_text(HelpTopic::Run).contains("--max-steps"));
+        assert!(help_text(HelpTopic::Run).contains("use --no-echo to turn"), "the echo is explained");
         assert!(help_text(HelpTopic::Asm).contains("--format listing"));
     }
 }
