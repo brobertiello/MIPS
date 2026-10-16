@@ -215,8 +215,10 @@ fn executing_data_is_a_non_instruction_error_even_with_a_handler() {
         let e = halt_error(&m);
         assert_eq!(e.cause, None);
         assert_eq!(e.pc, DATA_BASE);
-        assert_eq!(e.message, "attempt to execute non-instruction at 0x10010000");
-        assert_eq!(e.to_string(), "Runtime error at 0x10010000: attempt to execute non-instruction at 0x10010000");
+        let message = "attempt to execute non-instruction at 0x10010000 \
+                       (jumped here from 'jr $t0' at 0x00400008, line 3, with $t0 = 0x10010000)";
+        assert_eq!(e.message, message);
+        assert_eq!(e.to_string(), format!("Runtime error at 0x10010000: {message}"));
     }
 }
 
@@ -224,7 +226,13 @@ fn executing_data_is_a_non_instruction_error_even_with_a_handler() {
 fn falling_off_the_kernel_handler_is_a_non_instruction_error() {
     let mut m = machine(ProgramBuilder::new(code![brk(0)]).handler(code![nop()]).build());
     assert_eq!(m.run(100), RunOutcome::Halted);
-    assert_eq!(halt_error(&m).pc, EXCEPTION_HANDLER + 4);
+    let e = halt_error(&m);
+    assert_eq!(e.pc, EXCEPTION_HANDLER + 4);
+    assert_eq!(
+        e.message,
+        "attempt to execute non-instruction at 0x80000184 \
+         (execution ran past the last instruction, at 0x80000180 - end the exception handler with eret)"
+    );
 }
 
 #[test]
@@ -583,6 +591,28 @@ fn unhandled_exceptions_are_recorded_in_cp0() {
     assert_eq!(m.history.len(), 3);
     assert!(m.step_back());
     assert_eq!((m.cpu.pc, cp0_report(&m)), (at(2), (0, false, 0, 0, false)));
+
+    // Syscall errors are recorded too: print_string from address 0 is an
+    // AdEL with BadVAddr 0 and EPC at the syscall ...
+    let mut m = machine(ProgramBuilder::new(code![ri(Addiu, V0, ZERO, 4), ri(Addiu, A0, ZERO, 0), syscall()]).build());
+    assert_eq!(m.run(10), RunOutcome::Halted);
+    assert_eq!(halt_error(&m).cause, Some(ExceptionCause::AddressLoad));
+    assert_eq!(cp0_report(&m), (4, false, at(2), 0, true));
+    assert!(m.step_back());
+    assert_eq!((m.cpu.pc, cp0_report(&m)), (at(2), (0, false, 0, 0, false)));
+    // ... and an invalid service is a Sys exception (no bad address).
+    let mut m = machine(ProgramBuilder::new(code![ri(Addiu, A0, ZERO, 7), li(V0, 9999), syscall()]).build());
+    m.cpu.cp0[8] = 0x1234;
+    assert_eq!(m.run(10), RunOutcome::Halted);
+    assert_eq!(halt_error(&m).cause, Some(ExceptionCause::Syscall));
+    assert_eq!(cp0_report(&m), (8, false, at(3), 0x1234, true), "BadVAddr is left alone");
+    // In a delay slot BD is set and EPC is the branch.
+    let mut m = machine_with(
+        ProgramBuilder::new(code![li(V0, 9999), br2(Beq, ZERO, ZERO, 2), syscall(), nop(), nop()]).build(),
+        delay_slot_config(),
+    );
+    assert_eq!(m.run(10), RunOutcome::Halted);
+    assert_eq!(cp0_report(&m), (8, true, at(2), 0, true));
 }
 
 #[test]
@@ -1177,7 +1207,13 @@ fn self_modifying_code_can_run_freshly_written_words() {
     assert_eq!(m.run(10_000), RunOutcome::Halted);
     assert_eq!(r(&m, T5), 7);
     let page_end = TEXT_BASE + crate::memory::PAGE_SIZE as u32;
-    assert_eq!(halt_error(&m).message, format!("attempt to execute non-instruction at 0x{page_end:08x}"));
+    assert_eq!(
+        halt_error(&m).message,
+        format!(
+            "attempt to execute non-instruction at 0x{page_end:08x} (execution ran past the last instruction, at 0x{:08x})",
+            page_end - 4
+        )
+    );
     assert_eq!(m.stats.instructions as u32, 7 + (page_end - at(21)) / 4, "the zero words ran as nops");
 
     // Switching SMC off again re-synchronises the decode cache.
@@ -1213,7 +1249,51 @@ fn self_modifying_code_executes_stored_nops() {
     // Without self-modifying code the heap is not executable.
     let mut m = machine(program());
     assert_eq!(m.run(100), RunOutcome::Halted);
-    assert_eq!(halt_error(&m).message, format!("attempt to execute non-instruction at 0x{heap:08x}"));
+    assert_eq!(
+        halt_error(&m).message,
+        format!(
+            "attempt to execute non-instruction at 0x{heap:08x} \
+             (jumped here from 'jalr $t0' at 0x00400018, line 7, with $t0 = 0x{heap:08x})"
+        )
+    );
+}
+
+/// Undoing the only store to a page unmaps the page again, so with
+/// self-modifying code on it is not executable any more (as before the store).
+#[test]
+fn stepping_back_over_a_store_unmaps_the_page_it_created() {
+    let page = 0x1005_0000;
+    let config = MachineConfig { self_modifying_code: true, ..MachineConfig::default() };
+    let program = || ProgramBuilder::new(code![li(T0, page), ls(Sw, ZERO, 0, T0), rs_only(Jr, T0)]).build();
+
+    // (a) A fresh run that skips the store (a debugger PC edit) cannot execute the page.
+    let mut fresh = machine_with(program(), config.clone());
+    let pages_before = fresh.mem.page_bases();
+    step_n(&mut fresh, 2);
+    fresh.cpu.set_pc(at(3));
+    step_n(&mut fresh, 1);
+    assert_eq!(fresh.step(), StepOutcome::Halted);
+    assert!(halt_error(&fresh).message.starts_with("attempt to execute non-instruction at 0x10050000"));
+
+    // (b) The same after executing the store and stepping back over it.
+    let mut m = machine_with(program(), config);
+    step_n(&mut m, 3);
+    assert!(m.mem.is_mapped(page));
+    assert!(m.step_back());
+    assert!(!m.mem.is_mapped(page), "the page the store created is gone");
+    assert_eq!(m.mem.page_bases(), pages_before);
+    m.cpu.set_pc(at(3));
+    step_n(&mut m, 1);
+    assert_eq!(m.step(), StepOutcome::Halted, "no nop runs in the unmapped page");
+    assert_eq!(halt_error(&m).pc, page);
+
+    // Pages that existed before the step stay mapped when it is undone.
+    let mut m = machine_with(program(), MachineConfig::default());
+    m.mem.poke_u32(page + 8, 5);
+    step_n(&mut m, 3);
+    assert!(m.step_back() && m.step_back());
+    assert!(m.mem.is_mapped(page));
+    assert_eq!(m.mem.peek_u32(page + 8), 5);
 }
 
 #[test]
@@ -1513,6 +1593,347 @@ fn source_location_and_current_instruction() {
     let m = machine(ProgramBuilder::new(code![ri(Addiu, T0, ZERO, 3)]).build());
     assert_eq!(m.current_instruction().map(|i| i.op), Some(Addiu));
     assert_eq!(m.source_loc_at_pc(), Some(SourceLoc::new(0, 1)));
+}
+
+// ===================================================================== error explanations
+
+/// Assemble `src` and load it with `config`.
+fn assembled(src: &str, config: MachineConfig) -> Machine {
+    let opts = crate::assembler::AsmOptions { delay_slots: config.delay_slots, ..Default::default() };
+    let program = crate::assembler::assemble(src, &opts).unwrap_or_else(|d| panic!("{d:?}"));
+    machine_with(program, config)
+}
+
+const RETURN_FROM_MAIN: &str = "
+        .text
+main:   li   $t0, 5
+        jr   $ra
+        nop                     # the delay slot, when delay slots are on
+";
+
+#[test]
+fn jumping_to_zero_says_where_the_jump_came_from() {
+    for delay_slots in [false, true] {
+        let mut m = assembled(RETURN_FROM_MAIN, MachineConfig { delay_slots, ..MachineConfig::default() });
+        assert_eq!(m.run(100), RunOutcome::Halted);
+        let e = halt_error(&m);
+        assert_eq!((e.pc, e.cause, e.bad_addr), (0, Some(ExceptionCause::AddressLoad), Some(0)));
+        assert_eq!(
+            e.message,
+            "address out of range 0x00000000 (jumped here from 'jr $ra' at 0x00400004, line 4, with $ra = 0x00000000 \
+             - did main return with jr $ra instead of calling exit (syscall 10)?)",
+            "delay slots {delay_slots}"
+        );
+        assert!(e.to_string().ends_with("[AdEL - address error on load or instruction fetch]"));
+        assert_eq!(m.last_transfer(), Some(ControlTransfer { from: at(1), word: m.mem.peek_u32(at(1)), target: 0 }));
+    }
+
+    // With a kernel handler the vectored exception carries the same explanation.
+    let src = format!("{RETURN_FROM_MAIN}\n.ktext 0x80000180\n li $v0, 10\n syscall\n");
+    let mut m = assembled(&src, MachineConfig::default());
+    assert_eq!(m.run(100), RunOutcome::Halted);
+    let vectored = m.drain_events().into_iter().find_map(|e| match e {
+        MachineEvent::ExceptionVectored { message, .. } => Some(message),
+        _ => None,
+    });
+    assert!(vectored.unwrap().contains("jumped here from 'jr $ra' at 0x00400004"));
+}
+
+#[test]
+fn other_bad_jumps_name_their_register_and_source() {
+    // A misaligned target through a register other than $ra: no main hint.
+    let src = "
+        .text
+main:   la   $t1, main
+        addiu $t1, $t1, 2
+        jalr $t1
+";
+    let mut m = assembled(src, MachineConfig::default());
+    assert_eq!(m.run(100), RunOutcome::Halted);
+    assert_eq!(
+        halt_error(&m).message,
+        "fetch address not aligned on word boundary 0x00400002 \
+         (jumped here from 'jalr $t1' at 0x0040000c, line 5, with $t1 = 0x00400002)"
+    );
+
+    // `eret` to a non-instruction reports the EPC.
+    let src = "
+        .text
+main:   break
+        .ktext 0x80000180
+        la    $k0, data
+        mtc0  $k0, $14
+        eret
+        .data
+data:   .word 0
+";
+    let mut m = assembled(src, MachineConfig::default());
+    assert_eq!(m.run(100), RunOutcome::Halted);
+    assert_eq!(
+        halt_error(&m).message,
+        "attempt to execute non-instruction at 0x10010000 \
+         (returned here from 'eret' at 0x8000018c, line 7, with EPC = 0x10010000)"
+    );
+
+    // A file other than the main one is named.
+    let mut program = ProgramBuilder::new(code![li(T0, DATA_BASE), rs_only(Jr, T0)]).build();
+    program.files = vec![Default::default(), crate::program::SourceFile { name: "lib.asm".into(), path: None }];
+    program.text[2].loc = SourceLoc::new(1, 12);
+    program.text[2].source = "jr $t0".into();
+    let mut m = machine(program);
+    assert_eq!(m.run(100), RunOutcome::Halted);
+    assert!(
+        halt_error(&m)
+            .message
+            .ends_with("(jumped here from 'jr $t0' at 0x00400008, line 12 of lib.asm, with $t0 = 0x10010000)")
+    );
+}
+
+#[test]
+fn the_last_transfer_is_undone_by_step_back() {
+    let mut m = machine(ProgramBuilder::new(code![jump(J, at(2)), nop(), br2(Beq, ZERO, ZERO, 0), nop()]).build());
+    assert_eq!(m.last_transfer(), None);
+    step_n(&mut m, 1);
+    let j = ControlTransfer { from: at(0), word: m.mem.peek_u32(at(0)), target: at(2) };
+    assert_eq!(m.last_transfer(), Some(j));
+    step_n(&mut m, 2); // the taken beq, then a nop
+    let beq = Some((at(2), at(3)));
+    assert_eq!(m.last_transfer().map(|t| (t.from, t.target)), beq, "a non-transfer step leaves it alone");
+    assert!(m.step_back());
+    assert_eq!(m.last_transfer().map(|t| (t.from, t.target)), beq);
+    assert!(m.step_back());
+    assert_eq!(m.last_transfer(), Some(j));
+    assert!(m.step_back());
+    assert_eq!(m.last_transfer(), None);
+    step_n(&mut m, 1);
+    m.reset();
+    assert_eq!(m.last_transfer(), None, "a new run starts without one");
+}
+
+#[test]
+fn division_by_zero_in_a_pseudo_instruction_names_the_statement() {
+    for (op, delay_slots) in [("div", false), ("divu", false), ("rem", true), ("remu", false)] {
+        let src = format!(".text\nmain: li $t0, 7\n li $t1, 0\n {op} $t2, $t0, $t1\n");
+        let mut m = assembled(&src, MachineConfig { delay_slots, ..MachineConfig::default() });
+        assert_eq!(m.run(100), RunOutcome::Halted);
+        let e = halt_error(&m);
+        assert_eq!(e.cause, Some(ExceptionCause::Breakpoint), "{op}: the cause is still a breakpoint");
+        assert_eq!(e.message, format!("division by zero in '{op} $t2, $t0, $t1' (the divisor $t1 is 0)"));
+        assert_eq!((m.cpu.cp0[13] >> 2) & 31, 9, "{op}: Bp in CP0");
+    }
+    // A non-zero divisor never reaches the break.
+    let mut m = assembled(".text\nmain: li $t0, 7\n li $t1, 2\n div $t2, $t0, $t1\n", MachineConfig::default());
+    assert_eq!(m.run(100), RunOutcome::Halted);
+    assert!(matches!(m.status, Status::Halted(Halt::DroppedOff { .. })));
+    assert_eq!(r(&m, T2), 3);
+
+    // mulo/mulou report the overflow they check for.
+    let src = ".text\nmain: li $t0, 0x10000\n mulo $t2, $t0, $t0\n";
+    let mut m = assembled(src, MachineConfig::default());
+    assert_eq!(m.run(100), RunOutcome::Halted);
+    assert_eq!(
+        halt_error(&m).message,
+        "arithmetic overflow in 'mulo $t2, $t0, $t0' (the product does not fit in a signed 32-bit register)"
+    );
+    let src = ".text\nmain: li $t0, 0x10000\n mulou $t2, $t0, $t0\n";
+    let mut m = assembled(src, MachineConfig::default());
+    assert_eq!(m.run(100), RunOutcome::Halted);
+    assert_eq!(
+        halt_error(&m).message,
+        "arithmetic overflow in 'mulou $t2, $t0, $t0' (the product does not fit in 32 bits)"
+    );
+
+    // A break the student wrote keeps the generic message, with or without a handler.
+    let mut m = assembled(".text\nmain: break 3\n", MachineConfig::default());
+    assert_eq!(m.run(100), RunOutcome::Halted);
+    assert_eq!(halt_error(&m).message, "break instruction executed (code 3)");
+
+    // A handler sees the explained message in the vectored event.
+    let src = ".text\nmain: div $t2, $t0, $zero\n.ktext 0x80000180\n li $v0, 10\n syscall\n";
+    let mut m = assembled(src, MachineConfig::default());
+    assert_eq!(m.run(100), RunOutcome::Halted);
+    assert!(m.drain_events().iter().any(|e| matches!(e,
+        MachineEvent::ExceptionVectored { cause: ExceptionCause::Breakpoint, message, .. }
+            if message == "division by zero in 'div $t2, $t0, $zero' (the divisor $zero is 0)")));
+}
+
+// ===================================================================== program arguments
+
+/// Read the NUL-terminated string at `addr` (without side effects).
+fn peek_string(m: &Machine, addr: u32) -> Vec<u8> {
+    (addr..).map(|a| m.mem.peek_u8(a)).take_while(|&b| b != 0).collect()
+}
+
+#[test]
+fn program_arguments_are_passed_in_a0_a1_and_on_the_stack() {
+    let args: Vec<String> = ["first", "two words", "wörld", "€uro", ""].iter().map(|s| s.to_string()).collect();
+    let config = MachineConfig { program_args: args.clone(), ..MachineConfig::default() };
+    let mut m = machine_with(ProgramBuilder::new(code![nop()]).build(), config);
+    let layout = Machine::program_args_layout(&args).unwrap();
+    let argc = r(&m, A0);
+    let argv = r(&m, A1);
+    let sp = r(&m, SP);
+    assert_eq!((argc, argv, sp), (5, layout.argv, layout.sp));
+    assert_eq!(sp % 8, 0, "$sp is 8-byte aligned");
+    assert_eq!(argv, sp + 4);
+    assert_eq!(m.mem.peek_u32(sp), 5, "argc at 0($sp), as in MARS and SPIM");
+    let pointers: Vec<u32> = (0..6).map(|i| m.mem.peek_u32(argv + 4 * i)).collect();
+    assert_eq!(pointers[5], 0, "argv[argc] is NULL");
+    let strings: Vec<Vec<u8>> = pointers[..5].iter().map(|&p| peek_string(&m, p)).collect();
+    assert_eq!(
+        strings,
+        vec![b"first".to_vec(), b"two words".to_vec(), b"w\xf6rld".to_vec(), b"?uro".to_vec(), Vec::new()],
+        "Latin-1 bytes; characters above U+00FF become '?'"
+    );
+    // The strings follow one another just below the usual initial $sp.
+    assert_eq!(pointers[0], layout.strings);
+    let end = pointers[4] + 1;
+    assert_eq!(end, crate::layout::SP_INIT);
+    assert!(argv + 24 <= layout.strings, "the argv array lies below the strings");
+    // The registers that are not arguments are as usual.
+    let mut expected = CpuState::reset(TEXT_BASE);
+    expected.set_reg(SP as usize, sp);
+    expected.set_reg(A0 as usize, 5);
+    expected.set_reg(A1 as usize, argv);
+    assert_eq!(m.cpu, expected);
+
+    // Reset places them again (and a run's stack use does not disturb them).
+    m.cpu.set_reg(A0 as usize, 0);
+    m.mem.poke_u32(sp, 0);
+    m.reset();
+    assert_eq!((r(&m, A0), r(&m, A1), r(&m, SP), m.mem.peek_u32(sp)), (5, argv, sp, 5));
+    assert!(m.history.is_empty(), "placing the arguments is part of loading, not an undoable step");
+
+    // Without arguments nothing changes.
+    let m = machine(ProgramBuilder::new(code![nop()]).build());
+    assert_eq!(m.cpu, CpuState::reset(TEXT_BASE));
+    assert_eq!(Machine::program_args_layout(&[]), None);
+}
+
+#[test]
+fn a_program_reads_its_arguments() {
+    // Print argc, then each argument on its own line, through argv.
+    let src = "
+        .text
+main:   move $s0, $a0           # argc
+        move $s1, $a1           # argv
+        li   $v0, 1
+        syscall                 # print argc
+        li   $a0, 10
+        li   $v0, 11
+        syscall
+loop:   beqz $s0, done
+        lw   $a0, 0($s1)
+        li   $v0, 4
+        syscall
+        li   $a0, 10
+        li   $v0, 11
+        syscall
+        addiu $s1, $s1, 4
+        addiu $s0, $s0, -1
+        b    loop
+done:   addiu $sp, $sp, -8      # the stack works as usual below the arguments
+        sw   $ra, 0($sp)
+        li   $v0, 10
+        syscall
+";
+    let args = vec!["alpha".to_string(), "b c".to_string()];
+    let mut m = assembled(src, MachineConfig { program_args: args, ..MachineConfig::default() });
+    let sp = r(&m, SP);
+    assert_eq!(m.run(1000), RunOutcome::Halted);
+    assert_eq!(m.console.text(), "2\nalpha\nb c\n");
+    assert_eq!(m.mem.peek_u32(sp), 2, "argc is not overwritten by the program's own stack use");
+}
+
+// ===================================================================== executability
+
+/// `is_executable` is the rule the fetch stage applies: for every address
+/// tried, stepping there executes an instruction exactly when it says so.
+#[test]
+fn fetch_executes_exactly_what_is_executable() {
+    let program = || {
+        ProgramBuilder::new(code![li(T0, DATA_BASE), ls(Sw, ZERO, 0, T0), nop(), nop()])
+            .handler(code![eret()])
+            .words(DATA_BASE + 0x100, &[0x1234_5678])
+            .build()
+    };
+    for smc in [false, true] {
+        let config = MachineConfig { self_modifying_code: smc, ..MachineConfig::default() };
+        let mut probe = machine_with(program(), config.clone());
+        step_n(&mut probe, 3); // the store maps nothing new, the data page exists
+        let addresses = [
+            at(0),
+            at(3),
+            at(4),
+            at(5),
+            at(1024),
+            DATA_BASE,
+            DATA_BASE + 0x100,
+            crate::layout::HEAP_BASE,
+            EXCEPTION_HANDLER,
+            EXCEPTION_HANDLER + 4,
+            crate::layout::SP_INIT & !3,
+        ];
+        for addr in addresses {
+            let mut m = machine_with(program(), config.clone());
+            step_n(&mut m, 3);
+            m.cpu.set_pc(addr);
+            let executable = m.is_executable(addr);
+            let executed = matches!(m.step(), StepOutcome::Executed | StepOutcome::ExceptionTaken(_));
+            assert_eq!(executable, executed, "SMC {smc}: 0x{addr:08x} ({:?})", m.status);
+            assert_eq!(probe.is_executable(addr), executable);
+        }
+    }
+}
+
+// ===================================================================== console retention
+
+#[test]
+fn step_back_over_console_output_that_passed_the_limit() {
+    // print_int in a loop: 0, 1, 2, ... each followed by a newline.
+    let program = ProgramBuilder::new(code![
+        r3(Addu, A0, S0, ZERO),
+        ri(Addiu, V0, ZERO, 1),
+        syscall(),
+        ri(Addiu, A0, ZERO, 10),
+        ri(Addiu, V0, ZERO, 11),
+        syscall(),
+        ri(Addiu, S0, S0, 1),
+        jump(J, at(0)),
+    ])
+    .build();
+    let mut m = machine(program);
+    m.console.set_limit(2048);
+    let mut lengths = vec![m.console.len()];
+    for _ in 0..8 * 1000 {
+        assert_eq!(m.step(), StepOutcome::Executed);
+        lengths.push(m.console.len());
+    }
+    let full: String = (0..1000).map(|i| format!("{i}\n")).collect();
+    assert!(m.console.dropped_bytes() > 0);
+    assert!(m.console.text().len() <= 2048);
+    assert_eq!(m.console.len(), full.len());
+    assert!(full.ends_with(m.console.text()));
+    let dropped = m.console.dropped_bytes();
+    // Step back all the way: the logical length follows the history exactly;
+    // above the dropped point the text is exact, below it nothing is shown.
+    lengths.pop();
+    while m.step_back() {
+        let len = lengths.pop().unwrap();
+        assert_eq!(m.console.len(), len);
+        if len >= dropped {
+            assert_eq!(m.console.text(), &full[dropped..len]);
+        } else {
+            assert_eq!(m.console.text(), "");
+        }
+    }
+    assert!(lengths.is_empty());
+    assert!(m.console.is_empty());
+    // Running forward again prints from the start.
+    for _ in 0..16 {
+        m.step();
+    }
+    assert_eq!(m.console.text(), "0\n1\n");
 }
 
 // ===================================================================== performance

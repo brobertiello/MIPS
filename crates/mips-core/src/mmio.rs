@@ -37,6 +37,11 @@
 //! undone step had delivered to the receiver, as console input does.
 //! [`Devices`] itself stays cheap to clone (the text and the queue are
 //! [`Arc`]s).
+//!
+//! **Streaming.** A front end that shows the display somewhere else (the CLI
+//! copies it to standard output) turns on [`Devices::capture_output`] and
+//! takes every transmitted character, in order, with [`Devices::take_output`];
+//! the display's own scroll-back limit and form feeds do not affect that.
 
 use crate::cpu::cause::{IP_DISPLAY, IP_KEYBOARD};
 use crate::layout::{MMIO_BASE, RECEIVER_CONTROL, RECEIVER_DATA, TRANSMITTER_CONTROL, TRANSMITTER_DATA};
@@ -83,6 +88,10 @@ pub struct Devices {
     display_irq: bool,
     /// Everything shown on the display.
     display: Arc<String>,
+    /// Characters written to the display since the front end last took
+    /// them, while it captures them ([`Devices::capture_output`]). Not device
+    /// state: undo leaves it alone and `==` ignores it.
+    output: Option<Vec<u8>>,
 }
 
 /// Device state saved before a step's first device change, to undo the step
@@ -337,6 +346,32 @@ impl Devices {
         self.display = Arc::default();
     }
 
+    /// Start (`true`) or stop recording every character the program writes to
+    /// the display, for a front end that shows it elsewhere as it appears (the
+    /// CLI copies it to standard output). Take the characters with
+    /// [`Devices::take_output`] regularly. The record is output, not device
+    /// state: stepping back does not remove characters from it, and resetting
+    /// the devices (load/reset) turns capturing off.
+    pub fn capture_output(&mut self, on: bool) {
+        if !on {
+            self.output = None;
+        } else if self.output.is_none() {
+            self.output = Some(Vec::new());
+        }
+    }
+
+    /// The characters written to the display since the last call (Latin-1
+    /// bytes, oldest first, form feeds included) while capturing; empty when
+    /// not capturing.
+    pub fn take_output(&mut self) -> Vec<u8> {
+        self.output.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Whether captured display characters are waiting to be taken.
+    pub fn has_output(&self) -> bool {
+        self.output.as_ref().is_some_and(|o| !o.is_empty())
+    }
+
     /// Receiver control bit 0: a key is waiting in the receiver data register.
     pub fn receiver_ready(&self) -> bool {
         self.rx_ready
@@ -380,6 +415,9 @@ impl Devices {
     /// an undo record, appending only notes the old length; a form feed or a
     /// trim moves the old buffer into the record instead of copying it.
     fn display_byte(&mut self, byte: u8, undo: Option<&mut DeviceUndo>) {
+        if let Some(out) = self.output.as_mut() {
+            out.push(byte);
+        }
         let len = self.display.len();
         let mut undo = undo.map(|u| u.display.get_or_insert(DisplayUndo { len, replaced: None }));
         if byte == FORM_FEED {
@@ -805,6 +843,38 @@ mod tests {
             mem.rollback(undo);
             assert_eq!(Some(mem.devices.display_text()), texts.last().map(String::as_str));
         }
+    }
+
+    #[test]
+    fn captured_output_streams_every_character_in_order() {
+        use crate::memory::Memory;
+        let mut mem = Memory::new();
+        mem.store_u8(TRANSMITTER_DATA, b'a').unwrap();
+        assert!(mem.devices.take_output().is_empty(), "nothing is captured until asked");
+        mem.devices.capture_output(true);
+        let undo = transmit_step(&mut mem, b"Hi\x0c\xe9");
+        // Bytes 1-3 transmit nothing (DESIGN 6.1), so they are not captured either.
+        mem.store_u8(TRANSMITTER_DATA + 1, b'X').unwrap();
+        assert!(mem.devices.has_output());
+        assert_eq!(mem.devices.take_output(), b"Hi\x0c\xe9", "form feeds included, as written");
+        assert!(!mem.devices.has_output() && mem.devices.take_output().is_empty());
+        assert_eq!(mem.devices.display_text(), "é");
+        // Undo restores the display but not what was already streamed.
+        mem.rollback(undo);
+        assert_eq!(mem.devices.display_text(), "a");
+        assert!(mem.devices.take_output().is_empty());
+        // Capturing does not affect device equality, and can be switched off.
+        let mut plain = mem.devices.clone();
+        plain.capture_output(false);
+        assert_eq!(plain, mem.devices);
+        mem.devices.capture_output(false);
+        mem.store_u8(TRANSMITTER_DATA, b'z').unwrap();
+        assert!(!mem.devices.has_output());
+        // Resetting the devices (as loading a program does) stops capturing.
+        mem.devices.capture_output(true);
+        mem.clear();
+        mem.store_u8(TRANSMITTER_DATA, b'q').unwrap();
+        assert!(mem.devices.take_output().is_empty());
     }
 
     #[test]

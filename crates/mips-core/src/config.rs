@@ -28,8 +28,11 @@ pub struct MachineConfig {
     /// Seed for the random-number syscalls (40–44); `None` seeds from the clock.
     pub random_seed: Option<u64>,
     /// Program arguments (MARS "program arguments"): when non-empty, `load`
-    /// stores the strings on the stack and passes `argc` in `$a0` and `argv`
-    /// (an array of string pointers) in `$a1`.
+    /// and `reset` store the strings on the stack (Latin-1, each
+    /// NUL-terminated, just below the usual initial `$sp`), with argc at the
+    /// new `$sp` (8-byte aligned) and the NULL-terminated argv pointer array
+    /// at `$sp + 4`, and pass `argc` in `$a0` and `argv` in `$a1`. See
+    /// `Machine::program_args_layout`.
     pub program_args: Vec<String>,
     /// Directory that relative paths in file syscalls resolve against
     /// (normally the directory of the source file). Not persisted.
@@ -44,8 +47,8 @@ impl Default for MachineConfig {
             start_at_main: true,
             self_modifying_code: false,
             // Measured (release build, a full history): each remembered step
-            // costs about 670 bytes (the 624-byte record plus the trace entry
-            // that step-back restores), up to about 730 bytes for steps that
+            // costs about 700 bytes (the 656-byte record plus the trace entry
+            // that step-back restores), up to about 760 bytes for steps that
             // touch the keyboard/display MMIO, so 50,000 steps use about 35 MB.
             // The history grows with use and never past the limit, so memory
             // is roughly 0.7 KB × history_limit.
@@ -58,6 +61,107 @@ impl Default for MachineConfig {
             working_dir: None,
         }
     }
+}
+
+/// Split a line typed into a "Program arguments" field into arguments, the
+/// way a shell does: whitespace separates arguments, and `"..."` or `'...'`
+/// quote text containing spaces (the quotes are removed; `""` is an empty
+/// argument). Backslashes are kept as typed, so Windows paths such as
+/// `C:\data\in.txt` need no escaping, except directly before a quote
+/// character (as on the Windows command line): there `\"` is a literal quote
+/// and `\\` one backslash, so `"say \"hi\""` gives `say "hi"`. An
+/// unterminated quote is an error.
+pub fn split_program_args(line: &str) -> Result<Vec<String>, String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_arg = false;
+    let mut quote: Option<char> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' {
+            // A run of backslashes: special only before a quote that would
+            // otherwise open or close a quoted part.
+            let run = chars[i..].iter().take_while(|&&b| b == '\\').count();
+            let next = chars.get(i + run).copied();
+            let before_quote = next.is_some_and(|n| match quote {
+                Some(q) => n == q,
+                None => n == '"' || n == '\'',
+            });
+            i += run;
+            if before_quote {
+                current.extend(std::iter::repeat_n('\\', run / 2));
+                if run % 2 == 1 {
+                    current.extend(next);
+                    i += 1;
+                }
+            } else {
+                current.extend(std::iter::repeat_n('\\', run));
+            }
+            in_arg = true;
+            continue;
+        }
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => current.push(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                in_arg = true;
+            }
+            None if c.is_whitespace() => {
+                if in_arg {
+                    args.push(std::mem::take(&mut current));
+                    in_arg = false;
+                }
+            }
+            None => {
+                current.push(c);
+                in_arg = true;
+            }
+        }
+        i += 1;
+    }
+    if let Some(q) = quote {
+        return Err(format!("missing closing {q} in the program arguments"));
+    }
+    if in_arg {
+        args.push(current);
+    }
+    Ok(args)
+}
+
+/// The inverse of [`split_program_args`]: the arguments as one line, quoting
+/// those that contain whitespace or quotes (or are empty), for showing a
+/// saved argument list in an editable text field.
+pub fn join_program_args(args: &[String]) -> String {
+    let quoted = |a: &String| {
+        if !a.is_empty() && !a.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'') {
+            return a.clone();
+        }
+        let mut out = String::from('"');
+        let mut backslashes = 0;
+        for c in a.chars() {
+            match c {
+                '\\' => backslashes += 1,
+                '"' => {
+                    out.extend(std::iter::repeat_n('\\', 2 * backslashes + 1));
+                    out.push('"');
+                    backslashes = 0;
+                }
+                _ => {
+                    out.extend(std::iter::repeat_n('\\', backslashes));
+                    out.push(c);
+                    backslashes = 0;
+                }
+            }
+        }
+        // Backslashes before the closing quote are doubled.
+        out.extend(std::iter::repeat_n('\\', 2 * backslashes));
+        out.push('"');
+        out
+    };
+    args.iter().map(quoted).collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -73,5 +177,46 @@ mod tests {
         assert_eq!(c.trace_capacity, 512);
         assert!(c.file_io && c.echo_input);
         assert_eq!((c.random_seed, c.working_dir), (None, None));
+        assert!(c.program_args.is_empty());
+    }
+
+    fn split(line: &str) -> Vec<String> {
+        split_program_args(line).unwrap()
+    }
+
+    #[test]
+    fn program_arguments_split_like_a_shell() {
+        assert_eq!(split(""), Vec::<String>::new());
+        assert_eq!(split("   "), Vec::<String>::new());
+        assert_eq!(split("one two\tthree"), ["one", "two", "three"]);
+        assert_eq!(split("  a   b  "), ["a", "b"]);
+        assert_eq!(split(r#""two words" 'single quoted' x"#), ["two words", "single quoted", "x"]);
+        assert_eq!(split(r#"pre"fix suf"fix"#), ["prefix suffix"]);
+        assert_eq!(split(r#""" '' x"#), ["", "", "x"], "empty quotes are empty arguments");
+        assert_eq!(split(r#"it\'s "say \"hi\"" a\ b"#), ["it's", "say \"hi\"", r"a\", "b"]);
+        assert_eq!(split(r#"'don"t' "it's""#), ["don\"t", "it's"]);
+        assert_eq!(split(r"C:\data\in.txt \\server\share"), [r"C:\data\in.txt", r"\\server\share"]);
+        assert_eq!(split(r#""C:\my dir\\" next"#), [r"C:\my dir\", "next"], "\\\\ before a quote is one backslash");
+        assert_eq!(split(r#"a\\\"b"#), [r#"a\"b"#]);
+        assert_eq!(split("wörld €"), ["wörld", "€"]);
+        assert_eq!(split_program_args("\"open"), Err("missing closing \" in the program arguments".to_string()));
+        assert!(split_program_args("'open").is_err());
+    }
+
+    #[test]
+    fn joined_program_arguments_split_back() {
+        let cases: Vec<Vec<String>> = vec![
+            vec![],
+            vec!["a".into(), "b".into()],
+            vec!["two words".into(), "".into(), "tab\there".into()],
+            vec!["say \"hi\"".into(), "it's".into(), "both ' and \"".into()],
+            vec![r"C:\data\in.txt".into(), "wörld".into()],
+            vec![r"C:\my dir\".into(), r"a\".into(), r#"x\"y z"#.into(), r"\\".into(), r#"\"#.into()],
+        ];
+        for args in cases {
+            let line = join_program_args(&args);
+            assert_eq!(split(&line), args, "{line}");
+        }
+        assert_eq!(join_program_args(&["a b".to_string(), "c".to_string()]), "\"a b\" c");
     }
 }

@@ -244,12 +244,11 @@ impl Program {
     /// label exists in `.text`, otherwise the first `.text` word (or the
     /// `.text` base address if the program has no user code).
     pub fn entry_point(&self, start_at_main: bool) -> u32 {
-        if start_at_main {
-            if let Some(s) = self.symbol("main") {
-                if s.segment() == Segment::Text {
-                    return s.addr;
-                }
-            }
+        if start_at_main
+            && let Some(s) = self.symbol("main")
+            && s.segment() == Segment::Text
+        {
+            return s.addr;
         }
         self.user_text_range().map(|(start, _)| start).unwrap_or(TEXT_BASE)
     }

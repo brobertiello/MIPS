@@ -259,7 +259,11 @@ pub(crate) fn execute(
         Lwr => {
             let a = ea(rs, ins);
             *access = Some(MemAccess { addr: a & !3, size: 4, store: false });
-            let word = mem.load_u32(a & !3).map_err(|e| mem_exception(MemError { addr: a, ..e }))?;
+            // Little-endian LWR reads bytes (a & 3)..=3 of the aligned word,
+            // which include byte 0 only when `a` is aligned: reading bytes 1-3
+            // of a device register has no side effects (DESIGN 6.1). LWL always
+            // reads byte 0, so it can use a plain word load.
+            let word = mem.load_u32_from_byte(a & !3, a & 3).map_err(|e| mem_exception(MemError { addr: a, ..e }))?;
             cpu.set_reg(ins.rt(), lwr_merge(rt, word, a & 3));
         }
 

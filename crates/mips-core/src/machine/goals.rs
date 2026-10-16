@@ -44,9 +44,7 @@ impl Machine {
     /// depth for [`Goal::Out`]); call it exactly once per executed instruction.
     pub fn goal_reached(&self, goal: &mut Goal) -> bool {
         match *goal {
-            Goal::Return { addr, sp } => {
-                self.cpu.pc == addr && !self.cpu.in_delay_slot && self.cpu.reg(SP) >= sp
-            }
+            Goal::Return { addr, sp } => self.cpu.pc == addr && !self.cpu.in_delay_slot && self.cpu.reg(SP) >= sp,
             Goal::Out { depth } => {
                 let Some(ins) = decode(self.mem.peek_u32(self.cpu.pc)) else { return false };
                 if ins.op.links() {
@@ -67,9 +65,15 @@ impl Machine {
 
     /// Whether the CPU would execute the word at `addr` (rather than halting with
     /// "dropped off the end" or "attempt to execute non-instruction"), following
-    /// DESIGN 4.2. Fetch uses this rule; views should too, so that what they show
-    /// matches what the next step does. Alignment and range faults are not
-    /// considered here.
+    /// DESIGN 4.2: the program has an instruction there, or self-modifying code
+    /// is on and the address's memory page is mapped (in any segment; a zero
+    /// word executes as `nop`), except that an all-zero word at the end of the
+    /// user text counts as never written, so execution still drops off the end.
+    ///
+    /// This is the one implementation of the rule: the fetch stage calls it, and
+    /// views should too, so that what they show matches what the next step
+    /// does. Alignment and range faults (AdEL) are not considered here.
+    #[inline]
     pub fn is_executable(&self, addr: u32) -> bool {
         if self.code.has(addr) {
             return true;
