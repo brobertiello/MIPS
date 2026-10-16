@@ -46,7 +46,8 @@ pub fn escape_response(req: &IoRequest) -> Option<DialogResponse> {
 /// the syscalls' own parsers ([`syscalls::parse_int`], [`syscalls::parse_f32`],
 /// [`syscalls::parse_f64`]), so the hint predicts exactly what the program gets.
 pub fn input_hint(req: &IoRequest, text: &str) -> Option<String> {
-    let empty = text.trim().is_empty();
+    // Only a zero-length answer is "empty" (-3); blanks are unparsable (-1), as in MARS.
+    let empty = text.is_empty();
     match req {
         IoRequest::InputInt { .. } if empty => Some("Empty: the program will get status -3 in $a1.".into()),
         IoRequest::InputInt { .. } if syscalls::parse_int(text).is_none() => {

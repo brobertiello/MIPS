@@ -142,6 +142,7 @@ pub fn directive_names() -> &'static [&'static str] {
         ".double",
         ".ascii",
         ".asciiz",
+        ".asciz",
         ".space",
         ".align",
         ".globl",

@@ -500,7 +500,7 @@ fn pseudo_instructions_rejected_when_disabled() {
         let src = format!("x: nop\n{line}");
         let d = errs_with(&src, &opts);
         assert_eq!(d.len(), 1, "{line}: {d:?}");
-        assert!(d[0].message.contains("not allowed (enable in settings)"), "{line}: {}", d[0].message);
+        assert!(d[0].message.contains("not allowed (turn on pseudo-instructions)"), "{line}: {}", d[0].message);
         assert!(d[0].message.starts_with("pseudo-instruction"), "{line}: {}", d[0].message);
         assert_eq!(d[0].loc.line, 2);
     }

@@ -134,7 +134,7 @@ fn contents(ui: &mut egui::Ui, s: &mut Settings) {
 
         ui.label("File I/O syscalls");
         ui.checkbox(&mut s.machine.file_io, "Allow syscalls 13-16 to use real files")
-            .on_hover_text("When off, open (13) always fails with -1. Relative paths are relative to the source file.");
+            .on_hover_text("When off, open (13) always fails with -1. Relative paths are relative to the folder of the saved source file; for a program that was never saved (e.g. one opened from File > Examples) they are relative to the simulator's working directory.");
         ui.end_row();
 
         ui.label("Echo console input");

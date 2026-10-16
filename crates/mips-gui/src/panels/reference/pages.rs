@@ -489,7 +489,7 @@ fn real_ops_in(expansion: &str) -> Vec<Op> {
 
 fn directive(ui: &mut Ui, name: &str) {
     let pal = palette(ui);
-    let doc = docs::directive_docs().iter().find(|d| d.name.eq_ignore_ascii_case(name));
+    let doc = docs::directive_doc(name);
     title(ui, name, true);
     ui.label(RichText::new("Assembler directive").color(pal.muted));
     let Some(d) = doc else {

@@ -340,7 +340,7 @@ impl<'a> Expander<'a> {
             // it stays available when pseudo-instructions are disabled.
             if !self.allow_pseudo && form.id != P::Nop {
                 return Err(AsmError::nocol(format!(
-                    "pseudo-instruction '{}' not allowed (enable in settings)",
+                    "pseudo-instruction '{}' not allowed (turn on pseudo-instructions)",
                     form.syntax.replace('#', mn)
                 )));
             }
@@ -724,7 +724,7 @@ impl<'a> Expander<'a> {
             let form = if base.is_some() { format!("{reg}, label($rs)") } else { format!("{reg}, label") };
             if v.label {
                 return Err(AsmError::new(
-                    format!("pseudo-instruction '{} {form}' not allowed (enable in settings)", op.mnemonic()),
+                    format!("pseudo-instruction '{} {form}' not allowed (turn on pseudo-instructions)", op.mnemonic()),
                     e.col,
                 ));
             }

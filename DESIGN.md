@@ -138,10 +138,11 @@ Entry = `Program::entry_point(config.start_at_main)`.
 * PC not word-aligned or below `0x00400000` → AdEL exception (BadVAddr = PC;
   messages as in §3).
 * An address is *executable* if the program has a `TextEntry` there, or
-  self-modifying code is on and the word there is non-zero (an all-zero word
-  outside the program counts as never written, so execution still drops off
-  the end). Without self-modifying code, instructions come from a decode
-  cache that is refreshed when memory is edited from outside (debugger pokes).
+  self-modifying code is on and its memory page is mapped (in any segment; a
+  zero word executes as `nop`), except that an all-zero word at the end of the
+  user text counts as never written, so execution still drops off the end.
+  Instructions come from a decode cache that is refreshed when memory is
+  edited from outside (debugger pokes) and when step-back restores code bytes.
 * If not executable: if PC equals the end of the user text (one past the last
   `.text` word; or `TEXT_BASE` for an empty program) → `Halt::DroppedOff`;
   otherwise halt with a runtime error "attempt to execute non-instruction at 0x…"
@@ -210,7 +211,11 @@ The CPU keeps `pc` and `npc` (address after `pc`).
 * `mtc1 rt, fs` / `mfc1 rt, fs` move raw bits. `lwc1/swc1` 32-bit, `ldc1/sdc1`
   64-bit (address must be 8-byte aligned; low word at the lower address, into
   the even register).
-* No FP exceptions are raised.
+* No FP exceptions are raised. Arithmetic and conversion results that are NaN
+  are stored as the canonical quiet NaN `0x7fc00000` (single) /
+  `0x7ff8000000000000` (double), the values MARS shows (Java
+  `floatToIntBits`), so results do not depend on the host FPU;
+  `mov`/`abs`/`neg`/`mtc1`/`lwc1` keep raw bits.
 
 ### 4.6 Exceptions and interrupts
 When an instruction raises an exception (an `Exception` value, see
@@ -225,7 +230,10 @@ When an instruction raises an exception (an `Exception` value, see
   "Runtime exception at 0x<pc>: <message> [<MNEMONIC> - <description>]", e.g.
   "Runtime exception at 0x00400010: fetch address not aligned on word boundary
   0x10010002 [AdEL - address error on load or instruction fetch]" (messages as
-  MARS, see §3).
+  MARS, see §3). CP0 is still updated as for a handled exception (Cause
+  ExcCode/BD, EPC, BadVAddr for address errors, Status.EXL; `ll_bit` cleared)
+  but the PC is not changed, as MARS does, so the Coprocessor 0 tab explains
+  the crash. Step-back restores CP0 with the rest of the state.
 
 **Interrupts.** Before each step, Cause.IP7..2 (bits 10..15) and the
 keyboard/display bits (8, 9) mirror `mem.devices.interrupt_lines()`
@@ -265,7 +273,10 @@ returns `ExceptionTaken(Interrupt)`. Without a handler interrupts are ignored.
   last executed instruction.
 * `step_back()`: pop a record and restore CPU, stats, status, memory/devices
   (`Memory::rollback`), syscall state, console length, push consumed input
-  back (`InputBuffer::unread`), pop the trace entry, clear `dialog_response`.
+  back (`InputBuffer::unread`), pop the trace entry (records it pushed out of
+  the trace ring come back, for as many steps as the history holds), clear
+  `dialog_response`. Keys typed into the keyboard device that had not reached
+  the program stay queued, behind the keys the undone steps delivered.
   Works from `Halted` and from `WaitingForInput` (it undoes the step before
   the blocked one; status becomes what it was then, i.e. `Ready`).
 * `run(n)`: repeat `step()` up to `n` times; before each step except the
@@ -276,8 +287,9 @@ returns `ExceptionTaken(Interrupt)`. Without a handler interrupts are ignored.
   `end_input()`: `files.set_stdin_eof(true)` (no more input will arrive, see
   §6) and, if waiting on a console read, become `Ready`; batch front ends
   (the CLI) call it when their input is exhausted.
-* Defaults (`MachineConfig`): `history_limit` 50,000 steps (~620 bytes each,
-  ≈30 MB; 0 disables undo), `trace_capacity` 512.
+* Defaults (`MachineConfig`): `history_limit` 50,000 steps (measured ~0.7 KB
+  each, up to ~0.8 KB for MMIO steps: ≈35–40 MB when full; 0 disables undo;
+  the GUI caps the setting at 1,000,000), `trace_capacity` 512.
 * Performance target: ≥ 5 million simple instructions/second in release
   builds with history on (`cargo test --release -p mips-core --lib --
   --ignored --nocapture benchmark`).
@@ -301,13 +313,18 @@ a bad statement), sorted by location, each with line and (when possible) column.
   case-insensitively, so `Add:` is rejected too), a directive or an `.eqv`
   name. Duplicates → error.
 * Like MARS, commas between operands may be omitted where unambiguous
-  (`add $t0 $t1 $t2`, `.word 1 2 3`).
+  (`add $t0 $t1 $t2`, `.word 1 2 3`). A `+`/`-` written against a number but
+  separated by whitespace from a preceding literal starts a new value
+  (`.word 1 -2` is two words, as in MARS); `1 - 2`, `1-2` and `label -2` stay
+  expressions.
 * Mnemonics and directives are case-insensitive. Registers: see
   `isa::registers::parse_gpr/parse_fpr/parse_cp0` (`$` required).
 * Integers: decimal, `0x` hex, `0b` binary, leading `-`/`+`; character
   literals `'a'`, `'\n'`, `'\t'`, `'\r'`, `'\0'`, `'\\'`, `'\''`, `'"'`.
   Hex literals up to `0xffffffff` are accepted where 32-bit values are.
 * Floats (`.float`, `.double`, `li.s`, `li.d`): `1.5`, `-2.0e-3`, `3`, `inf`, `nan`.
+  A literal outside the single (`.float`, `li.s`) or double (`.double`,
+  `li.d`) range is an error; only `inf`/`-inf` give Infinity.
 * Strings: `"..."` with escapes `\n \t \r \0 \\ \" \'` and `\xHH`.
 * Constant expressions: `+ - * / % << >> & | ^ ~`, unary `-`, parentheses,
   over integers, char literals, `.eqv` names, and labels (labels evaluate to
@@ -342,8 +359,12 @@ In `.text`/`.ktext` only instructions and `.word` (raw instruction words,
 emitted as `TextEntry`s) are allowed; other data directives there → error.
 Instructions in a data segment → error. Unknown directive → error.
 `.ent`, `.end`, `.frame`, `.mask`, `.fmask`, `.type`, `.size`, `.section`
-→ ignored with a warning; they are listed by `ignored_directive_names()`, not
-by `directive_names()`.
+→ ignored with a warning (also when their operands contain characters the
+lexer rejects, e.g. `.type main, @function`); they are listed by
+`ignored_directive_names()`, not by `directive_names()`. A directive written
+as a label (`.data:`) is an error ("… is a directive, not a label - remove the
+':' after it"); a segment directive written that way still switches segment,
+so no follow-up errors are reported.
 
 **Limits** (exceeding one is an error, so runaway macros or huge programs
 cannot hang the app): macro nesting depth 32; at most 250,000 lines produced
@@ -431,16 +452,16 @@ an expansion is followed by a `nop`, and offsets account for it.
 | `ror $rd, $rt, $rs` / `ror $rd, $rt, sa` | `rotrv` / `rotr` |
 | load/store `op $rt, addr` (all of `lb lbu lh lhu lw lwl lwr ll sb sh sw swl swr sc lwc1 swc1 ldc1 sdc1`) | `imm16($rs)`: real; `imm32` / `label[+k]`: `lui $at, hiadj(a)` + `op $rt, lo(a)($at)`; `imm32($rs)` / `label[+k]($rs)`: `lui $at, hiadj(a)` + `addu $at, $at, $rs` + `op $rt, lo(a)($at)` |
 | `l.s / s.s / l.d / s.d $ft, addr` | aliases of `lwc1 / swc1 / ldc1 / sdc1` (all address forms) |
-| `ulw $rt, addr` | `lwr $rt, 0(b)` + `lwl $rt, 3(b)` (b = addr; for label/imm32 forms first `la $at, addr` and use `0($at)`/`3($at)`) |
-| `usw $rt, addr` | `swr $rt, 0(b)` + `swl $rt, 3(b)` |
-| `ulh $rt, addr` / `ulhu` | `lb`/`lbu $at, 1(b)` + `lbu $rt, 0(b)` + `sll $at, $at, 8` + `or $rt, $rt, $at` (if b is `$at`, load `$rt` first) |
-| `ush $rt, addr` | `sb $rt, 0(b)` + `rotr $rt, $rt, 8` + `sb $rt, 1(b)` + `rotr $rt, $rt, 24` |
+| `ulw $rt, addr` | `lwr $rt, 0(b)` + `lwl $rt, 3(b)` (b = addr; for label/imm32 forms first `la $at, addr` and use `0($at)`/`3($at)`; if b is `$rt`, first `addiu $at, b, off` and use `0($at)`/`3($at)`; `$rt` = `$at` when the address needs `$at` → error) |
+| `usw $rt, addr` | `swr $rt, 0(b)` + `swl $rt, 3(b)` (`$rt` = `$at` with a label/imm32/large-offset address → error) |
+| `ulh $rt, addr` / `ulhu` | `lb`/`lbu $at, 1(b)` + `lbu $rt, 0(b)` + `sll $at, $at, 8` + `or $rt, $rt, $at` (if b is `$at`, load `$rt` first; `$rt` = `$at` → error) |
+| `ush $rt, addr` | `sb $rt, 0(b)` + `rotr $rt, $rt, 8` + `sb $rt, 1(b)` + `rotr $rt, $rt, 24` (if b is `$rt`, rotating would move the base: `sb $rt, 0(b)` + `srl $at, $rt, 8` + `sb $at, 1(b)`; `$rt` = `$at` with base `$at` → error) |
 | `ld $rt, addr` / `sd` | two `lw`/`sw`: `$rt` from `addr`, `$rt+1` from `addr+4` (if base = `$rt`, load `$rt+1` first; `$rt` = `$ra` → error) |
 | `mfc1.d $rt, $fs` / `mtc1.d` | `mfc1 $rt, $fs` + `mfc1 $rt+1, $fs+1` (fs even) |
 
 `pseudo_mnemonics()` must list exactly the pseudo mnemonics accepted. With
 `allow_pseudo = false`, any pseudo-instruction or extended form except `nop`
-→ error "pseudo-instruction … not allowed (enable in settings)".
+→ error "pseudo-instruction … not allowed (turn on pseudo-instructions)".
 
 ### 5.6 Output
 `Program` (program.rs): `files[0]` is the main file; `text` sorted by address,
@@ -527,7 +548,11 @@ A final line without `'\n'` counts as a line; `read` on fd 0 returns 0;
 /`-Infinity`; if `1e-3 ≤ |x| < 1e7` print shortest round-trip decimal with
 at least one digit after the point (`1.0`, `0.1`, `123.456`); otherwise
 `d.dddE±n` style with shortest digits (`1.0E7`, `1.234E-5`, `-3.4028235E38`).
-Zero → `0.0` / `-0.0`.
+Zero → `0.0` / `-0.0`. Among decimals of the shortest length the closest is
+printed, with exact ties going to the even last digit, as Java does
+(`1234567.25f` → `1234567.2`). Reading floats (6, 7, 52, 53) also accepts Java
+hexadecimal literals such as `0x1.8p1`. For 51–53 a status of −3 means a
+zero-length answer only; an answer of blanks gives −1.
 
 ### 6.1 Keyboard & display MMIO (mmio.rs)
 * `0xffff0000` receiver control: bit 0 ready (read-only), bit 1 interrupt enable (rw).
@@ -544,6 +569,12 @@ Zero → `0.0` / `-0.0`.
 * `interrupt_lines()`: bit 8 while (rx ready && rx IE); bit 9 when the
   transmitter became ready while tx IE is set, until the program next writes
   the transmitter data or control register.
+* Only an access that includes byte 0 of a register has side effects (MARS
+  reacts to the register's own address): `sb`/`sh` to `0xffff000d`–`0xffff000f`
+  only change the stored value (nothing is printed, the transmitter stays
+  ready), and reading bytes 1–3 of receiver data does not consume the key.
+* The undo record of a display write stores only the display length (or the
+  old buffer on a form feed / trim), never a copy of the whole text.
 
 ---
 
@@ -573,15 +604,25 @@ Fill every function in `docs/mod.rs`. Required coverage (unit-test it):
 ## 8. Pipeline model (PIPELINE agent)
 
 `isa/usage.rs`: `reg_usage(&Instr) -> RegUsage { reads, writes }` over a `Reg`
-enum (`Gpr`, `Fpr`, `Hi`, `Lo`, `Fcc`); `$zero` is never a dependency.
-`pipeline/`: `simulate(&[ExecRecord], &PipelineConfig) -> PipelineTimeline`.
+enum (`Gpr`, `Fpr`, `Hi`, `Lo`, `Fcc`); `$zero` is never a dependency. The
+destination of a conditional move (`movn`/`movz`/`movf`/`movt` and their
+`.fmt` forms) is not a read: a false condition just suppresses the write.
+`pipeline/`: `simulate(&[ExecRecord], &PipelineConfig) -> PipelineTimeline`;
+`simulate_from(records, config, first_cycle)` numbers the same timeline from
+a later cycle. The Pipeline panel numbers the replayed trace window from its
+oldest record's `seq + 1` and says when older instructions were dropped from
+the trace.
 Classic textbook 5-stage pipeline (IF ID EX MEM WB), one instruction issued per
 cycle from the executed stream, register file written in the first half of a
 cycle and read in the second:
 * Forwarding on: ALU→ALU no stall; load-use 1 stall; a branch resolved in ID
   that needs a value from the immediately preceding ALU instruction stalls 1,
   from a preceding load stalls 2.
-* Forwarding off: the consumer's ID may not precede the producer's WB.
+* Forwarding off: the consumer reads its registers in its last ID cycle, which
+  may not precede the producer's WB.
+* The hazard detection unit sits in ID: a stalled instruction is held in ID
+  and each stall cycle sends a bubble into EX (load-use likewise); branches
+  resolved in ID resolve in their last ID cycle.
 * Control: predict not-taken; a taken branch/jump costs 1 squashed slot when
   resolved in ID, 2 when resolved in EX (`branch_in_id`). With delay slots on,
   the delay-slot instruction fills the first slot.
@@ -667,7 +708,10 @@ Keyboard & Display.
 * Consume `nav.editor_line` (scroll to it, place the cursor).
 * Call `doc.mark_edited()` on every change.
 * Messages panel: entries coloured by kind with icons, click → `GotoSource`,
-  filter by kind, clear, copy all; auto-scroll on new entries.
+  filter by kind, clear, copy all; auto-scroll on new entries. Repeated
+  runtime events (the same exception cause at the same PC, or the same
+  runtime note) are one entry with an "x N" count; the log keeps the newest
+  10,000 entries and says how many older ones were dropped.
 
 ### 9.3 Text segment, Inspector, Labels (EXECVIEW agent)
 * Text segment: virtualised table (`egui_extras::TableBuilder` or
@@ -766,4 +810,6 @@ Keyboard & Display.
   the CLI calls `machine.end_input()` (§6 "End of input"), so reads see end of
   input instead of blocking. Undo history is off (`history_limit: 0`).
   `mips-cli asm <file.asm> [--format hex|bin|listing] [--delay-slots]
-  [--no-pseudo]` prints machine code. `mips-cli --help`.
+  [--no-pseudo]` prints machine code (`hex`/`bin` are a memory image of user
+  `.text`: gaps are filled with zero words and a note on stderr names them).
+  `mips-cli --help`.

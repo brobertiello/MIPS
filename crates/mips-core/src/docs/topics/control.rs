@@ -79,7 +79,7 @@ A few short forms are just alternative spellings of a real instruction and work 
 
 ## Practising with real instructions only
 
-**Settings > Pseudo-instructions** turns pseudo-instructions off. The assembler then reports "pseudo-instruction ... not allowed (enable in settings)" for each one, which is a good exercise: rewriting `li`, `la`, `move` and `blt` by hand teaches exactly how the processor works. Remember to turn it back on for normal work.
+**Settings > Pseudo-instructions** turns pseudo-instructions off. The assembler then reports "pseudo-instruction ... not allowed (turn on pseudo-instructions)" for each one, which is a good exercise: rewriting `li`, `la`, `move` and `blt` by hand teaches exactly how the processor works. Remember to turn it back on for normal work.
 
 ## Things to watch out for
 

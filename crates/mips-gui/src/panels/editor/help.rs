@@ -291,7 +291,7 @@ pub fn help_for(target: &HelpTarget) -> Help {
             (m.clone(), summary.unwrap_or_else(|| "Pseudo-instruction".to_string()))
         }
         HelpTarget::Directive(d) => {
-            let doc = docs::directive_docs().iter().find(|x| x.name.eq_ignore_ascii_case(d));
+            let doc = docs::directive_doc(d);
             if let Some(doc) = doc {
                 if !doc.syntax.is_empty() {
                     lines.push(HelpLine::Code(doc.syntax.to_string()));
