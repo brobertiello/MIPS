@@ -167,7 +167,7 @@ pub static EXAMPLES: &[Example] = &[
         "Delay slots",
         "Advanced",
         "delay_slots.asm",
-        "Branch delay slots and jal linking to PC+8 (turn on Settings > Machine > Delay slots first)."
+        "Branch delay slots and jal linking to PC+8 (turn on Settings > Delay slots first)."
     ),
     example!(
         "Pipeline hazards",
@@ -238,6 +238,81 @@ mod tests {
             .collect();
         let embedded: HashSet<String> = EXAMPLES.iter().map(|e| e.file_name.to_string()).collect();
         assert_eq!(on_disk, embedded, "examples/*.asm and EXAMPLES must list the same files");
+    }
+
+    /// The string literals in a Rust source file (the labels the GUI shows).
+    fn string_literals(src: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut chars = src.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                // A '"' character literal does not start a string.
+                '\'' if chars.peek() == Some(&'"') => {
+                    chars.next();
+                }
+                '"' => {
+                    let mut s = String::new();
+                    while let Some(c) = chars.next() {
+                        match c {
+                            '\\' => {
+                                chars.next();
+                            }
+                            '"' => break,
+                            c => s.push(c),
+                        }
+                    }
+                    out.push(s);
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Every "Settings > A > B" path an example gives (in its source or its
+    /// menu description) names real items: each step must be a label that the
+    /// menu bar, the toolbar or the Settings window actually shows.
+    #[test]
+    fn settings_paths_name_real_menu_items() {
+        let ui = [include_str!("menus.rs"), include_str!("settings_ui.rs"), include_str!("toolbar.rs")];
+        let labels: Vec<String> = ui
+            .iter()
+            .flat_map(|src| string_literals(src))
+            .filter(|l| l.chars().next().is_some_and(|c| c.is_alphabetic()))
+            .collect();
+        let is_label_at_start = |step: &str| {
+            labels.iter().any(|l| {
+                step.strip_prefix(l.as_str()).is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()))
+            })
+        };
+        let mut paths = 0;
+        let mut failures = Vec::new();
+        for e in EXAMPLES {
+            for line in e.source.lines().chain([e.description]) {
+                for (at, _) in line.match_indices("Settings > ") {
+                    paths += 1;
+                    for step in line[at..].split(" > ") {
+                        let step = step.trim_start_matches('"').replace("...", "…");
+                        if !is_label_at_start(&step) {
+                            failures.push(format!(
+                                "{}: {:?} is not a GUI label, in: {}",
+                                e.file_name,
+                                step,
+                                line.trim()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(paths >= 3, "found only {paths} settings paths");
+        assert!(failures.is_empty(), "settings paths that do not exist:\n{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn string_literals_are_found() {
+        let src = "let a = \"Delay slots\"; let q = '\"'; f(\"All settings…\", \"say \\\"hi\\\"\");";
+        assert_eq!(string_literals(src), vec!["Delay slots", "All settings…", "say hi"]);
     }
 
     #[test]

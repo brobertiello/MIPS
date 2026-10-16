@@ -116,6 +116,15 @@ Little-endian. Loads/stores must be naturally aligned (else AdEL/AdES with
 BadVAddr). There are no privilege checks (user code may touch kernel segments),
 as in MARS.
 
+Address-error messages (MARS wording; `word` becomes `halfword` for 2-byte and
+`doubleword` for 8-byte accesses; hints never name a GUI menu path, since the
+CLI uses flags):
+* misaligned load or instruction fetch: "fetch address not aligned on word boundary 0x10010002"
+* misaligned store: "store address not aligned on word boundary 0x10010002"
+* address below `0x00400000`: "address out of range 0x00000000"
+* store into `.text`/`.ktext` with self-modifying code off: "store to text
+  segment address 0x00400000 is not allowed (turn on self-modifying code)"
+
 ---
 
 ## 4. CPU semantics (EXEC agent)
@@ -126,7 +135,8 @@ as in MARS.
 Entry = `Program::entry_point(config.start_at_main)`.
 
 ### 4.2 Fetch
-* PC not word-aligned or below `0x00400000` → AdEL exception (BadVAddr = PC).
+* PC not word-aligned or below `0x00400000` → AdEL exception (BadVAddr = PC;
+  messages as in §3).
 * An address is *executable* if the program has a `TextEntry` there, or
   self-modifying code is on and the word there is non-zero (an all-zero word
   outside the program counts as never written, so execution still drops off
@@ -211,12 +221,17 @@ When an instruction raises an exception (an `Exception` value, see
   address errors, Status.EXL = 1; `pc = 0x80000180`; clear `ll_bit`; push
   `MachineEvent::ExceptionVectored`; `step()` returns `ExceptionTaken(cause)`.
   The faulting instruction's destination is not written.
-* **Otherwise**: halt with `Halt::Error(RuntimeError)` (message as MARS, e.g.
-  "Runtime exception at 0x00400010: arithmetic overflow").
+* **Otherwise**: halt with `Halt::Error(RuntimeError)`, displayed as
+  "Runtime exception at 0x<pc>: <message> [<MNEMONIC> - <description>]", e.g.
+  "Runtime exception at 0x00400010: fetch address not aligned on word boundary
+  0x10010002 [AdEL - address error on load or instruction fetch]" (messages as
+  MARS, see §3).
 
 **Interrupts.** Before each step, Cause.IP7..2 (bits 10..15) and the
 keyboard/display bits (8, 9) mirror `mem.devices.interrupt_lines()`
-(software bits 8–9 latched by `mtc0` in `cp0[22]` are ORed in). If a handler exists,
+(software bits 8–9 latched by `mtc0` in `cp0[22]` are ORed in). Writing back a
+Cause bit 8/9 that is currently driven by a device does not create a software
+interrupt request. If a handler exists,
 Status.IE = 1, Status.EXL = 0 and `(Cause.IP & Status.IM) != 0`, the step
 takes the interrupt instead of executing an instruction: ExcCode = 0, EPC =
 `pc` (BD rules as above), EXL = 1, `pc = 0x80000180`; `stats.interrupts += 1`;
@@ -311,7 +326,7 @@ a bad statement), sorted by location, each with line and (when possible) column.
 | `.byte v, …` | 8-bit (range −128..255), char literals allowed |
 | `.float f, …` / `.double f, …` | IEEE values (`v:n` allowed) |
 | `.ascii "s", …` | bytes, no terminator |
-| `.asciiz "s", …` | bytes + NUL after each string |
+| `.asciiz "s", …` | bytes + NUL after each string (`.asciz` is an alias) |
 | `.space n` | n zero bytes |
 | `.align n` | align to 2ⁿ (n = 0..3). `.align 0` turns off automatic alignment until the next segment directive. In `.text`/`.ktext` the padding is `nop` words (`TextEntry`s with word 0) |
 | `.globl sym, …` / `.global` | mark global (warn if never defined) |
@@ -593,8 +608,8 @@ Keyboard & Display.
   Save, Save As…, Export ▸ [text segment as hex / binary text / raw bytes,
   data segment dump, listing], Exit); Edit (Undo/Redo via editor, Find,
   Replace, Go to line); Run (Assemble F3, Run/Continue F5, Pause F6, Step F7,
-  Step Back F8, Toggle Breakpoint F9, Run to cursor, Reset F12, Clear
-  breakpoints); View (toggle/focus each panel, Reset layout, theme, font size
+  Step Back F8, Toggle Breakpoint F9, Run to Cursor, Reset F12, Clear All
+  Breakpoints); View (toggle/focus each panel, Reset layout, theme, font size
   +/−); Settings (opens settings window); Help (Getting started, Reference,
   Keyboard shortcuts, About).
 * **Toolbar** under the menu: Assemble, Run, Pause, Step, Step Back, Reset,
@@ -741,12 +756,13 @@ Keyboard & Display.
 * `mips-cli`: `mips-cli run <file.asm> [--delay-slots] [--no-main]
   [--max-steps N (default 50_000_000)] [--input TEXT | --input-file PATH]
   [--seed N] [--regs] [--stats] [--trace] [--self-modifying] [--no-pseudo]
-  [-q|--quiet]`; console output to stdout, input from `--input`/`--input-file`
-  or stdin, dialogs on stdin/stderr; exit code = program exit code, 2
-  assembly error, 3 runtime error, 4 step limit (64 usage, 66 unreadable
-  file, 74 I/O error). Input is handed to the machine one line at a time
-  (CRLF → LF; a final line without newline gets one); consumed input is echoed
-  into the transcript unless stdin is a terminal. When the input is exhausted
+  [--no-echo] [-q|--quiet]`; console output to stdout, input from
+  `--input`/`--input-file` or stdin, dialogs on stdin/stderr; exit code =
+  program exit code, 2 assembly error, 3 runtime error, 4 step limit (64
+  usage, 66 unreadable file, 74 I/O error). Input is handed to the machine one
+  line at a time (CRLF → LF; a final line without newline gets one); consumed
+  input is echoed into the transcript unless stdin is a terminal or
+  `--no-echo` is given. When the input is exhausted
   the CLI calls `machine.end_input()` (§6 "End of input"), so reads see end of
   input instead of blocking. Undo history is off (`history_limit: 0`).
   `mips-cli asm <file.asm> [--format hex|bin|listing] [--delay-slots]

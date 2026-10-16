@@ -1,10 +1,12 @@
 //! Coverage and consistency tests for the reference content.
 
 use super::*;
-use crate::assembler::{directive_names, pseudo_mnemonics};
+use crate::assembler::{AsmOptions, assemble, directive_names, pseudo_mnemonics};
 use crate::isa::registers::{CP0_VISIBLE, GPR_NAMES};
 use crate::isa::{Fields, OPS, decode, encode};
+use crate::{Halt, Machine, MachineConfig, Program, Status};
 use std::collections::{BTreeSet, HashSet};
+use std::sync::Arc;
 
 // ------------------------------------------------------------------ helpers
 
@@ -221,6 +223,72 @@ fn code_blocks(body: &str) -> Vec<String> {
     blocks
 }
 
+/// Code blocks worth assembling: complete programs (defining `main`) and
+/// declarations that switch segments. Programs that `.include` other files
+/// cannot be assembled on their own.
+fn is_assemblable(block: &str) -> bool {
+    !block.contains(".include")
+        && block.lines().any(|l| {
+            l.starts_with("main:")
+                || matches!(l.split_whitespace().next(), Some(".text" | ".data" | ".ktext" | ".kdata"))
+        })
+}
+
+/// Complete programs: code blocks that define `main`.
+fn is_program(block: &str) -> bool {
+    is_assemblable(block) && block.lines().any(|l| l.starts_with("main:"))
+}
+
+/// The text of section `## heading` of a topic body, up to the next section.
+fn section<'a>(body: &'a str, heading: &str) -> &'a str {
+    let marker = format!("## {heading}\n");
+    let start = body.find(&marker).unwrap_or_else(|| panic!("no section {heading:?}")) + marker.len();
+    let rest = &body[start..];
+    &rest[..rest.find("\n## ").unwrap_or(rest.len())]
+}
+
+/// The lines of a topic body outside code blocks.
+fn prose_lines(body: &str) -> Vec<&str> {
+    let mut in_code = false;
+    let mut lines = Vec::new();
+    for line in body.lines() {
+        if line == "```" {
+            in_code = !in_code;
+        } else if !in_code {
+            lines.push(line);
+        }
+    }
+    lines
+}
+
+/// Assemble `source` (panicking with the errors if it does not assemble).
+fn assemble_ok(what: &str, source: &str, delay_slots: bool) -> Program {
+    let opts = AsmOptions { delay_slots, ..Default::default() };
+    assemble(source, &opts).unwrap_or_else(|errors| {
+        let messages: Vec<&str> = errors.iter().filter(|d| d.is_error()).map(|d| d.message.as_str()).collect();
+        panic!("{what} does not assemble: {messages:?}\n{source}")
+    })
+}
+
+/// Load `program`, queue console `input` and keyboard `keys`, and run at most `steps` instructions.
+fn run_program(program: Program, config: MachineConfig, input: &str, keys: &str, steps: u64) -> Machine {
+    let mut m = Machine::new(config);
+    m.load(Arc::new(program));
+    if !input.is_empty() {
+        m.push_input(input);
+    }
+    for key in keys.bytes() {
+        m.mem.devices.push_key(key);
+    }
+    m.run(steps);
+    m
+}
+
+/// A machine configuration that never touches real files.
+fn sandbox() -> MachineConfig {
+    MachineConfig { file_io: false, ..Default::default() }
+}
+
 // ------------------------------------------------------------------ instructions
 
 #[test]
@@ -412,6 +480,13 @@ fn every_pseudo_mnemonic_is_documented() {
     }
     assert_eq!(pseudo_docs_for("BLT").count(), 2, "blt has a register and an immediate form");
     assert_eq!(pseudo_docs_for("la").count(), 5);
+    // ld/sd accept every address form of §5.5, like the other loads and stores.
+    for mn in ["ld", "sd"] {
+        for operand in ["offset($rs)", "label", "label($rs)"] {
+            let form = format!("{mn} $rt, {operand}");
+            assert!(pseudo_docs().iter().any(|d| d.syntax == form), "{form} is not documented");
+        }
+    }
 }
 
 #[test]
@@ -465,6 +540,44 @@ fn pseudo_expansions_match_design_examples() {
     assert!(find("div $rd, $rs, $rt").expansion.starts_with("bne $rt, $zero, +1"));
 }
 
+/// Each documented expansion is what the assembler produces for the page's
+/// own example. Forms whose expansion depends on the operand (alternatives
+/// introduced by `# imm in ...:` / `# otherwise:`, or `li $at, imm`) are left
+/// to the assembler's tests.
+#[test]
+fn pseudo_expansions_match_the_assembler() {
+    let mut compared = 0;
+    for doc in pseudo_docs() {
+        let alternatives = ["# imm in", "# -imm in", "# otherwise", "# any other"];
+        if alternatives.iter().any(|a| doc.expansion.contains(a)) || doc.expansion.contains("li $at") {
+            continue;
+        }
+        let what = format!("pseudo {}", doc.syntax);
+        let documented: Vec<&str> =
+            doc.expansion.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_whitespace().next()).collect();
+        let source = format!("        .text\n{}\n", doc.example);
+        let program = assemble_ok(&what, &source, false);
+        // The last example line that uses the mnemonic (earlier lines set up operands).
+        let uses = |l: &&str| l.split('#').next().unwrap_or("").split_whitespace().any(|w| w == doc.mnemonic);
+        let line = source
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| uses(l))
+            .map(|(i, _)| i as u32 + 1)
+            .last()
+            .unwrap_or_else(|| panic!("{what}: the example does not use {}", doc.mnemonic));
+        let assembled: Vec<&str> = program
+            .text
+            .iter()
+            .filter(|e| e.loc.line == line)
+            .map(|e| decode(e.word).map_or("?", |i| i.op.mnemonic()))
+            .collect();
+        assert_eq!(assembled, documented, "{what}: the assembler expands the example differently");
+        compared += 1;
+    }
+    assert!(compared > 50, "only {compared} expansions were compared");
+}
+
 // ------------------------------------------------------------------ directives and syscalls
 
 #[test]
@@ -485,6 +598,10 @@ fn every_directive_is_documented() {
     assert_eq!(directive_doc("word").map(|d| d.name), Some(".word"));
     assert_eq!(directive_doc(".ASCIIZ").map(|d| d.name), Some(".asciiz"));
     assert!(directive_doc(".nonsense").is_none());
+    // .asciz (GNU spelling) is documented on the .asciiz page.
+    let asciiz = directive_doc(".asciz").expect(".asciz resolves to the .asciiz page");
+    assert_eq!(asciiz.name, ".asciiz");
+    assert!(asciiz.syntax.contains(".asciz") && asciiz.description.contains(".asciz"), "{asciiz:?}");
 }
 
 #[test]
@@ -693,7 +810,6 @@ fn markdown_validator_rejects_unsupported_syntax() {
 /// on its own; it runs for real once the assembler exists.
 #[test]
 fn examples_assemble() {
-    use crate::assembler::{AsmOptions, assemble};
     let opts = AsmOptions::default();
     if assemble("nop\n", &opts).is_err() {
         eprintln!("assembler not available: skipping the example check");
@@ -716,13 +832,15 @@ fn examples_assemble() {
     for doc in directive_docs().iter().filter(|d| d.name != ".include") {
         check(format!("directive {}", doc.name), format!("{}\n", doc.example));
     }
-    // Complete programs (those defining `main`) must assemble; fragments and
-    // programs that `.include` other files are not checked.
+    // The alias documented on the .asciiz page, once the assembler accepts it.
+    if directive_names().contains(&".asciz") {
+        check("directive .asciz".into(), "        .data\nmsg:    .asciz \"hi\"\n".into());
+    }
+    // Complete programs (those defining `main`) and declarations that switch
+    // segments (`.data`, `.text`, ...) must assemble; fragments and programs
+    // that `.include` other files are not checked.
     for t in topics() {
-        let programs = code_blocks(t.body)
-            .into_iter()
-            .filter(|b| b.lines().any(|l| l.starts_with("main:")) && !b.contains(".include"));
-        for block in programs {
+        for block in code_blocks(t.body).into_iter().filter(|b| is_assemblable(b)) {
             check(format!("topic {}", t.id), block);
         }
     }
@@ -739,6 +857,11 @@ fn reference_matches_the_implemented_rules() {
     };
     assert!(text(Op::Sc).contains("successful sc consumes it"), "{}", text(Op::Sc));
     assert!(text(Op::Ll).contains("by a successful sc"), "{}", text(Op::Ll));
+    // The operation shows the link being consumed, too.
+    assert_eq!(
+        render(Op::Sc, Fields { rt: 8, rs: 4, imm: 0, ..Default::default() }, 0x0040_0000),
+        "if (LLbit == 1) MEM32[$a0 + 0] = $t0; $t0 = LLbit; LLbit = 0"
+    );
     assert!(text(Op::CvtWS).contains("toward zero") && text(Op::CvtWD).contains("toward zero"));
     assert!(text(Op::RoundWS).contains("ties to even") && text(Op::RoundWD).contains("ties to even"));
     assert!(text(Op::Mtc0).contains("only bits 8 and 9 of Cause"), "{}", text(Op::Mtc0));
@@ -746,4 +869,417 @@ fn reference_matches_the_implemented_rules() {
     for op in [Op::Jal, Op::Jalr, Op::Bltzal, Op::Bgezal] {
         assert!(text(op).contains("PC + 4") && text(op).contains("PC + 8"), "{}", text(op));
     }
+}
+
+// ------------------------------------------------------------------ examples run
+
+/// What a complete topic program does when it runs.
+struct Expected {
+    /// The first line of the code block (usually its title comment).
+    first_line: &'static str,
+    delay_slots: bool,
+    /// Console input typed before the run.
+    input: &'static str,
+    /// Keys typed into the Keyboard & Display panel before the run.
+    keys: &'static str,
+    console: &'static str,
+    display: &'static str,
+}
+
+const fn expect(first_line: &'static str, console: &'static str) -> Expected {
+    Expected { first_line, delay_slots: false, input: "", keys: "", console, display: "" }
+}
+
+/// Every complete program in the topics runs without a runtime error, and the
+/// programs whose output the text describes print exactly that.
+#[test]
+fn topic_programs_run_correctly() {
+    let expected = [
+        expect("# hello.asm - print a greeting and exit", "Hello, MIPS!\n"),
+        expect("# sum.asm - add two numbers stored in memory and print the result", "x + y = 42"),
+        expect("# Calling convention demo: prints 64", "64"),
+        expect("# Print -6 in four different ways", "-6\n0xfffffffa\n11111111111111111111111111111010\n4294967290"),
+        Expected { input: "5\n", ..expect("# Read n and print 1 + 2 + ... + n", "Enter n: 5\nSum = 15") },
+        expect("# Sum the elements of an array: prints 31", "31"),
+        Expected {
+            input: "hello\n",
+            ..expect("# Read a line and print it in upper case", "Type a word: hello\nHELLO\n")
+        },
+        expect("# Recursive factorial: prints 120", "120"),
+        Expected {
+            input: "5\n7\n",
+            ..expect("# Read two integers and print their sum", "First number: 5\nSecond number: 7\nThe sum is 12\n")
+        },
+        Expected {
+            input: "1\n",
+            ..expect("# Area of a circle: read the radius and print pi * r * r", "Radius: 1\nArea = 3.141592653589793")
+        },
+        expect("        .eqv SYS_PRINT_INT 1", "20"),
+        expect("        .eqv  SYS_PRINT_INT    1", "Counted to 5"),
+        expect(
+            "# An exception handler that reports the problem and skips the faulting instruction",
+            "Exception caught, code 12\nException caught, code 4\nBack in main\n",
+        ),
+        // Keys typed faster than the main loop takes them must all arrive.
+        Expected {
+            keys: "hi q",
+            ..expect("# Keyboard interrupts: keys typed in the Keyboard & Display panel are echoed; q quits", "hi q")
+        },
+        Expected {
+            keys: "abq",
+            display: "abq",
+            ..expect("# Echo keys from the keyboard to the display until q is typed", "")
+        },
+        expect("# Run this twice: with delay slots off (the default) and on", "10"),
+        Expected { delay_slots: true, ..expect("# Run this twice: with delay slots off (the default) and on", "30") },
+        expect("# show(%reg): print a register in hex followed by a newline", "0x00001234\n0x00012340\n"),
+    ];
+    let mut matched = vec![false; expected.len()];
+    let mut failures = Vec::new();
+    for t in topics() {
+        for block in code_blocks(t.body).into_iter().filter(|b| is_program(b)) {
+            let first_line = block.lines().next().unwrap_or("");
+            let what = format!("topic {} program {first_line:?}", t.id);
+            let runs: Vec<usize> = (0..expected.len()).filter(|&i| expected[i].first_line == first_line).collect();
+            if runs.is_empty() {
+                // Its output is not described: it must at least run without an error.
+                let m = run_program(assemble_ok(&what, &block, false), sandbox(), "", "", 100_000);
+                if let Status::Halted(Halt::Error(e)) = &m.status {
+                    failures.push(format!("{what}: {e}"));
+                }
+                continue;
+            }
+            for i in runs {
+                matched[i] = true;
+                let e = &expected[i];
+                let config = MachineConfig { delay_slots: e.delay_slots, ..sandbox() };
+                let m = run_program(assemble_ok(&what, &block, e.delay_slots), config, e.input, e.keys, 1_000_000);
+                let (console, display) = (m.console.text(), m.mem.devices.display_text());
+                if !matches!(m.status, Status::Halted(Halt::Exited { code: 0 }))
+                    || console != e.console
+                    || display != e.display
+                {
+                    failures.push(format!(
+                        "{what} (delay slots {}): ended {:?} with console {console:?} and display {display:?}, \
+                         expected exit 0 with console {:?} and display {:?}",
+                        e.delay_slots, m.status, e.console, e.display
+                    ));
+                }
+            }
+        }
+    }
+    for (e, found) in expected.iter().zip(matched) {
+        assert!(found, "no topic program starts with {:?}", e.first_line);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Data declarations whose comment starts with an address (`a: .byte 1  # 0x10010000`)
+/// are assembled exactly there.
+#[test]
+fn commented_data_addresses_match_the_assembler() {
+    let mut checked = 0;
+    for t in topics() {
+        for block in code_blocks(t.body).into_iter().filter(|b| is_assemblable(b)) {
+            let program = assemble_ok(t.id, &block, false);
+            for line in block.lines() {
+                let (code, comment) = line.split_once('#').unwrap_or((line, ""));
+                let Some((label, rest)) = code.split_once(':') else { continue };
+                let Some(hex) = comment.trim().split([' ', ':']).next().and_then(|w| w.strip_prefix("0x")) else {
+                    continue;
+                };
+                if !rest.trim_start().starts_with('.') {
+                    continue;
+                }
+                let addr = u32::from_str_radix(hex, 16).unwrap_or_else(|_| panic!("{line}"));
+                let symbol = program.symbols.iter().find(|s| s.name == label.trim());
+                assert_eq!(symbol.map(|s| s.addr), Some(addr), "topic {}: {line}", t.id);
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked >= 5, "the memory-layout topic documents the addresses of its alignment example");
+}
+
+/// Every instruction, pseudo-instruction and directive example, run with the
+/// argument registers pointing at an 8-byte-aligned buffer and every other
+/// register as after reset (in particular `$sp` = 0x7fffeffc, which is only a
+/// multiple of 4), makes no misaligned or out-of-range data access.
+#[test]
+fn reference_examples_make_valid_memory_accesses() {
+    use crate::layout::DATA_BASE;
+    let wrap = |example: &str| format!("        .text\n{example}\n");
+    let mut examples: Vec<(String, String)> = instructions::INSTR_DOCS
+        .iter()
+        .map(|d| (format!("instruction {}", d.op.mnemonic()), wrap(d.example)))
+        .collect();
+    examples.extend(pseudo_docs().iter().map(|d| (format!("pseudo {}", d.syntax), wrap(d.example))));
+    examples.extend(
+        directive_docs()
+            .iter()
+            .filter(|d| d.name != ".include")
+            .map(|d| (format!("directive {}", d.name), format!("{}\n", d.example))),
+    );
+    let mut failures = Vec::new();
+    for (what, source) in examples {
+        // Examples that do not assemble are reported by `examples_assemble`.
+        let Ok(program) = assemble(&source, &AsmOptions::default()) else {
+            continue;
+        };
+        let mut m = Machine::new(sandbox());
+        m.load(Arc::new(program));
+        for reg in 4..=7 {
+            m.cpu.gpr[reg] = DATA_BASE;
+        }
+        m.run(1000);
+        if let Status::Halted(Halt::Error(e)) = &m.status {
+            // Fetch errors (e.g. `jr $ra` with $ra = 0) have BadVAddr = PC.
+            let data_access = matches!(e.cause, Some(ExceptionCause::AddressLoad | ExceptionCause::AddressStore))
+                && e.bad_addr != Some(e.pc);
+            if data_access {
+                failures.push(format!("{what}: {e}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "examples with bad memory accesses:\n{}", failures.join("\n"));
+}
+
+/// Doubles need 8-byte-aligned addresses, and the initial `$sp` is not one.
+#[test]
+fn double_alignment_advice() {
+    for i in 20..32 {
+        let usage = fpr_doc(i).usage;
+        assert!(usage.contains("multiple of 8") && usage.contains("swc1"), "$f{i}: {usage}");
+    }
+    let fp = topic("floating-point").unwrap().body;
+    assert!(
+        fp.contains("multiple of 8") && fp.contains("0x7fffeffc"),
+        "the floating-point topic should warn about $sp"
+    );
+}
+
+/// Advice to add 4 to EPC explains what happens when the fault was in a delay slot.
+#[test]
+fn skipping_a_fault_explains_delay_slots() {
+    let eret = instr_doc(Op::Eret);
+    let texts = [
+        ("eret", format!("{} {}", eret.description, eret.notes)),
+        ("EPC", cp0_doc(14).unwrap().usage.to_string()),
+        (
+            "exceptions topic",
+            section(topic("exceptions-and-interrupts").unwrap().body, "Writing a handler").to_string(),
+        ),
+    ];
+    for (what, text) in texts {
+        assert!(text.contains("add 4"), "{what}: {text}");
+        assert!(
+            text.contains("BD") && text.contains("EPC + 8"),
+            "{what} should explain faults in a delay slot: {text}"
+        );
+    }
+    let pitfalls = section(topic("delay-slots").unwrap().body, "Pitfalls");
+    assert!(pitfalls.contains("add 4") && pitfalls.contains("Exceptions and Interrupts"), "{pitfalls}");
+}
+
+/// The Status page describes what `mtc0`/`mfc0` really do with the other bits.
+#[test]
+fn status_doc_matches_the_cpu() {
+    let usage = cp0_doc(12).unwrap().usage;
+    assert!(!usage.contains("read as 0") && usage.contains("read back"), "{usage}");
+    let source = "        .text\nmain:   li   $t0, 0xfffffffc\n        mtc0 $t0, $12\n        mfc0 $t1, $12\n        li   $v0, 10\n        syscall\n";
+    let m = run_program(assemble_ok("status", source, false), sandbox(), "", "", 100);
+    assert_eq!(m.cpu.gpr[9], 0xffff_fffc, "every Status bit reads back as written");
+}
+
+/// Freeing a frame moves `$sp` up, so the freed words are below it.
+#[test]
+fn freed_stack_memory_is_below_sp() {
+    let mistakes = section(topic("functions-and-the-stack").unwrap().body, "Common mistakes");
+    assert!(mistakes.contains("below `$sp`") && !mistakes.contains("above `$sp`"), "{mistakes}");
+}
+
+/// Renamed macro labels (`label_M<n>`) that a topic mentions exist in its examples.
+#[test]
+fn renamed_macro_labels_named_in_topics_exist() {
+    let is_renamed = |s: &&str| {
+        s.rsplit_once("_M")
+            .is_some_and(|(name, n)| !name.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let mut checked = 0;
+    for t in topics() {
+        let mentioned: Vec<&str> =
+            prose_lines(t.body).into_iter().flat_map(|l| l.split('`').skip(1).step_by(2)).filter(is_renamed).collect();
+        if mentioned.is_empty() {
+            continue;
+        }
+        let symbols: HashSet<String> = code_blocks(t.body)
+            .into_iter()
+            .filter(|b| is_assemblable(b))
+            .flat_map(|b| assemble_ok(t.id, &b, false).symbols.into_iter().map(|s| s.name))
+            .collect();
+        for name in mentioned {
+            assert!(symbols.contains(name), "topic {}: `{name}` is not a label of its examples: {symbols:?}", t.id);
+            checked += 1;
+        }
+    }
+    assert!(checked >= 2, "the macros topic names the renamed labels");
+}
+
+/// Menu paths the topics may use: a snapshot of the menus built in
+/// `crates/mips-gui/src/menus.rs` (update it when a menu item is renamed).
+const MENU_PATHS: &[&str] = &[
+    "File > New",
+    "File > Open…",
+    "File > Open Recent",
+    "File > Examples",
+    "File > Examples > Basics > Hello, World",
+    "File > Save",
+    "File > Save As…",
+    "File > Export",
+    "File > Exit",
+    "Edit > Undo",
+    "Edit > Redo",
+    "Edit > Find…",
+    "Edit > Replace…",
+    "Edit > Go to line…",
+    "Edit > Toggle comment",
+    "Run > Assemble",
+    "Run > Run",
+    "Run > Continue",
+    "Run > Pause",
+    "Run > Step",
+    "Run > Step Back",
+    "Run > Reset",
+    "Run > Toggle Breakpoint",
+    "Run > Run to Cursor",
+    "Run > Clear All Breakpoints",
+    "Run > Speed",
+    "View > Go to panel",
+    "View > Reset layout",
+    "View > Theme",
+    "View > Larger text",
+    "View > Smaller text",
+    "View > Reset text size",
+    "Settings > Delay slots",
+    "Settings > Pseudo-instructions",
+    "Settings > Start at main",
+    "Settings > Auto-assemble",
+    "Settings > Self-modifying code",
+    "Settings > Register names",
+    "Settings > Highlight changes",
+    "Settings > All settings…",
+    "Help > Getting started",
+    "Help > MIPS reference",
+    "Help > Syscall reference",
+    "Help > Welcome tips",
+    "Help > Keyboard shortcuts",
+    "Help > About",
+];
+
+/// Topics name menu items, other topics and simulator messages exactly as
+/// the program shows them.
+#[test]
+fn topics_use_the_gui_names() {
+    let titles: Vec<&str> = topics().iter().map(|t| t.title).collect();
+    let is_topic = |name: &str| {
+        titles.iter().any(|t| *t == name || t.strip_prefix("The ") == Some(name) || t.split(':').next() == Some(name))
+    };
+    let roots = ["File", "Edit", "Run", "View", "Settings", "Help"];
+    let mut failures = Vec::new();
+    for t in topics() {
+        for line in prose_lines(t.body) {
+            if line.contains("dropped off the bottom") {
+                failures.push(format!("{}: the simulator reports \"execution ran past the last instruction\"", t.id));
+            }
+            let prose = line.split('`').step_by(2).collect::<Vec<_>>().join("`...`");
+            // Menu paths are written in bold, exactly as the menus show them.
+            for (i, part) in prose.split("**").enumerate() {
+                if i % 2 == 1 && part.contains(" > ") && !MENU_PATHS.contains(&part) {
+                    failures.push(format!("{}: no menu item {part:?}", t.id));
+                }
+                if i % 2 == 0 && roots.iter().any(|r| part.contains(&format!("{r} > "))) {
+                    failures.push(format!("{}: write menu paths in bold: {part:?}", t.id));
+                }
+            }
+            // "(see Title)" and "the Title topic" name existing topics.
+            for (start, _) in prose.match_indices("(see ") {
+                let name = prose[start + 5..].split(')').next().unwrap_or("");
+                if name.starts_with(char::is_uppercase) && !is_topic(name) {
+                    failures.push(format!("{}: no topic is called {name:?}", t.id));
+                }
+            }
+            for (end, _) in prose.match_indices(" topic") {
+                if prose[end + 6..].starts_with(char::is_alphabetic) {
+                    continue;
+                }
+                let before = &prose[prose[..end].rfind(". ").map_or(0, |i| i + 2)..end];
+                let candidates: Vec<&str> = before
+                    .match_indices("the ")
+                    .chain(before.match_indices("The "))
+                    .map(|(i, _)| &before[i + 4..])
+                    .filter(|c| c.starts_with(char::is_uppercase))
+                    .collect();
+                if !candidates.is_empty() && !candidates.iter().any(|c| is_topic(c)) {
+                    failures.push(format!("{}: no topic is called {candidates:?}", t.id));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The reference-notation topic shows operations as the Reference page shows
+/// them (placeholders without braces; one statement per line) and as the
+/// Instruction Inspector renders them (`render_operation`).
+#[test]
+fn reference_notation_samples_match_the_pages() {
+    let body = topic("reference-notation").unwrap().body;
+    let mut checked = 0;
+    for line in body.lines() {
+        if let Some(rest) = line.strip_prefix("Reference:") {
+            let (syntax, shown) = rest.trim().split_once("  ").unwrap_or_else(|| panic!("{line}"));
+            let op = Op::from_mnemonic(syntax.split_whitespace().next().unwrap()).unwrap();
+            let template = instr_doc(op).operation;
+            assert!(!template.contains("; "), "{syntax}: the page shows one statement per line");
+            let mut page = template.to_string();
+            for reg in ["rd", "rs", "rt", "fd", "fs", "ft"] {
+                page = page.replace(&format!("{{{reg}}}"), &format!("${reg}"));
+            }
+            for other in ["imm", "sa", "cc", "label", "pos", "size"] {
+                page = page.replace(&format!("{{{other}}}"), other);
+            }
+            assert_eq!(shown.trim(), page, "Reference page for {syntax}");
+            checked += 1;
+        } else if let Some(rest) = line.strip_prefix("Inspector:") {
+            let (asm, shown) = rest.trim().split_once("  ").unwrap_or_else(|| panic!("{line}"));
+            let program = assemble_ok(asm, &format!("        .text\n        {asm}\n"), false);
+            let instr = decode(program.text[0].word).unwrap();
+            assert_eq!(shown.trim(), render_operation(&instr, program.text[0].addr), "Inspector for {asm}");
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 6);
+}
+
+/// Runtime errors quoted in the topics use the simulator's wording
+/// (`RuntimeError`'s Display: message, then mnemonic and description).
+#[test]
+fn quoted_runtime_errors_use_the_simulator_wording() {
+    use crate::RuntimeError;
+    let misaligned = RuntimeError {
+        pc: 0x0040_0024,
+        cause: Some(ExceptionCause::AddressLoad),
+        bad_addr: Some(0x1001_0002),
+        message: "fetch address not aligned on word boundary 0x10010002".into(),
+    };
+    let tips = section(topic("debugging-tips").unwrap().body, "Understand run-time errors");
+    assert!(tips.contains(&format!("\"{misaligned}\"")), "{tips}");
+    assert!(tips.contains("\"address out of range 0x00000004\""), "{tips}");
+    let without = section(topic("exceptions-and-interrupts").unwrap().body, "Without a handler");
+    let cause = ExceptionCause::Overflow;
+    assert!(
+        without.contains("\"Runtime exception at 0x00400010: arithmetic overflow in add")
+            && without.contains(&format!("[{} - {}]\"", cause.mnemonic(), cause.description())),
+        "{without}"
+    );
 }

@@ -29,24 +29,32 @@
 //!   the EX/MEM → ID path), one from a preceding load costs 2 stalls. Store
 //!   data is treated like any other EX operand (no MEM-to-MEM forwarding), as
 //!   in the textbook hazard unit.
-//! * **Forwarding off:** an instruction may not be in ID (reading registers)
-//!   before the cycle in which its producer is in WB.
+//! * **Forwarding off:** an instruction reads its registers in ID no earlier
+//!   than the cycle in which its producer is in WB; until then it is held in
+//!   ID.
 //! * **Control:** predict not-taken. A taken branch or jump (and `eret`)
 //!   squashes the instructions fetched after it until it resolves: 1 slot
 //!   when resolved in ID, 2 when resolved in EX. With delay slots on, the
 //!   delay-slot instruction (which always executes) fills the first slot.
 //! * **Exceptions** are detected in the stage that raises them (RI, `break`
-//!   in ID; overflow and traps in EX; data address errors in MEM; fetch
-//!   address errors in IF). The faulting instruction's later stages are
-//!   flushed, as are the younger instructions fetched before the exception
-//!   was detected. Its results are never forwarded.
-//! * **Stalls** are drawn where the instruction waits: *before ID* when the
-//!   value is needed in ID (forwarding off, or a branch resolved in ID), so
-//!   the ID cell lines up with the cycle the register is read; *before EX*
-//!   when the value is needed in EX (load-use). Instructions behind a stalled
-//!   one wait in IF (a "blocked" stall, not counted as an extra bubble).
-//! * Interrupts are not instructions; when execution jumps without a branch
-//!   (an interrupt was taken) the model notes it but charges no penalty.
+//!   in ID; overflow and traps in EX; data address errors in MEM). The
+//!   faulting instruction's later stages are flushed, as are the younger
+//!   instructions fetched before the exception was detected (these may have
+//!   got as far as EX). Its results are never forwarded.
+//! * **Stalls:** the hazard detection unit sits in ID. An instruction whose
+//!   operand is not ready yet is held in ID, and a bubble enters EX in each
+//!   stall cycle. A value needed in ID (forwarding off, or a branch resolved
+//!   in ID) is read in the instruction's last ID cycle, which is also when
+//!   such a branch resolves; a value needed in EX (load-use) is forwarded
+//!   into EX. The instruction behind a stalled one waits in IF (a "blocked"
+//!   stall, not counted as an extra bubble).
+//! * Interrupts and instruction-fetch address errors (a jump to a misaligned
+//!   address, or below the text segment) execute no instruction, so they are
+//!   not in the trace. When execution continues somewhere other than where
+//!   the previous instruction pointed, the model notes it (naming the fetch
+//!   address error when the expected address could not be fetched) but
+//!   charges no penalty. A taken branch whose delay slot was interrupted
+//!   redirects nothing: it executes again after the handler returns.
 //!
 //! [`simulate`] produces a [`PipelineTimeline`]: one [`PipeEntry`] per executed
 //! instruction with its stage cycles, stalls, forwarding paths, squashed
@@ -190,8 +198,9 @@ pub enum StallCause {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stall {
     pub cycle: u64,
-    /// The stage the instruction is waiting to enter: [`Stage::Id`] (it is
-    /// held after IF) or [`Stage::Ex`] (it is held in ID).
+    /// The stage the instruction is waiting to enter: [`Stage::Id`] (it waits
+    /// in IF behind a stalled instruction) or [`Stage::Ex`] (the hazard
+    /// detection unit holds it in ID).
     pub before: Stage,
     pub cause: StallCause,
 }
@@ -237,6 +246,9 @@ pub struct SquashedSlot {
     pub fetch_cycle: u64,
     /// The cycle it entered ID, if it got that far before the flush.
     pub decode_cycle: Option<u64>,
+    /// The cycle it entered EX, if it got that far before the flush (only
+    /// when the flush is resolved late, e.g. by an address error in MEM).
+    pub execute_cycle: Option<u64>,
     /// Last cycle it occupied the pipeline; it is flushed at the end of this cycle.
     pub flush_cycle: u64,
     /// The instruction whose control transfer or exception caused the flush.
@@ -262,7 +274,8 @@ pub struct ControlInfo {
     pub taken: bool,
     /// Stage in which the outcome is known ([`PipelineConfig::branch_stage`]).
     pub resolve_stage: Stage,
-    /// Cycle in which the outcome is known.
+    /// Cycle in which the outcome is known (for ID: the branch's last ID
+    /// cycle, once its operands are available).
     pub resolve_cycle: u64,
 }
 
@@ -271,6 +284,7 @@ pub struct ControlInfo {
 pub struct ExceptionInfo {
     pub cause: ExceptionCause,
     pub stage: Stage,
+    /// The cycle it is detected (for ID: the instruction's last ID cycle).
     pub cycle: u64,
 }
 
@@ -291,7 +305,8 @@ pub enum HazardKind {
     ControlNotTaken,
     /// An exception flushed the pipeline.
     Exception,
-    /// Execution continued elsewhere without a branch (an interrupt).
+    /// Execution continued elsewhere without a branch: an interrupt, or an
+    /// instruction-fetch address error (neither is a traced instruction).
     Redirect,
 }
 
@@ -319,7 +334,7 @@ impl HazardKind {
             HazardKind::ControlTaken => "control hazard",
             HazardKind::ControlNotTaken => "branch not taken",
             HazardKind::Exception => "exception",
-            HazardKind::Redirect => "interrupt",
+            HazardKind::Redirect => "redirect",
         }
     }
 }
@@ -450,18 +465,21 @@ pub struct Cell {
 }
 
 impl SquashedSlot {
-    /// The stage the slot occupies in `cycle`, if any (IF, then possibly ID).
+    /// The stage the slot occupies in `cycle`, if any (IF, then possibly ID
+    /// and EX).
     pub fn stage_at(&self, cycle: u64) -> Option<Stage> {
         if cycle < self.fetch_cycle || cycle > self.flush_cycle {
             return None;
         }
-        match self.decode_cycle {
-            Some(d) if cycle >= d => Some(Stage::Id),
+        match (self.decode_cycle, self.execute_cycle) {
+            (_, Some(x)) if cycle >= x => Some(Stage::Ex),
+            (Some(d), _) if cycle >= d => Some(Stage::Id),
             _ => Some(Stage::If),
         }
     }
 
-    /// The slot's cells, in cycle order (IF, repeated while held, then ID).
+    /// The slot's cells, in cycle order (IF, repeated while held, then ID
+    /// and EX if it got that far).
     pub fn cells(&self) -> Vec<Cell> {
         (self.fetch_cycle..=self.flush_cycle)
             .filter_map(|cycle| self.stage_at(cycle).map(|s| Cell { cycle, kind: CellKind::Stage(s) }))
@@ -531,17 +549,36 @@ impl PipelineTimeline {
     }
 }
 
-/// Replay `records` (oldest first) through the 5-stage pipeline.
+/// Replay `records` (oldest first) through the 5-stage pipeline. The first
+/// record is fetched in cycle 1.
 pub fn simulate(records: &[ExecRecord], config: &PipelineConfig) -> PipelineTimeline {
-    model::simulate(records, config)
+    simulate_from(records, config, 1)
+}
+
+/// Like [`simulate`], but the first record is fetched in cycle `first_cycle`
+/// (at least 1) and every later cycle number is shifted to match.
+///
+/// Use it for a window of a longer execution whose older records are gone:
+/// numbering the window from its oldest record's sequence number
+/// (`seq + 1`, the cycle an ideal pipeline would fetch it in) keeps the
+/// cycle numbers advancing as old records drop out, instead of starting
+/// again at 1. [`Totals::cycles`] still counts only the window's cycles.
+pub fn simulate_from(records: &[ExecRecord], config: &PipelineConfig, first_cycle: u64) -> PipelineTimeline {
+    model::simulate(records, config, first_cycle.max(1))
 }
 
 /// Whether `records` were executed with delay slots, judged from the
-/// `in_delay_slot` flag of the record after the first branch or jump.
-/// `None` if the trace contains no branch/jump followed by another record.
+/// `in_delay_slot` flag of the record that followed the first branch or jump.
+/// Only a pair where that record really is the next instruction (the
+/// branch's `next_pc`) counts: an interrupt taken between a branch and its
+/// delay slot puts the handler's first instruction there instead, which is
+/// never in a delay slot. `None` if no such pair is in the trace.
 ///
-/// The GUI uses this so the diagram stays truthful when the delay-slot
-/// setting was changed but the program not yet reloaded.
+/// The GUI uses this so the diagram matches how the trace actually ran,
+/// whatever the delay-slot setting says now.
 pub fn infer_delay_slots(records: &[ExecRecord]) -> Option<bool> {
-    records.windows(2).find(|w| w[0].op.is_some_and(|op| op.has_delay_slot())).map(|w| w[1].in_delay_slot)
+    records
+        .windows(2)
+        .find(|w| w[0].op.is_some_and(|op| op.has_delay_slot()) && w[0].exception.is_none() && w[1].pc == w[0].next_pc)
+        .map(|w| w[1].in_delay_slot)
 }

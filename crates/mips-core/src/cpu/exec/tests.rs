@@ -458,20 +458,68 @@ fn stores_write_little_endian() {
 
 #[test]
 fn unaligned_and_reserved_accesses_fault() {
-    let cases: [(Op, i32, u32, ExceptionCause, &str); 6] = [
-        (Lw, 1, DATA_BASE, ExceptionCause::AddressLoad, "not aligned"),
-        (Lh, 3, DATA_BASE, ExceptionCause::AddressLoad, "not aligned"),
-        (Sw, 2, DATA_BASE, ExceptionCause::AddressStore, "not aligned"),
-        (Sh, 1, DATA_BASE, ExceptionCause::AddressStore, "not aligned"),
-        (Lw, 0, 0, ExceptionCause::AddressLoad, "reserved"),
-        (Sw, 0, TEXT_BASE, ExceptionCause::AddressStore, "self-modifying"),
+    // The messages follow MARS's wording.
+    let cases: [(Op, i32, u32, ExceptionCause, &str); 10] = [
+        (Lw, 1, DATA_BASE, ExceptionCause::AddressLoad, "fetch address not aligned on word boundary 0x10010001"),
+        (Lh, 3, DATA_BASE, ExceptionCause::AddressLoad, "fetch address not aligned on halfword boundary 0x10010003"),
+        (Lhu, 1, DATA_BASE, ExceptionCause::AddressLoad, "fetch address not aligned on halfword boundary 0x10010001"),
+        (Sw, 2, DATA_BASE, ExceptionCause::AddressStore, "store address not aligned on word boundary 0x10010002"),
+        (Sh, 1, DATA_BASE, ExceptionCause::AddressStore, "store address not aligned on halfword boundary 0x10010001"),
+        (
+            Ldc1,
+            4,
+            DATA_BASE,
+            ExceptionCause::AddressLoad,
+            "fetch address not aligned on doubleword boundary 0x10010004",
+        ),
+        (
+            Sdc1,
+            4,
+            DATA_BASE,
+            ExceptionCause::AddressStore,
+            "store address not aligned on doubleword boundary 0x10010004",
+        ),
+        (Lw, 0, 0, ExceptionCause::AddressLoad, "address out of range 0x00000000"),
+        (Sb, 3, 0, ExceptionCause::AddressStore, "address out of range 0x00000003"),
+        (
+            Sw,
+            0,
+            TEXT_BASE,
+            ExceptionCause::AddressStore,
+            "store to text segment address 0x00400000 is not allowed (turn on self-modifying code)",
+        ),
     ];
-    for (op, offset, base, cause, text) in cases {
+    for (op, offset, base, cause, message) in cases {
         let (m, e) = run_err(code![li(S0, base), li(T0, 0x55), ls(op, T0, offset, S0)]);
         assert_eq!(e.cause, Some(cause), "{op:?}");
         assert_eq!(e.bad_addr, Some(base.wrapping_add(offset as u32)), "{op:?}");
-        assert!(e.message.contains(text), "{op:?}: {}", e.message);
+        assert_eq!(e.message, message, "{op:?}");
         assert_eq!(r(&m, T0), 0x55, "{op:?}: destination unchanged");
+    }
+    let (_, e) = run_err(code![li(S0, DATA_BASE), ls(Lw, T0, 2, S0)]);
+    assert_eq!(
+        e.to_string(),
+        "Runtime exception at 0x00400008: fetch address not aligned on word boundary 0x10010002 \
+         [AdEL - address error on load or instruction fetch]"
+    );
+}
+
+#[test]
+fn partial_word_accesses_report_the_effective_address() {
+    // lwl/lwr/swl/swr access the aligned word, but BadVAddr (and the
+    // message) name the address the instruction was given, as in MIPS32.
+    let cases: [(Op, i32, u32, ExceptionCause); 4] = [
+        (Lwl, 3, 0, ExceptionCause::AddressLoad),
+        (Lwr, 3, 0, ExceptionCause::AddressLoad),
+        (Swl, 2, TEXT_BASE, ExceptionCause::AddressStore),
+        (Swr, 2, TEXT_BASE, ExceptionCause::AddressStore),
+    ];
+    for (op, offset, base, cause) in cases {
+        let ea = base + offset as u32;
+        let (m, e) = run_err(code![li(S0, base), ls(op, T0, offset, S0)]);
+        assert_eq!((e.cause, e.bad_addr), (Some(cause), Some(ea)), "{op:?}");
+        assert!(e.message.contains(&format!("0x{ea:08x}")), "{op:?}: {}", e.message);
+        assert_eq!(m.cpu.cp0[8], ea, "{op:?}: BadVAddr");
     }
 }
 
@@ -694,6 +742,52 @@ fn single_precision_arithmetic() {
     assert_eq!(f32_of(&m, 13), f32::INFINITY, "x / 0 = inf, no exception");
     assert!(f32_of(&m, 14).is_nan(), "0 / 0 = NaN");
     assert!(f32_of(&m, 16).is_nan(), "sqrt of a negative = NaN");
+}
+
+#[test]
+fn invalid_operations_give_the_canonical_nan_on_every_host() {
+    // Whatever NaN the host FPU produces, the registers hold the one MARS
+    // shows (Java's canonical NaN), so the bits are the same on every machine.
+    const NAN_S: u32 = 0x7fc0_0000;
+    const NAN_D: u64 = 0x7ff8_0000_0000_0000;
+    let payload_s = 0xffc0_1234u32; // a negative NaN with a payload
+    let payload_d = 0xfff0_0000_0000_5678u64; // a signalling NaN with a payload
+    let m = run_ok(code![
+        li(T0, payload_s),
+        cop1(Mtc1, T0, 30),
+        li_d(28, f64::from_bits(payload_d)),
+        li_s(0, 0.0),
+        li_s(1, -1.0),
+        li_s(2, f32::INFINITY),
+        f3(DivS, 3, 0, 0),  // 0 / 0
+        f2(SqrtS, 4, 1),    // sqrt(-1)
+        f3(SubS, 5, 2, 2),  // inf - inf
+        f3(MulS, 6, 0, 2),  // 0 * inf
+        f3(AddS, 7, 2, 30), // inf + NaN with a payload
+        li_d(8, 0.0),
+        li_d(10, -1.0),
+        li_d(12, f64::INFINITY),
+        f3(DivD, 14, 8, 8),
+        f2(SqrtD, 16, 10),
+        f3(SubD, 18, 12, 12),
+        f3(MulD, 20, 8, 28), // 0 * NaN with a payload
+        f2(CvtSD, 22, 28),   // NaN converted
+        f2(CvtDS, 24, 30),
+        f2(NegS, 26, 3), // neg/abs only flip the sign bit, as on MIPS
+        f2(AbsS, 27, 26),
+    ]);
+    let d = |m: &Machine, f: usize| m.cpu.f64(f).to_bits();
+    for f in 3..=7 {
+        assert_eq!(m.cpu.fpr[f], NAN_S, "$f{f} = 0x{:08x}", m.cpu.fpr[f]);
+    }
+    assert_eq!(m.cpu.fpr[22], NAN_S, "cvt.s.d");
+    for f in [14, 16, 18, 20, 24] {
+        assert_eq!(d(&m, f), NAN_D, "$f{f} = 0x{:016x}", d(&m, f));
+    }
+    assert_eq!(m.cpu.fpr[26], 0xffc0_0000, "neg.s");
+    assert_eq!(m.cpu.fpr[27], NAN_S, "abs.s");
+    assert_eq!(m.cpu.fpr[30], payload_s, "moves keep the raw bits");
+    assert_eq!(d(&m, 28), payload_d);
 }
 
 #[test]

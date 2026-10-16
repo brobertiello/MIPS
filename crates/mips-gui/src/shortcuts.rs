@@ -1,7 +1,7 @@
 //! Keyboard shortcuts handled by the application shell, plus the full list
 //! shown in Help ▸ Keyboard shortcuts (including the editor's own keys).
 
-use eframe::egui::{Context, InputState, Key, KeyboardShortcut, ModifierNames, Modifiers};
+use eframe::egui::{Context, Event, InputState, Key, KeyboardShortcut, ModifierNames, Modifiers};
 
 const CTRL: Modifiers = Modifiers::COMMAND;
 const CTRL_SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::COMMAND };
@@ -42,8 +42,8 @@ pub enum ShellKey {
     SaveAs,
 }
 
-/// Shell shortcuts in the order they must be checked: `consume_shortcut`
-/// ignores extra Shift, so Ctrl+Shift+S has to be tested before Ctrl+S.
+/// Shell shortcuts, in the order their commands run when several are pressed
+/// in one frame. Modifiers must match exactly (see [`consume`]).
 pub const SHELL: [(ShellKey, KeyboardShortcut); 11] = [
     (ShellKey::SaveAs, SAVE_AS),
     (ShellKey::Save, SAVE),
@@ -60,8 +60,24 @@ pub const SHELL: [(ShellKey, KeyboardShortcut); 11] = [
 
 /// Remove the shell's shortcuts from this frame's input and return the
 /// commands, in [`SHELL`] order (each at most once per frame).
+///
+/// Unlike `InputState::consume_shortcut`, which ignores extra Shift and Alt,
+/// the modifiers must match exactly: Shift+F5 or Alt+F3 are not Run or
+/// Assemble, and Ctrl+Shift+N is not New. (Ctrl and Cmd still match
+/// [`Modifiers::COMMAND`] as usual.)
 pub fn consume(input: &mut InputState) -> Vec<ShellKey> {
-    SHELL.iter().filter(|(_, sc)| input.consume_shortcut(sc)).map(|(k, _)| *k).collect()
+    SHELL
+        .iter()
+        .filter(|(_, sc)| {
+            let before = input.events.len();
+            input.events.retain(|e| {
+                !matches!(e, Event::Key { key, modifiers, pressed: true, .. }
+                    if *key == sc.logical_key && modifiers.matches_exact(sc.modifiers))
+            });
+            input.events.len() < before
+        })
+        .map(|(k, _)| *k)
+        .collect()
 }
 
 /// Display text such as `Ctrl+Shift+S`, `Ctrl+/` or `F5`, using the platform's
@@ -89,7 +105,11 @@ pub const HELP: [HelpSection; 3] = [
             (PAUSE, "Pause a running program"),
             (STEP, "Execute one instruction"),
             (STEP_BACK, "Undo the last instruction (step back)"),
-            (TOGGLE_BREAKPOINT, "Toggle a breakpoint on the editor's cursor line (or on the current instruction)"),
+            (
+                TOGGLE_BREAKPOINT,
+                "Toggle a breakpoint on the editor's cursor line, the selected Text Segment row or the current \
+                 instruction",
+            ),
             (RESET, "Reset the program to its starting state"),
         ],
     },
@@ -125,11 +145,37 @@ mod tests {
         assert_eq!(keys.len(), SHELL.len());
     }
 
+    fn press(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
     #[test]
-    fn save_as_is_checked_before_save() {
-        let save_as = SHELL.iter().position(|(k, _)| *k == ShellKey::SaveAs).unwrap();
-        let save = SHELL.iter().position(|(k, _)| *k == ShellKey::Save).unwrap();
-        assert!(save_as < save);
+    fn modifiers_must_match_exactly() {
+        let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+        let shift = Modifiers::SHIFT;
+        let alt = Modifiers::ALT;
+        let variants = [
+            press(Key::F5, shift),
+            press(Key::F7, shift),
+            press(Key::F3, alt),
+            press(Key::F9, Modifiers { shift: true, alt: true, ..Modifiers::NONE }),
+            press(Key::F12, ctrl),
+            press(Key::N, Modifiers { shift: true, ..ctrl }),
+            press(Key::O, Modifiers { shift: true, ..ctrl }),
+            press(Key::S, Modifiers { alt: true, ..ctrl }),
+        ];
+        let mut input = InputState::default();
+        input.events = variants.to_vec();
+        assert_eq!(consume(&mut input), vec![], "no shell command for a Shift/Alt variant");
+        assert_eq!(input.events.len(), variants.len(), "they are left for the panels");
+        // The exact shortcuts still work, Ctrl+Shift+S being Save As only.
+        let mut input = InputState::default();
+        input.events = vec![press(Key::S, Modifiers { shift: true, ..ctrl }), press(Key::F5, Modifiers::NONE)];
+        assert_eq!(consume(&mut input), vec![ShellKey::SaveAs, ShellKey::Run]);
+        let mut input = InputState::default();
+        input.events = vec![press(Key::S, ctrl), press(Key::S, ctrl)];
+        assert_eq!(consume(&mut input), vec![ShellKey::Save], "once per frame");
+        assert!(input.events.is_empty());
     }
 
     #[test]
@@ -154,13 +200,7 @@ mod tests {
     #[test]
     fn consume_takes_only_shell_keys() {
         let mut input = InputState::default();
-        let key = |key: Key, modifiers: Modifiers| eframe::egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers,
-        };
+        let key = press;
         let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
         let editor_keys = [Key::F, Key::H, Key::G, Key::Slash, Key::Z, Key::Y];
         input.events = vec![key(Key::F7, Modifiers::NONE), key(Key::S, Modifiers { shift: true, ..ctrl })];

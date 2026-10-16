@@ -1038,7 +1038,7 @@ pub(super) static PSEUDO_DOCS: &[PseudoDoc] = &[
         syntax: "s.d $ft, offset($rs)",
         summary: "Store double (alias of sdc1; $ft even)",
         expansion: "sdc1 $ft, offset($rs)",
-        example: "s.d  $f2, 0($sp)       # store $f2/$f3 on the stack",
+        example: "s.d  $f2, 0($a0)       # store $f2/$f3 at address $a0 (a multiple of 8)",
     },
     PseudoDoc {
         mnemonic: "s.d",
@@ -1171,9 +1171,16 @@ pub(super) static PSEUDO_DOCS: &[PseudoDoc] = &[
     PseudoDoc {
         mnemonic: "ld",
         syntax: "ld $rt, label",
-        summary: "Load two consecutive words at a label into $rt and $rt+1",
+        summary: "Load two consecutive words at a label into $rt and $rt+1 (also label+k or a 32-bit address)",
         expansion: "lui $at, hiadj(label)\nlw $rt, lo(label)($at)\nlui $at, hiadj(label+4)\nlw $rt+1, lo(label+4)($at)",
         example: "        .data\npair:   .word 1, 2\n        .text\n        ld   $t0, pair         # $t0 = 1, $t1 = 2",
+    },
+    PseudoDoc {
+        mnemonic: "ld",
+        syntax: "ld $rt, label($rs)",
+        summary: "Load two consecutive words at a label plus a register into $rt and $rt+1 (also label+k($rs) or a 32-bit address($rs))",
+        expansion: "lui $at, hiadj(label)\naddu $at, $at, $rs\nlw $rt, lo(label)($at)\nlui $at, hiadj(label+4)\naddu $at, $at, $rs\nlw $rt+1, lo(label+4)($at)\n# (if $rs is $rt, the second word is loaded first so the base survives)",
+        example: "        .data\npairs:  .word 1, 2, 3, 4\n        .text\n        li   $t2, 8\n        ld   $t0, pairs($t2)   # $t0 = 3, $t1 = 4",
     },
     PseudoDoc {
         mnemonic: "sd",
@@ -1185,9 +1192,16 @@ pub(super) static PSEUDO_DOCS: &[PseudoDoc] = &[
     PseudoDoc {
         mnemonic: "sd",
         syntax: "sd $rt, label",
-        summary: "Store $rt and $rt+1 into two consecutive words at a label",
+        summary: "Store $rt and $rt+1 into two consecutive words at a label (also label+k or a 32-bit address)",
         expansion: "lui $at, hiadj(label)\nsw $rt, lo(label)($at)\nlui $at, hiadj(label+4)\nsw $rt+1, lo(label+4)($at)",
         example: "        .data\npair:   .word 0, 0\n        .text\n        li   $t0, 1\n        li   $t1, 2\n        sd   $t0, pair         # pair = 1, 2",
+    },
+    PseudoDoc {
+        mnemonic: "sd",
+        syntax: "sd $rt, label($rs)",
+        summary: "Store $rt and $rt+1 into two consecutive words at a label plus a register (also label+k($rs) or a 32-bit address($rs))",
+        expansion: "lui $at, hiadj(label)\naddu $at, $at, $rs\nsw $rt, lo(label)($at)\nlui $at, hiadj(label+4)\naddu $at, $at, $rs\nsw $rt+1, lo(label+4)($at)",
+        example: "        .data\npairs:  .word 0, 0, 0, 0\n        .text\n        li   $t0, 1\n        li   $t1, 2\n        li   $t2, 8\n        sd   $t0, pairs($t2)   # pairs[2] = 1, pairs[3] = 2",
     },
     // ---------------------------------------------------------------- FPU register pair moves
     PseudoDoc {

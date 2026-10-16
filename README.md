@@ -13,21 +13,38 @@ programs and course material written for MARS run unchanged.
 **Editing and assembling**
 - Code editor with MIPS syntax highlighting, line numbers, breakpoints in the
   gutter, inline error markers, find/replace, go to line and comment toggling.
-- Two-pass assembler: every MIPS32 integer, floating-point (CP1) and CP0
-  instruction, the MARS pseudo-instructions (`li`, `la`, `move`, `blt`, `mul`,
-  `rem`, `ulw`, …), all common directives (`.data`, `.text`, `.ktext`,
-  `.kdata`, `.word`, `.asciiz`, `.space`, `.align`, `.extern`, `.eqv`,
-  `.macro`, `.include`, …) and clear, beginner-friendly error messages.
+- Two-pass assembler with the MARS pseudo-instructions (`li`, `la`, `move`,
+  `blt`, `mul`, `rem`, `ulw`, …), all common directives (`.data`, `.text`,
+  `.ktext`, `.kdata`, `.word`, `.asciiz`, `.space`, `.align`, `.extern`,
+  `.eqv`, `.macro`, `.include`, …) and clear, beginner-friendly error messages.
+- Instructions: MIPS32 integer arithmetic, logic, shifts, compares,
+  conditional moves, multiply and divide with HI/LO, branches, jumps, loads
+  and stores (including `lwl`, `lwr`, `ll` and `sc`), traps, `syscall` and
+  `break`; selected MIPS32 Release 2 instructions (`rotr`, `rotrv`, `seb`,
+  `seh`, `wsbh`, `ext`, `ins`); single- and double-precision floating point
+  (`add.s`, `sub.s`, `mul.s`, `div.s`, `sqrt.s`, `abs.s`, `neg.s`, `mov.s` and
+  their double-precision forms such as `add.d`, the conditional moves,
+  conversions such as `cvt.d.s`, `round.w`, `trunc.w`, `ceil.w` and
+  `floor.w`, the `c.eq`, `c.lt` and `c.le` compares, `bc1t`/`bc1f`,
+  `lwc1`/`swc1`/`ldc1`/`sdc1`, `mfc1`/`mtc1`); and the coprocessor 0 subset
+  that exception handlers use: `mfc0`/`mtc0` on BadVAddr, Status, Cause and
+  EPC, and `eret`.
+- Not simulated: the branch-likely instructions (`beql`, `bnel`, …), `sync`,
+  `pref`, `cache`, `wait`, the TLB and debug instructions, `cfc1`/`ctc1`,
+  `mfhc1`/`mthc1`, the other FP compare conditions (`c.un.s`, `c.olt.s`, …)
+  and fused or indexed FP instructions such as `madd.s` and `lwxc1`.
 
 **Running and debugging**
-- Run, pause, single-step, **step back** (undo any number of instructions),
-  run to cursor, breakpoints, and an adjustable run speed (1 instruction/s up
-  to full speed).
+- Run, pause, single-step, **step back** (undo up to 50,000 instructions by
+  default; change the limit with "Step-back history" in Settings ▸ All
+  settings… ▸ Execution), run to cursor, breakpoints, and an adjustable run
+  speed (1 instruction/s up to full speed).
 - Exceptions and interrupts through coprocessor 0, with kernel exception
   handlers in `.ktext` and `eret`.
 - Optional branch delay slots (off by default, as in MARS).
 - All MARS system calls: console and dialog I/O, files, heap (`sbrk`), time,
-  sleep, random numbers.
+  sleep, random numbers. The MIDI services (31 and 33) are accepted but make
+  no sound.
 
 **Seeing what the machine is doing**
 - **Text Segment**: every instruction with its address, machine code, basic
@@ -42,7 +59,8 @@ programs and course material written for MARS run unchanged.
   showing hazards, stalls and forwarding.
 - **Bitmap Display** and **Keyboard & Display** memory-mapped devices.
 - **Reference**: every instruction, pseudo-instruction, directive, syscall and
-  register, plus tutorials from "your first program" to interrupts and pipelining.
+  register, plus tutorials from getting started to exceptions, interrupts and
+  pipelining.
 
 ## Getting started
 

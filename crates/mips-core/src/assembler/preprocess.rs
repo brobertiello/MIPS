@@ -12,7 +12,7 @@
 
 use super::lexer::{TokKind, Token, lex_line};
 use super::operands::split_operands;
-use super::{AsmError, AsmOptions, directive_names, is_mnemonic};
+use super::{AsmError, AsmOptions, IGNORED_DIRECTIVES, is_directive_name, is_mnemonic};
 use crate::program::{Diagnostic, SourceFile, SourceLoc};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -152,6 +152,22 @@ fn label_count(toks: &[Token]) -> usize {
     n
 }
 
+/// For a line that failed to lex at column `col`: if it is a directive that
+/// is ignored anyway (GCC output such as `.type main, @function` or
+/// `.section .x,"ax",@progbits`), its labels and directive name, so it gets
+/// the usual "ignored" warning instead of a lexical error.
+fn ignored_directive_prefix(line: &str, col: u32) -> Option<Vec<Token>> {
+    let end = line.char_indices().nth(col.saturating_sub(1) as usize).map_or(line.len(), |(b, _)| b);
+    let mut toks = lex_line(&line[..end]).ok()?;
+    let n = 2 * label_count(&toks);
+    let head = toks.get(n)?;
+    if !head.is_ident() || !IGNORED_DIRECTIVES.contains(&head.lower().as_str()) {
+        return None;
+    }
+    toks.truncate(n + 1);
+    Some(toks)
+}
+
 fn head_is(toks: &[Token], directive: &str) -> bool {
     toks.first().is_some_and(|t| t.is_ident() && t.text.eq_ignore_ascii_case(directive))
 }
@@ -168,10 +184,13 @@ impl Pre<'_> {
             let loc = SourceLoc::new(file, n as u32 + 1);
             match lex_line(line) {
                 Ok(toks) => self.line(toks, loc, ctx),
-                Err(e) => {
-                    let e = AsmError::new(e.msg, e.col);
-                    self.error(loc, ctx, e);
-                }
+                Err(e) => match ignored_directive_prefix(line, e.col) {
+                    Some(toks) => self.line(toks, loc, ctx),
+                    None => {
+                        let e = AsmError::new(e.msg, e.col);
+                        self.error(loc, ctx, e);
+                    }
+                },
             }
         }
         if self.defining.as_ref().is_some_and(|d| d.loc.file == file)
@@ -288,7 +307,7 @@ impl Pre<'_> {
             Some(format!("'{}' is not a valid '.eqv' name (names starting with '$' look like registers)", name.text))
         } else if is_mnemonic(&name.text) {
             Some(format!("'{}' is an instruction name and can't be used as an '.eqv' name", name.text))
-        } else if name.text.starts_with('.') && directive_names().contains(&name.lower().as_str()) {
+        } else if name.text.starts_with('.') && is_directive_name(&name.lower()) {
             Some(format!("'{}' is a directive and can't be used as an '.eqv' name", name.text))
         } else {
             None

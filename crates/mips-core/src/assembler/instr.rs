@@ -532,9 +532,11 @@ impl<'a> Expander<'a> {
                 let e = imm_expr(&ops[1])?;
                 let v = self.val(e)?;
                 if v.known && !fits_u16(v.v) {
+                    // `li` is a pseudo-instruction: only suggest it when it is available.
+                    let hint = if self.allow_pseudo { "; use li for 32-bit values" } else { "" };
                     return Err(AsmError::new(
                         format!(
-                            "immediate {} does not fit in 16 bits ('{}' takes 0 to 65535; use li for 32-bit values)",
+                            "immediate {} does not fit in 16 bits ('{}' takes 0 to 65535{hint})",
                             show(e, v.v),
                             op.mnemonic()
                         ),
@@ -676,8 +678,14 @@ impl<'a> Expander<'a> {
         }
         let in_range = if signed { fits_s16(v.v) } else { fits_u16(v.v) };
         if v.known && !in_range {
+            let range = if signed { "-32768 to 32767, sign-extended" } else { "0 to 65535, zero-extended" };
             return Err(AsmError::new(
-                format!("immediate {} does not fit in 16 bits (use li or enable pseudo-instructions)", show(e, v.v)),
+                format!(
+                    "immediate {} is out of range for '{}' ({range}) - build the value in a register with lui and \
+                     ori, or enable pseudo-instructions",
+                    show(e, v.v),
+                    op.mnemonic()
+                ),
                 e.col,
             ));
         }
@@ -886,7 +894,7 @@ impl<'a> Expander<'a> {
                 let sa = if mn == "rol" { (32 - sa) & 31 } else { sa };
                 self.shift(Op::Rotr, rd, rt, sa);
             }
-            P::MultiAccess => self.multi_access(mn, gpr(&ops[0])?, &ops[1])?,
+            P::MultiAccess => self.multi_access(mn, &ops[0], &ops[1])?,
             P::FpAlias => {
                 let op = match mn {
                     "l.s" => Op::Lwc1,
@@ -934,7 +942,7 @@ impl<'a> Expander<'a> {
             if !fd.is_multiple_of(2) {
                 return Err(odd_fpr(text, *col, "li.d"));
             }
-            let bits = v.to_bits();
+            let bits = to_f64(*v, vtext, *vcol)?.to_bits();
             self.li32_at(bits as u32);
             self.word(Op::Mtc1, Fields { rt: AT, fs: fd, ..Default::default() });
             self.li32_at((bits >> 32) as u32);
@@ -1037,15 +1045,50 @@ impl<'a> Expander<'a> {
     }
 
     /// `ulw`, `usw`, `ulh`, `ulhu`, `ush`, `ld`, `sd`.
-    fn multi_access(&mut self, mn: &str, rt: u32, addr: &Opnd) -> Result<(), AsmError> {
+    fn multi_access(&mut self, mn: &str, rt_op: &Opnd, addr: &Opnd) -> Result<(), AsmError> {
+        let rt = gpr(rt_op)?;
+        // These expansions keep the address (or a byte) in $at, so $at can't
+        // also be the register whose value is loaded or stored.
+        let at_conflict = || {
+            AsmError::new(
+                format!(
+                    "'{mn}' can't use '{}' here: its expansion needs $at as a scratch register - use another \
+                     register",
+                    rt_op.text()
+                ),
+                rt_op.col(),
+            )
+        };
         match mn {
             "ulw" | "usw" => {
-                let (b, o) = self.multi_access_base(addr, 3)?;
-                let (right, left) = if mn == "ulw" { (Op::Lwr, Op::Lwl) } else { (Op::Swr, Op::Swl) };
-                self.mem(right, rt, b, o);
-                self.mem(left, rt, b, o + 3);
+                let before = self.out.len();
+                let (mut b, mut o) = self.multi_access_base(addr, 3)?;
+                let setup = self.out.len() != before;
+                if mn == "ulw" {
+                    if b == rt {
+                        // `lwr` would overwrite the base before `lwl` uses it:
+                        // address the word through $at instead.
+                        if rt == AT {
+                            return Err(at_conflict());
+                        }
+                        self.i(Op::Addiu, AT, b, o);
+                        (b, o) = (AT, 0);
+                    }
+                    self.mem(Op::Lwr, rt, b, o);
+                    self.mem(Op::Lwl, rt, b, o + 3);
+                } else {
+                    // The address setup would overwrite the value to store.
+                    if rt == AT && setup {
+                        return Err(at_conflict());
+                    }
+                    self.mem(Op::Swr, rt, b, o);
+                    self.mem(Op::Swl, rt, b, o + 3);
+                }
             }
             "ulh" | "ulhu" => {
+                if rt == AT {
+                    return Err(at_conflict());
+                }
                 let (b, o) = self.multi_access_base(addr, 1)?;
                 let high = if mn == "ulh" { Op::Lb } else { Op::Lbu };
                 if b == AT {
@@ -1060,10 +1103,19 @@ impl<'a> Expander<'a> {
             }
             "ush" => {
                 let (b, o) = self.multi_access_base(addr, 1)?;
+                if rt == AT && b == AT {
+                    return Err(at_conflict());
+                }
                 self.mem(Op::Sb, rt, b, o);
-                self.shift(Op::Rotr, rt, rt, 8);
-                self.mem(Op::Sb, rt, b, o + 1);
-                self.shift(Op::Rotr, rt, rt, 24);
+                if b == rt {
+                    // Rotating $rt would move the base: shift the high byte into $at.
+                    self.shift(Op::Srl, AT, rt, 8);
+                    self.mem(Op::Sb, AT, b, o + 1);
+                } else {
+                    self.shift(Op::Rotr, rt, rt, 8);
+                    self.mem(Op::Sb, rt, b, o + 1);
+                    self.shift(Op::Rotr, rt, rt, 24);
+                }
             }
             _ => {
                 // ld / sd: two word accesses, $rt at addr and $rt+1 at addr+4.
@@ -1106,16 +1158,36 @@ fn odd_fpr(text: &str, col: u32, mn: &str) -> AsmError {
     )
 }
 
-/// Convert to single precision, rejecting finite values that overflow.
+/// The literal spells infinity itself (`inf`, `-Infinity`, ...), as opposed
+/// to a number too large to represent.
+fn is_infinity_literal(text: &str) -> bool {
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.trim_start_matches(['+', '-']).to_ascii_lowercase().starts_with("inf")
+}
+
+/// Convert to single precision, rejecting values that overflow (only an
+/// explicit `inf` literal gives Infinity).
 pub(crate) fn to_f32(v: f64, text: &str, col: u32) -> Result<f32, AsmError> {
     let f = v as f32;
-    if f.is_infinite() && v.is_finite() {
+    if f.is_infinite() && !is_infinity_literal(text) {
         return Err(AsmError::new(
             format!("{text} is too large for a single-precision float (the largest is about 3.4028235E38)"),
             col,
         ));
     }
     Ok(f)
+}
+
+/// Check a double-precision value, rejecting literals that overflowed while
+/// being parsed (only an explicit `inf` literal gives Infinity).
+pub(crate) fn to_f64(v: f64, text: &str, col: u32) -> Result<f64, AsmError> {
+    if v.is_infinite() && !is_infinity_literal(text) {
+        return Err(AsmError::new(
+            format!("{text} is too large for a double (the largest is about 1.7976931348623157E308)"),
+            col,
+        ));
+    }
+    Ok(v)
 }
 
 /// Build the "wrong operands" message for `mn`.

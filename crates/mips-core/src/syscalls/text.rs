@@ -17,10 +17,12 @@
 /// * Otherwise "computerized scientific notation" `d.dddE±n` (`1.0E7`,
 ///   `1.0E-4`, `-3.4028235E38`).
 ///
-/// The digits are the shortest decimal that reads back as exactly `x`. As in
-/// Java, when that shortest decimal has a single digit, the closest
-/// two-digit decimal that still reads back as `x` is used instead — which is
-/// why the smallest subnormal prints as `1.4E-45` rather than `1.0E-45`.
+/// The digits are those of the shortest decimal that reads back as exactly
+/// `x` (but at least two, so the smallest subnormal prints as `1.4E-45`
+/// rather than `1.0E-45`). Of the decimals of that length that read back as
+/// `x`, Java picks the one closest to `x`, and when `x` lies exactly halfway
+/// between two of them, the one whose last digit is even (`1234567.25f`
+/// prints as `1234567.2`).
 pub fn java_float_string(x: f32) -> String {
     if x.is_nan() {
         return "NaN".into();
@@ -32,7 +34,8 @@ pub fn java_float_string(x: f32) -> String {
     if a == 0.0 {
         return if x.is_sign_negative() { "-0.0" } else { "0.0" }.into();
     }
-    let (digits, exp) = shortest_digits(&format!("{a:e}"), || format!("{a:.1e}"), |s| s.parse::<f32>().ok() == Some(a));
+    let (digits, exp) =
+        shortest_digits(&format!("{a:e}"), |p| format!("{a:.p$e}"), |s| s.parse::<f32>().ok() == Some(a));
     layout(x.is_sign_negative(), &digits, exp)
 }
 
@@ -53,7 +56,8 @@ pub fn java_double_string(x: f64) -> String {
     if a == 0.0 {
         return if x.is_sign_negative() { "-0.0" } else { "0.0" }.into();
     }
-    let (digits, exp) = shortest_digits(&format!("{a:e}"), || format!("{a:.1e}"), |s| s.parse::<f64>().ok() == Some(a));
+    let (digits, exp) =
+        shortest_digits(&format!("{a:e}"), |p| format!("{a:.p$e}"), |s| s.parse::<f64>().ok() == Some(a));
     layout(x.is_sign_negative(), &digits, exp)
 }
 
@@ -69,22 +73,27 @@ fn split_scientific(s: &str) -> (String, i32) {
     (digits, exp.parse().unwrap_or(0))
 }
 
-/// Shortest round-trip digits, widened to the closest round-tripping two-digit
-/// decimal when the shortest has only one digit (Java's rule).
+/// Java's choice of digits: as many as the shortest round-trip decimal has
+/// (at least two), and of the decimals with that many digits that read back
+/// as the value, the closest one, with ties broken towards an even last digit.
+///
+/// * `shortest` is Rust's shortest round-trip `{:e}` text. It has the right
+///   length, but when the value lies exactly halfway between two decimals of
+///   that length, Rust rounds the last digit up instead of to even.
+/// * `nearest(p)` must return `{:.pe}`: the exact value correctly rounded to
+///   `p + 1` significant digits, ties to even. That is the closest decimal of
+///   that length, hence Java's choice whenever it reads back as the value. It
+///   may not (just above a power of two the rounding interval is lopsided);
+///   then the shortest result, the closest one that does, is kept.
 fn shortest_digits(
     shortest: &str,
-    two_digits: impl FnOnce() -> String,
+    nearest: impl FnOnce(usize) -> String,
     round_trips: impl FnOnce(&str) -> bool,
 ) -> (String, i32) {
     let (digits, exp) = split_scientific(shortest);
-    if digits.len() == 1 {
-        // `{:.1e}` is the exact value correctly rounded to two digits. It is
-        // only a different (and better) choice for values with very few bits
-        // of precision (deep subnormals); for everything else it is `d.0`.
-        let candidate = two_digits();
-        if round_trips(&candidate) {
-            return split_scientific(&candidate);
-        }
+    let candidate = nearest(digits.len().max(2) - 1);
+    if round_trips(&candidate) {
+        return split_scientific(&candidate);
     }
     (digits, exp)
 }
@@ -204,13 +213,126 @@ fn strip_java_suffix(t: &str) -> &str {
     }
 }
 
+/// Parses Java's hexadecimal floating-point syntax, which `Float.parseFloat`
+/// and `Double.parseDouble` (so MARS) accept: an optional sign, `0x` or `0X`,
+/// hex digits with an optional point (at least one digit), and a required
+/// binary exponent `p` or `P` with an optional sign and decimal digits, e.g.
+/// `0x1.8p1` = 3.0 or `-0X.4P-2` = -0.0625.
+///
+/// Returns the IEEE bit pattern of the value rounded once, to nearest with
+/// ties to even, to the format with `frac_bits` fraction bits and `exp_bits`
+/// exponent bits (overflow gives infinity, underflow subnormals or zero), or
+/// `None` when `t` is not in this syntax.
+fn parse_hex_bits(t: &str, frac_bits: u32, exp_bits: u32) -> Option<u64> {
+    let (negative, body) = match t.as_bytes().first()? {
+        b'-' => (true, &t[1..]),
+        b'+' => (false, &t[1..]),
+        _ => (false, t),
+    };
+    let body = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X"))?;
+    let (significand, exponent) = body.split_once(['p', 'P'])?;
+    let (int_part, frac_part) = significand.split_once('.').unwrap_or((significand, ""));
+    if int_part.is_empty() && frac_part.is_empty() {
+        return None;
+    }
+    if !int_part.bytes().chain(frac_part.bytes()).all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let (exp_negative, exp_digits) = match exponent.as_bytes().first()? {
+        b'-' => (true, &exponent[1..]),
+        b'+' => (false, &exponent[1..]),
+        _ => (false, exponent),
+    };
+    if exp_digits.is_empty() || !exp_digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // Saturating: far beyond every format, yet nowhere near overflowing `i64`
+    // with the per-digit adjustments below.
+    let p = exp_digits.bytes().fold(0i64, |p, b| (p * 10 + i64::from(b - b'0')).min(1 << 40));
+    let mut e = if exp_negative { -p } else { p };
+
+    // The value is `m * 2^e`, plus a little more when `sticky`: the first 15
+    // significant hex digits (60 bits) are kept exactly, later ones only
+    // matter for rounding.
+    let mut m: u64 = 0;
+    let mut kept = 0;
+    let mut sticky = false;
+    for (i, b) in int_part.bytes().chain(frac_part.bytes()).enumerate() {
+        let d = u64::from((b as char).to_digit(16)?);
+        let in_fraction = i >= int_part.len();
+        if m == 0 && d == 0 {
+            // A leading zero.
+            if in_fraction {
+                e -= 4;
+            }
+        } else if kept < 15 {
+            m = m << 4 | d;
+            kept += 1;
+            if in_fraction {
+                e -= 4;
+            }
+        } else {
+            sticky |= d != 0;
+            if !in_fraction {
+                e += 4;
+            }
+        }
+    }
+
+    let sign = u64::from(negative) << (frac_bits + exp_bits);
+    if m == 0 {
+        return Some(sign);
+    }
+    let prec = i64::from(frac_bits) + 1;
+    let bias = (1i64 << (exp_bits - 1)) - 1;
+    let min_normal_exp = 1 - bias;
+    // Exponent of the leading bit, and the weight of the last significand bit
+    // (fixed at the subnormal spacing below the normal range).
+    let top = e + 63 - i64::from(m.leading_zeros());
+    let mut q_exp = (top - (prec - 1)).max(min_normal_exp - (prec - 1));
+    let shift = q_exp - e;
+    let mut q = if shift <= 0 {
+        // Fits exactly (and then nothing was dropped: `sticky` needs 57+ bits).
+        m << -shift
+    } else if shift >= 128 {
+        // Less than half the smallest subnormal.
+        0
+    } else {
+        let wide = u128::from(m);
+        let q = (wide >> shift) as u64;
+        let rest = wide & ((1u128 << shift) - 1);
+        let half = 1u128 << (shift - 1);
+        let round_up = rest > half || (rest == half && (sticky || q & 1 == 1));
+        q + u64::from(round_up)
+    };
+    if q == 1 << prec {
+        // Rounding carried into a new leading bit.
+        q >>= 1;
+        q_exp += 1;
+    }
+    let max_biased = (1i64 << exp_bits) - 1;
+    if q < 1 << (prec - 1) {
+        // Subnormal (exponent field 0).
+        return Some(sign | q);
+    }
+    let biased = q_exp + (prec - 1) + bias;
+    if biased >= max_biased {
+        return Some(sign | (max_biased as u64) << frac_bits);
+    }
+    Some(sign | (biased as u64) << frac_bits | (q & ((1 << frac_bits) - 1)))
+}
+
 /// Parses a single-precision number typed by the user (`3.14`, `-2.5e3`, `7`,
-/// `.5`, `NaN`, `Infinity`, `1.5f`), ignoring surrounding whitespace.
-/// Rounds correctly to the nearest `f32` (not via `f64`).
+/// `.5`, `NaN`, `Infinity`, `1.5f`, hexadecimal `0x1.8p1`), ignoring
+/// surrounding whitespace. Rounds correctly to the nearest `f32` (not via
+/// `f64`).
 pub fn parse_f32(text: &str) -> Option<f32> {
     let t = strip_java_suffix(text.trim());
     if t.is_empty() {
         return None;
+    }
+    if let Some(bits) = parse_hex_bits(t, 23, 8) {
+        return Some(f32::from_bits(bits as u32));
     }
     t.parse::<f32>().ok()
 }
@@ -220,6 +342,9 @@ pub fn parse_f64(text: &str) -> Option<f64> {
     let t = strip_java_suffix(text.trim());
     if t.is_empty() {
         return None;
+    }
+    if let Some(bits) = parse_hex_bits(t, 52, 11) {
+        return Some(f64::from_bits(bits));
     }
     t.parse::<f64>().ok()
 }
@@ -261,9 +386,36 @@ mod tests {
             (2.5E10, "2.5E10"),
             (1.0E10, "1.0E10"),
             (16777216.0, "1.6777216E7"),
+            // Exactly halfway between two shortest decimals: the even digit wins.
+            (1234567.25, "1234567.2"),
+            (262144.125, "262144.12"),
+            (1048576.25, "1048576.2"),
+            (2097151.75, "2097151.8"),
+            (2f32.powi(-12), "2.4414062E-4"),
         ];
         for &(x, want) in cases {
             assert_eq!(java_float_string(x), want, "formatting {x:?}");
+        }
+    }
+
+    #[test]
+    fn exact_ties_round_to_the_even_digit() {
+        // From 2^20 to 2^21 floats are 1/8 apart, so n + 1/4 and n + 3/4 are
+        // exactly halfway between two 8-digit decimals (n.2 / n.3, n.7 / n.8).
+        for n in 1_048_576..1_050_576u32 {
+            assert_eq!(java_float_string(n as f32 + 0.25), format!("{n}.2"));
+            assert_eq!(java_float_string(n as f32 + 0.75), format!("{n}.8"));
+            assert_eq!(java_float_string(n as f32 + 0.125), format!("{n}.1"), "not a tie");
+        }
+        // From 2^47 to 2^48 doubles are 1/32 apart: n + k/8 for odd k is a
+        // tie between two 17-digit decimals.
+        let base = 1u64 << 47;
+        for n in base..base + 2_000 {
+            for (frac, digits) in [(0.125, "12"), (0.375, "38"), (0.625, "62"), (0.875, "88")] {
+                let s = format!("{n}{digits}");
+                let want = format!("{}.{}E14", &s[..1], &s[1..]);
+                assert_eq!(java_double_string(n as f64 + frac), want);
+            }
         }
     }
 
@@ -294,6 +446,10 @@ mod tests {
             (f64::INFINITY, "Infinity"),
             (f64::NEG_INFINITY, "-Infinity"),
             (std::f64::consts::PI, "3.141592653589793"),
+            // Exact ties between two shortest decimals go to the even digit.
+            (140737488355328.125, "1.4073748835532812E14"),
+            (1234567890123456.25, "1.2345678901234562E15"),
+            (2f64.powi(-25), "2.9802322387695312E-8"),
         ];
         for &(x, want) in cases {
             assert_eq!(java_double_string(x), want, "formatting {x:?}");
@@ -384,5 +540,48 @@ mod tests {
         assert_eq!(parse_f64("2d"), Some(2.0));
         assert_eq!(parse_f64("1e308"), Some(1e308));
         assert_eq!(parse_f64("x1"), None);
+    }
+
+    #[test]
+    fn hexadecimal_floats() {
+        // Java's Float.parseFloat / Double.parseDouble syntax.
+        assert_eq!(parse_f32("0x1.8p1"), Some(3.0));
+        assert_eq!(parse_f32("-0X1P-2"), Some(-0.25));
+        assert_eq!(parse_f32(" +0x.8p1 "), Some(1.0));
+        assert_eq!(parse_f32("0x1.p3"), Some(8.0));
+        assert_eq!(parse_f32("0x1.8p1f"), Some(3.0));
+        assert_eq!(parse_f32("0x0.0p0").map(f32::to_bits), Some(0));
+        assert_eq!(parse_f32("-0x0p0").map(f32::to_bits), Some(0x8000_0000));
+        assert_eq!(parse_f32("0x00010.0p-4"), Some(1.0));
+        assert_eq!(parse_f32("0x1p-149"), Some(f32::from_bits(1)));
+        assert_eq!(parse_f32("0x1p-150"), Some(0.0), "a tie with zero rounds to even");
+        assert_eq!(parse_f32("0x1.8p-149"), Some(f32::from_bits(2)), "a tie rounds to even");
+        assert_eq!(parse_f32("0x1.fffffep127"), Some(f32::MAX));
+        assert_eq!(parse_f32("0x1.ffffffp127"), Some(f32::INFINITY));
+        assert_eq!(parse_f32("0x1p-126"), Some(f32::MIN_POSITIVE));
+        assert_eq!(parse_f32("0x0.fffffffp-126"), Some(f32::MIN_POSITIVE), "rounds up into the normals");
+        assert_eq!(parse_f32("0x1.000001p0"), Some(1.0), "a tie rounds to even");
+        // 1 + 2^-24 + 2^-60: just above a tie, so it rounds up. Rounding to a
+        // double first (1 + 2^-24, a tie) and then to a float would give 1.0.
+        assert_eq!(parse_f32("0x1.000001000000001p0"), Some(f32::from_bits(0x3f80_0001)));
+        assert_eq!(
+            parse_f32("0x123456789abcdef0123456p-88"),
+            Some(0x1234_5678_9abc_def0_1234_56u128 as f32 / 2f32.powi(88))
+        );
+        assert_eq!(parse_f64("0x1.8p1"), Some(3.0));
+        assert_eq!(parse_f64("0x1.999999999999ap-4"), Some(0.1));
+        assert_eq!(parse_f64("0x1.fffffffffffffp1023"), Some(f64::MAX));
+        assert_eq!(parse_f64("0x1p1024"), Some(f64::INFINITY));
+        assert_eq!(parse_f64("0x1p-1074"), Some(5e-324));
+        assert_eq!(parse_f64("0x1p-1075"), Some(0.0));
+        assert_eq!(parse_f64("0x1.0000000000001p-1075"), Some(5e-324), "just above a tie");
+        assert_eq!(parse_f64("0x1p99999999999999999999"), Some(f64::INFINITY));
+        assert_eq!(parse_f64("-0x1p-99999999999999999999").map(f64::to_bits), Some(1 << 63));
+        assert_eq!(parse_f64("0x1.8p1d"), Some(3.0));
+        // The binary exponent is required, and there must be a digit.
+        for bad in ["0x1.8", "0x1f", "0x.p1", "0xp1", "0x1p", "0x1p+", "0x1.8p1.5", "0x1g p1", "0x1p1x", "--0x1p1"] {
+            assert_eq!(parse_f32(bad), None, "{bad}");
+            assert_eq!(parse_f64(bad), None, "{bad}");
+        }
     }
 }

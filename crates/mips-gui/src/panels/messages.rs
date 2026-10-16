@@ -4,6 +4,7 @@
 //! by kind or text and copies or clears the log.
 
 use super::{Action, LogEntry, LogKind, MessageLog, PanelCtx};
+use crate::run_loop::group_thousands;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align2, Color32, CursorIcon, RichText, Sense, pos2, vec2};
 use std::ops::Range;
@@ -106,23 +107,35 @@ struct Row {
     text: Range<usize>,
 }
 
+/// Append the display rows of entry `idx` (one per line of its text).
+fn push_rows(rows: &mut Vec<Row>, idx: usize, entry: &LogEntry) {
+    let mut start = 0;
+    let mut first = true;
+    for line in entry.text.split('\n') {
+        let end = start + line.trim_end_matches('\r').len();
+        rows.push(Row { entry: idx, first, text: start..end });
+        first = false;
+        start += line.len() + 1;
+    }
+}
+
 /// Split the entries that pass `filter` into display rows.
+#[cfg(test)]
 fn build_rows(entries: &[LogEntry], filter: &Filter) -> Vec<Row> {
     let mut rows = Vec::new();
     for (idx, entry) in entries.iter().enumerate().filter(|(_, e)| filter.accepts(e)) {
-        let mut start = 0;
-        let mut first = true;
-        for line in entry.text.split('\n') {
-            let end = start + line.trim_end_matches('\r').len();
-            rows.push(Row { entry: idx, first, text: start..end });
-            first = false;
-            start += line.len() + 1;
-        }
+        push_rows(&mut rows, idx, entry);
     }
     rows
 }
 
+/// The repeat badge of an entry, e.g. `x 1,234` (empty when it occurred once).
+pub fn repeat_label(entry: &LogEntry) -> String {
+    if entry.repeat > 1 { format!("x {}", group_thousands(entry.repeat)) } else { String::new() }
+}
+
 /// Number of entries of each kind, indexed by [`kind_index`].
+#[cfg(test)]
 fn count_kinds(entries: &[LogEntry]) -> [usize; 5] {
     let mut counts = [0; 5];
     for e in entries {
@@ -143,10 +156,11 @@ fn location_label(entry: &LogEntry) -> String {
 /// Plain-text form of an entry for the clipboard, e.g. `[error] line 3: unknown instruction`.
 pub fn entry_text(entry: &LogEntry) -> String {
     let kind = kind_name(entry.kind);
+    let repeats = if entry.repeat > 1 { format!(" ({})", repeat_label(entry)) } else { String::new() };
     match entry.loc {
-        Some(loc) if loc.file == 0 => format!("[{kind}] line {}: {}", loc.line, entry.text),
-        Some(loc) => format!("[{kind}] file #{} line {}: {}", loc.file, loc.line, entry.text),
-        None => format!("[{kind}] {}", entry.text),
+        Some(loc) if loc.file == 0 => format!("[{kind}] line {}: {}{repeats}", loc.line, entry.text),
+        Some(loc) => format!("[{kind}] file #{} line {}: {}{repeats}", loc.file, loc.line, entry.text),
+        None => format!("[{kind}] {}{repeats}", entry.text),
     }
 }
 
@@ -155,12 +169,24 @@ fn copy_text(entries: &[LogEntry], filter: &Filter) -> String {
     entries.iter().filter(|e| filter.accepts(e)).map(entry_text).collect::<Vec<_>>().join("\n")
 }
 
+/// What the row list was built from: when any of it changes the rows are
+/// rebuilt; otherwise only newly appended entries are added.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RowsKey {
+    /// `MessageLog::clears`.
+    clears: u64,
+    /// `MessageLog::dropped` (dropping old entries shifts every index).
+    dropped: u64,
+    filter: Filter,
+}
+
 /// The Messages panel.
 pub struct MessagesPanel {
     filter: Filter,
     rows: Vec<Row>,
-    /// What `rows` was built from: (log generation, entry count, filter).
-    rows_key: Option<(u64, usize, Filter)>,
+    rows_key: Option<RowsKey>,
+    /// `log.entries[..rows_entries]` have been split into `rows` and counted.
+    rows_entries: usize,
     counts: [usize; 5],
     /// Longest row, in characters (for the horizontal scroll width).
     max_chars: usize,
@@ -168,8 +194,10 @@ pub struct MessagesPanel {
     loc_chars: usize,
     /// Log generation seen last frame (to scroll to new messages).
     last_generation: Option<u64>,
-    /// Number of entries seen last frame (a drop means the log was cleared).
-    last_len: usize,
+    /// `MessageLog::clears` and `dropped` seen last frame (to keep the selection
+    /// on the same entry when old entries are dropped).
+    last_clears: u64,
+    last_dropped: u64,
     scroll_to_end: bool,
     /// Entry the user last clicked.
     selected: Option<usize>,
@@ -190,33 +218,71 @@ impl MessagesPanel {
             filter: Filter::default(),
             rows: Vec::new(),
             rows_key: None,
+            rows_entries: 0,
             counts: [0; 5],
             max_chars: 0,
             loc_chars: 0,
             last_generation: None,
-            last_len: 0,
+            last_clears: 0,
+            last_dropped: 0,
             scroll_to_end: false,
             selected: None,
             copied_at: None,
         }
     }
 
-    /// Rebuild the row list when the log or the filter changed.
+    /// Bring the row list up to date. Entries appended since the last call
+    /// are added (so a long log costs nothing per frame); the list is rebuilt
+    /// only when the filter changed or entries were removed.
     fn refresh_rows(&mut self, log: &MessageLog) {
-        let key = (log.generation, log.entries.len(), self.filter.clone());
-        if self.rows_key.as_ref() == Some(&key) {
-            return;
+        let current = self
+            .rows_key
+            .as_ref()
+            .is_some_and(|k| k.clears == log.clears && k.dropped == log.dropped && k.filter == self.filter);
+        if !current || log.entries.len() < self.rows_entries {
+            self.rows.clear();
+            self.rows_entries = 0;
+            self.counts = [0; 5];
+            self.loc_chars = 0;
+            self.max_chars = 0;
+            self.rows_key = Some(RowsKey { clears: log.clears, dropped: log.dropped, filter: self.filter.clone() });
         }
-        self.rows = build_rows(&log.entries, &self.filter);
-        self.counts = count_kinds(&log.entries);
-        self.loc_chars = log.entries.iter().map(|e| location_label(e).chars().count()).max().unwrap_or(0);
-        self.max_chars = self
-            .rows
-            .iter()
-            .filter_map(|r| log.entries.get(r.entry).map(|e| e.text[r.text.clone()].chars().count()))
-            .max()
-            .unwrap_or(0);
-        self.rows_key = Some(key);
+        for (idx, entry) in log.entries.iter().enumerate().skip(self.rows_entries) {
+            self.counts[kind_index(entry.kind)] += 1;
+            self.loc_chars = self.loc_chars.max(location_label(entry).chars().count());
+            if !self.filter.accepts(entry) {
+                continue;
+            }
+            let first_new = self.rows.len();
+            push_rows(&mut self.rows, idx, entry);
+            for r in &self.rows[first_new..] {
+                self.max_chars = self.max_chars.max(entry.text[r.text.clone()].chars().count());
+            }
+        }
+        self.rows_entries = log.entries.len();
+    }
+
+    /// Keep the selection on the same entry when the log dropped old entries
+    /// (indices shift), and forget it when the log was cleared.
+    fn follow_selection(&mut self, log: &MessageLog) {
+        if log.clears != self.last_clears {
+            self.selected = None;
+        } else if log.dropped != self.last_dropped {
+            let old_note = usize::from(self.last_dropped > 0);
+            self.selected = self.selected.and_then(|s| {
+                if s < old_note {
+                    return Some(0); // the "dropped" note stays first
+                }
+                let absolute = self.last_dropped + (s - old_note) as u64;
+                let index = absolute.checked_sub(log.dropped)? + 1;
+                usize::try_from(index).ok()
+            });
+        }
+        if self.selected.is_some_and(|s| s >= log.entries.len()) {
+            self.selected = None;
+        }
+        self.last_clears = log.clears;
+        self.last_dropped = log.dropped;
     }
 
     /// Draw the Messages tab: filter toolbar and the (virtualised) message list.
@@ -224,14 +290,9 @@ impl MessagesPanel {
         let pal = theme::palette(ui);
         let now = ui.input(|i| i.time);
         if self.last_generation != Some(cx.log.generation) {
-            let len = cx.log.entries.len();
-            self.scroll_to_end = len > 0;
-            // The log was cleared (and maybe refilled): the old selection is meaningless.
-            if len < self.last_len || self.selected.is_some_and(|s| s >= len) {
-                self.selected = None;
-            }
+            self.scroll_to_end = !cx.log.entries.is_empty();
+            self.follow_selection(cx.log);
             self.last_generation = Some(cx.log.generation);
-            self.last_len = len;
         }
         self.refresh_rows(cx.log);
         self.toolbar(ui, cx, &pal, now);
@@ -353,6 +414,17 @@ impl MessagesPanel {
                     };
                     let line = entry.text.get(row.text.clone()).unwrap_or_default();
                     painter.text(pos2(rect.left() + text_x, yc), Align2::LEFT_CENTER, line, font.clone(), text_color);
+                    // How often a repeated event occurred, at the right edge so it
+                    // stays visible (and live) however the list is scrolled.
+                    let badge = if row.first { repeat_label(entry) } else { String::new() };
+                    if !badge.is_empty() {
+                        let right = ui.clip_rect().right().min(rect.right()) - 4.0;
+                        let galley = painter.layout_no_wrap(badge, font.clone(), accent);
+                        let size = galley.size() + vec2(8.0, 0.0);
+                        let bg = egui::Rect::from_min_size(pos2(right - size.x, yc - size.y / 2.0), size);
+                        painter.rect_filled(bg, 3, ui.visuals().extreme_bg_color);
+                        painter.galley(bg.min + vec2(4.0, 0.0), galley, accent);
+                    }
 
                     if resp.clicked() {
                         clicked = Some(row.entry);
@@ -362,7 +434,14 @@ impl MessagesPanel {
                     // fully visible (long or multi-line messages).
                     let line_w = text_x + line.chars().count() as f32 * char_width;
                     let hidden = entry.text.contains('\n') || line_w > ui.clip_rect().width();
-                    let full_text = if hidden { format!("{}\n\n", entry.text) } else { String::new() };
+                    let mut full_text = if hidden { format!("{}\n\n", entry.text) } else { String::new() };
+                    if entry.repeat > 1 {
+                        full_text.push_str(&format!(
+                            "This happened {} times in a row (the text is from the first time).\n\n",
+                            group_thousands(entry.repeat)
+                        ));
+                    }
+                    let hidden = hidden || entry.repeat > 1;
                     let resp = if let Some(loc) = entry.loc {
                         let place = if loc.file == 0 {
                             format!("line {}", loc.line)
@@ -372,7 +451,7 @@ impl MessagesPanel {
                         resp.on_hover_cursor(CursorIcon::PointingHand)
                             .on_hover_text(format!("{full_text}Click to show {place} in the editor."))
                     } else if hidden {
-                        resp.on_hover_text(entry.text.as_str())
+                        resp.on_hover_text(full_text.trim_end())
                     } else {
                         resp
                     };
@@ -419,7 +498,7 @@ mod tests {
     use mips_core::SourceLoc;
 
     fn entry(kind: LogKind, text: &str, line: Option<u32>) -> LogEntry {
-        LogEntry { kind, text: text.to_string(), loc: line.map(|l| SourceLoc::new(0, l)) }
+        LogEntry::new(kind, text, line.map(|l| SourceLoc::new(0, l)))
     }
 
     fn sample() -> Vec<LogEntry> {
@@ -470,8 +549,12 @@ mod tests {
         let entries = sample();
         assert_eq!(entry_text(&entries[1]), "[error] line 3: unknown instruction `ad`");
         assert_eq!(entry_text(&entries[0]), "[info] Assembling untitled.asm");
-        let included = LogEntry { kind: LogKind::Error, text: "bad".into(), loc: Some(SourceLoc::new(2, 9)) };
+        let included = LogEntry::new(LogKind::Error, "bad", Some(SourceLoc::new(2, 9)));
         assert_eq!(entry_text(&included), "[error] file #2 line 9: bad");
+        let repeated = LogEntry { repeat: 1234, ..entry(LogKind::Runtime, "Exception", Some(4)) };
+        assert_eq!(entry_text(&repeated), "[runtime] line 4: Exception (x 1,234)");
+        assert_eq!(repeat_label(&repeated), "x 1,234");
+        assert_eq!(repeat_label(&included), "");
         let mut f = Filter::default();
         f.show[kind_index(LogKind::Info)] = false;
         let all = copy_text(&entries, &f);
@@ -483,7 +566,7 @@ mod tests {
     fn location_labels() {
         assert_eq!(location_label(&entry(LogKind::Error, "x", Some(12))), "L12");
         assert_eq!(location_label(&entry(LogKind::Info, "x", None)), "");
-        let inc = LogEntry { kind: LogKind::Error, text: "x".into(), loc: Some(SourceLoc::new(1, 4)) };
+        let inc = LogEntry::new(LogKind::Error, "x", Some(SourceLoc::new(1, 4)));
         assert_eq!(location_label(&inc), "#1:L4");
     }
 
@@ -551,7 +634,84 @@ mod tests {
             draw(&mut h, &mut panel);
         }
         assert!(start.elapsed().as_secs_f64() < 10.0, "took {:?}", start.elapsed());
-        assert_eq!(panel.rows.len(), 50_000);
+        // The log keeps the newest entries plus a note saying how many were dropped.
+        assert_eq!(panel.rows.len(), h.log.entries.len());
+        assert!(h.log.entries.len() <= crate::panels::MAX_LOG_ENTRIES);
+        assert!(h.log.entries[0].text.contains("earlier messages were dropped"));
+    }
+
+    /// Rows of every entry, rebuilt from scratch (what the incremental refresh must match).
+    fn fresh_rows(log: &MessageLog, filter: &Filter) -> Vec<Row> {
+        build_rows(&log.entries, filter)
+    }
+
+    #[test]
+    fn new_entries_are_appended_without_rebuilding() {
+        let mut h = Harness::new("");
+        let mut panel = MessagesPanel::new();
+        h.log.push(LogKind::Info, "first");
+        draw(&mut h, &mut panel);
+        // Mark the existing rows: a rebuild would replace them.
+        panel.rows[0].first = false;
+        h.log.push(LogKind::Warning, "two\nlines");
+        h.log.push_at(LogKind::Error, "third", SourceLoc::new(0, 120));
+        draw(&mut h, &mut panel);
+        assert!(!panel.rows[0].first, "existing rows were kept, not rebuilt");
+        assert_eq!(panel.rows[1..], fresh_rows(&h.log, &panel.filter)[1..]);
+        assert_eq!(panel.counts, count_kinds(&h.log.entries));
+        assert_eq!(panel.loc_chars, 4, "L120");
+        // A filter change rebuilds.
+        panel.filter.show[kind_index(LogKind::Warning)] = false;
+        draw(&mut h, &mut panel);
+        assert_eq!(panel.rows, fresh_rows(&h.log, &panel.filter));
+        assert_eq!(panel.rows.len(), 2);
+    }
+
+    #[test]
+    fn repeats_and_dropped_entries_keep_rows_and_selection_right() {
+        use crate::panels::RepeatKey;
+        let mut h = Harness::new("");
+        let mut panel = MessagesPanel::new();
+        let exception = |pc: u32| {
+            (RepeatKey::Exception(mips_core::ExceptionCause::Overflow, pc), move || {
+                LogEntry::new(LogKind::Runtime, format!("overflow at {pc:#x}"), Some(SourceLoc::new(0, 3)))
+            })
+        };
+        let (key, make) = exception(0x0040_0000);
+        h.log.push_repeating(key, make);
+        draw(&mut h, &mut panel);
+        let generation = h.log.generation;
+        for _ in 0..500 {
+            let (key, make) = exception(0x0040_0000);
+            h.log.push_repeating(key, make);
+        }
+        assert_eq!(h.log.generation, generation, "a repeat is not a new message");
+        draw(&mut h, &mut panel);
+        assert_eq!(panel.rows.len(), 1);
+        assert_eq!(h.log.entries[0].repeat, 501);
+        assert!(!panel.scroll_to_end);
+
+        // Fill the log until old entries are dropped; the selection stays on its entry.
+        for i in 0..5_000 {
+            h.log.push(LogKind::Info, format!("note {i}"));
+        }
+        draw(&mut h, &mut panel);
+        panel.selected = Some(4_000); // "note 3999"
+        for i in 5_000..12_000 {
+            h.log.push(LogKind::Info, format!("note {i}"));
+        }
+        draw(&mut h, &mut panel);
+        assert!(h.log.dropped > 0);
+        assert_eq!(panel.rows, fresh_rows(&h.log, &panel.filter));
+        let selected = panel.selected.expect("still selected");
+        assert_eq!(h.log.entries[selected].text, "note 3999");
+        // Once its entry is dropped, nothing is selected.
+        for i in 12_000..20_000 {
+            h.log.push(LogKind::Info, format!("note {i}"));
+        }
+        draw(&mut h, &mut panel);
+        assert_eq!(panel.selected, None);
+        assert_eq!(panel.rows, fresh_rows(&h.log, &panel.filter));
     }
 
     #[test]

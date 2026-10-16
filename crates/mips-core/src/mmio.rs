@@ -22,10 +22,21 @@
 //!   interrupt enable is set, until the program next writes the transmitter
 //!   data or control register.
 //!
-//! **Undo.** The memory system snapshots the whole device state (a clone)
-//! before the first device change in each step, so cloning is kept O(1): the
-//! display text and the key queue live behind [`Arc`]s and are only copied
-//! when actually modified while shared.
+//! **Byte accesses.** As in MARS, which reacts to accesses to a register's
+//! own address, only an access that includes byte 0 of a register has side
+//! effects: a byte or halfword store to bytes 1-3 of the transmitter data
+//! register only changes the stored value (nothing is printed), and reading
+//! bytes 1-3 of the receiver data register does not consume the key.
+//!
+//! **Undo.** Before the first device change in each step the memory system
+//! saves a [`DeviceUndo`] (O(1): the key queue is shared through an [`Arc`]).
+//! It does not hold the display text, so printing never has to copy the
+//! text: the record notes the text's length instead, plus the old buffer
+//! when the step replaces it (form feed) or trims it. Keys the user types
+//! after the record was made survive the undo, queued behind the keys the
+//! undone step had delivered to the receiver, as console input does.
+//! [`Devices`] itself stays cheap to clone (the text and the queue are
+//! [`Arc`]s).
 
 use crate::cpu::cause::{IP_DISPLAY, IP_KEYBOARD};
 use crate::layout::{MMIO_BASE, RECEIVER_CONTROL, RECEIVER_DATA, TRANSMITTER_CONTROL, TRANSMITTER_DATA};
@@ -58,6 +69,10 @@ pub struct Devices {
     /// only advances `key_head`, so it never copies the shared buffer.
     keys: Arc<Vec<u8>>,
     key_head: usize,
+    /// Number of keys moved into the receiver so far, so that undo can tell
+    /// keys a step delivered from keys typed later (not device state: it is
+    /// ignored by `==`).
+    delivered: u64,
     /// Transmitter interrupt enable (transmitter control bit 1).
     tx_ie: bool,
     /// Ticks until the transmitter is ready again; 0 = ready.
@@ -68,6 +83,34 @@ pub struct Devices {
     display_irq: bool,
     /// Everything shown on the display.
     display: Arc<String>,
+}
+
+/// Device state saved before a step's first device change, to undo the step
+/// (see the module documentation). Made by the memory system's journal.
+#[derive(Clone, Debug)]
+pub struct DeviceUndo {
+    rx_ready: bool,
+    rx_ie: bool,
+    rx_data: u8,
+    keys: Arc<Vec<u8>>,
+    key_head: usize,
+    delivered: u64,
+    tx_ie: bool,
+    tx_busy: u8,
+    tx_data: u32,
+    display_irq: bool,
+    /// How to restore the display text, once the step has changed it.
+    display: Option<DisplayUndo>,
+}
+
+/// How to restore the display text without having copied it.
+#[derive(Clone, Debug)]
+struct DisplayUndo {
+    /// Length of the text before the step's first change.
+    len: usize,
+    /// The buffer as it was before the step replaced it (form feed) or
+    /// trimmed it, if it did.
+    replaced: Option<Arc<String>>,
 }
 
 impl PartialEq for Devices {
@@ -131,6 +174,12 @@ impl Devices {
     ///   pending character in that case; showing it is friendlier), so polling
     ///   the ready bit is good practice rather than a source of lost output.
     pub fn write(&mut self, word_addr: u32, value: u32) {
+        self.write_journaled(word_addr, value, None);
+    }
+
+    /// [`Devices::write`] during a journaled step: `undo` (the step's record)
+    /// learns how to restore the display text.
+    pub(crate) fn write_journaled(&mut self, word_addr: u32, value: u32, undo: Option<&mut DeviceUndo>) {
         match word_addr {
             RECEIVER_CONTROL => self.rx_ie = value & INTERRUPT_ENABLE_BIT != 0,
             TRANSMITTER_CONTROL => {
@@ -141,9 +190,69 @@ impl Devices {
                 self.tx_data = value;
                 self.display_irq = false;
                 self.tx_busy = TRANSMIT_DELAY;
-                self.display_byte(value as u8);
+                self.display_byte(value as u8, undo);
             }
             _ => {}
+        }
+    }
+
+    /// A store that leaves byte 0 of the register at `word_addr` alone (a
+    /// byte or halfword store to bytes 1-3), with `value` the merged word.
+    /// MARS only reacts to stores to a register's own address, so this
+    /// prints nothing and changes no control bit: only the stored value of
+    /// the transmitter data register changes (the other registers have no
+    /// writable bits there).
+    pub(crate) fn write_upper_bytes(&mut self, word_addr: u32, value: u32) {
+        if word_addr == TRANSMITTER_DATA {
+            self.tx_data = value;
+        }
+    }
+
+    /// The undo record for the current state (see [`DeviceUndo`]).
+    pub(crate) fn undo_point(&self) -> DeviceUndo {
+        DeviceUndo {
+            rx_ready: self.rx_ready,
+            rx_ie: self.rx_ie,
+            rx_data: self.rx_data,
+            keys: Arc::clone(&self.keys),
+            key_head: self.key_head,
+            delivered: self.delivered,
+            tx_ie: self.tx_ie,
+            tx_busy: self.tx_busy,
+            tx_data: self.tx_data,
+            display_irq: self.display_irq,
+            display: None,
+        }
+    }
+
+    /// Return to the state saved in `undo`, except that keys typed since
+    /// then stay queued, behind the keys the undone step delivered.
+    pub(crate) fn restore(&mut self, undo: DeviceUndo) {
+        let delivered_since = self.delivered.saturating_sub(undo.delivered) as usize;
+        if delivered_since > 0 {
+            let then_queued = undo.keys.get(undo.key_head..).unwrap_or_default();
+            let back = &then_queued[..delivered_since.min(then_queued.len())];
+            let mut queue = Vec::with_capacity(back.len() + self.queued_keys().len());
+            queue.extend_from_slice(back);
+            queue.extend_from_slice(self.queued_keys());
+            self.keys = Arc::new(queue);
+            self.key_head = 0;
+        }
+        self.delivered = undo.delivered;
+        self.rx_ready = undo.rx_ready;
+        self.rx_ie = undo.rx_ie;
+        self.rx_data = undo.rx_data;
+        self.tx_ie = undo.tx_ie;
+        self.tx_busy = undo.tx_busy;
+        self.tx_data = undo.tx_data;
+        self.display_irq = undo.display_irq;
+        if let Some(d) = undo.display {
+            if let Some(text) = d.replaced {
+                self.display = text;
+            }
+            if d.len < self.display.len() && self.display.is_char_boundary(d.len) {
+                Arc::make_mut(&mut self.display).truncate(d.len);
+            }
         }
     }
 
@@ -173,6 +282,7 @@ impl Devices {
             }
             self.rx_data = key;
             self.rx_ready = true;
+            self.delivered += 1;
         }
     }
 
@@ -266,25 +376,42 @@ impl Devices {
         self.key_head < self.keys.len()
     }
 
-    /// Show one byte on the display (Latin-1, as MARS's `(char) byte`).
-    fn display_byte(&mut self, byte: u8) {
+    /// Show one byte on the display (Latin-1, as MARS's `(char) byte`). With
+    /// an undo record, appending only notes the old length; a form feed or a
+    /// trim moves the old buffer into the record instead of copying it.
+    fn display_byte(&mut self, byte: u8, undo: Option<&mut DeviceUndo>) {
+        let len = self.display.len();
+        let mut undo = undo.map(|u| u.display.get_or_insert(DisplayUndo { len, replaced: None }));
         if byte == FORM_FEED {
-            // A fresh buffer: undo snapshots keep the old text untouched.
-            self.display = Arc::default();
+            let old = std::mem::take(&mut self.display);
+            if let Some(u) = undo.as_mut()
+                && u.replaced.is_none()
+            {
+                u.replaced = Some(old);
+            }
             return;
         }
         let text = Arc::make_mut(&mut self.display);
         text.push(char::from(byte));
-        if text.len() > DISPLAY_LIMIT {
-            let mut cut = text.len() - DISPLAY_KEEP;
-            while !text.is_char_boundary(cut) {
-                cut += 1;
+        if text.len() <= DISPLAY_LIMIT {
+            return;
+        }
+        let mut cut = text.len() - DISPLAY_KEEP;
+        while !text.is_char_boundary(cut) {
+            cut += 1;
+        }
+        // Prefer to start the kept text at the beginning of a line.
+        if let Some(nl) = text[cut..].bytes().take(1024).position(|b| b == b'\n') {
+            cut += nl + 1;
+        }
+        match undo {
+            Some(u) if u.replaced.is_none() => {
+                let kept = Arc::new(text[cut..].to_string());
+                u.replaced = Some(std::mem::replace(&mut self.display, kept));
             }
-            // Prefer to start the kept text at the beginning of a line.
-            if let Some(nl) = text[cut..].bytes().take(1024).position(|b| b == b'\n') {
-                cut += nl + 1;
+            _ => {
+                text.drain(..cut);
             }
-            text.drain(..cut);
         }
     }
 }
@@ -584,6 +711,100 @@ mod tests {
         // Whole-word stores to the transmitter print the low byte.
         mem.store_u32(TRANSMITTER_DATA, 0x0000_0041).unwrap();
         assert_eq!(mem.devices.display_text(), "A");
+    }
+
+    #[test]
+    fn only_accesses_to_byte_0_of_a_data_register_have_side_effects() {
+        use crate::memory::Memory;
+        let mut mem = Memory::new();
+        mem.store_u32(TRANSMITTER_DATA, b'A' as u32).unwrap();
+        ticks(&mut mem.devices, TRANSMIT_DELAY as usize);
+        // Stores to bytes 1-3 of the transmitter data register update the
+        // register but transmit nothing (as in MARS, which reacts to
+        // 0xffff000c only).
+        mem.store_u8(TRANSMITTER_DATA + 1, b'B').unwrap();
+        mem.store_u16(TRANSMITTER_DATA + 2, 0x4443).unwrap();
+        mem.store_u8(TRANSMITTER_DATA + 3, b'E').unwrap();
+        assert_eq!(mem.devices.display_text(), "A");
+        assert!(mem.devices.transmitter_ready(), "the transmitter did not start");
+        assert_eq!(mem.peek_u32(TRANSMITTER_DATA), 0x4543_4241);
+        // A store that covers byte 0 transmits its low byte.
+        mem.store_u8(TRANSMITTER_DATA, b'F').unwrap();
+        assert_eq!(mem.devices.display_text(), "AF");
+        mem.store_u16(TRANSMITTER_DATA, 0x4847).unwrap();
+        assert_eq!(mem.devices.display_text(), "AFG");
+        assert_eq!(mem.peek_u32(TRANSMITTER_DATA), 0x4543_4847);
+
+        // Reading bytes 1-3 of the receiver data register does not consume the key.
+        mem.devices.push_key(b'k');
+        mem.tick_devices();
+        assert_eq!(mem.load_u8(RECEIVER_DATA + 1).unwrap(), 0);
+        assert_eq!(mem.load_u16(RECEIVER_DATA + 2).unwrap(), 0);
+        assert!(mem.devices.receiver_ready());
+        assert_eq!(mem.load_u8(RECEIVER_DATA).unwrap(), b'k');
+        assert!(!mem.devices.receiver_ready(), "reading byte 0 does");
+    }
+
+    /// Run one journaled "step" that writes `bytes` to the transmitter.
+    fn transmit_step(mem: &mut crate::memory::Memory, bytes: &[u8]) -> crate::memory::MemUndo {
+        mem.begin_log();
+        for &b in bytes {
+            mem.store_u8(TRANSMITTER_DATA, b).unwrap();
+        }
+        mem.end_log()
+    }
+
+    #[test]
+    fn undo_records_do_not_copy_the_display_text() {
+        use crate::memory::Memory;
+        let mut mem = Memory::new();
+        for i in 0..40_000u32 {
+            mem.devices.write(TRANSMITTER_DATA, b'a' as u32 + i % 26);
+        }
+        let before = mem.devices.display_text().to_string();
+        let buffer = Arc::as_ptr(&mem.devices.display);
+        let undo = transmit_step(&mut mem, b"xy");
+        assert!(undo.devices.is_some());
+        assert_eq!(Arc::strong_count(&mem.devices.display), 1, "the undo record does not hold the text");
+        assert_eq!(Arc::as_ptr(&mem.devices.display), buffer, "appending did not copy the text");
+        assert_eq!(mem.devices.display_text().len(), before.len() + 2);
+        mem.rollback(undo);
+        assert_eq!(mem.devices.display_text(), before);
+        assert_eq!(Arc::as_ptr(&mem.devices.display), buffer);
+    }
+
+    #[test]
+    fn undo_restores_the_display_after_form_feeds_and_trimming() {
+        use crate::memory::Memory;
+        let mut mem = Memory::new();
+        let undo1 = transmit_step(&mut mem, b"Hello");
+        let undo2 = transmit_step(&mut mem, b"!\x0cBye");
+        assert_eq!(mem.devices.display_text(), "Bye");
+        let undo3 = transmit_step(&mut mem, b"\x0c");
+        assert_eq!(mem.devices.display_text(), "");
+        mem.rollback(undo3);
+        assert_eq!(mem.devices.display_text(), "Bye");
+        mem.rollback(undo2);
+        assert_eq!(mem.devices.display_text(), "Hello");
+        mem.rollback(undo1);
+        assert_eq!(mem.devices.display_text(), "");
+
+        // Steps that push the text past the limit (so the oldest text is
+        // dropped) are undone exactly as well.
+        let mut texts = vec![String::new()];
+        let mut undos = Vec::new();
+        for i in 0..DISPLAY_LIMIT / 500 + 40 {
+            let line: Vec<u8> = (0..600).map(|j| if j == 599 { b'\n' } else { b'a' + ((i + j) % 26) as u8 }).collect();
+            undos.push(transmit_step(&mut mem, &line));
+            assert!(mem.devices.display_text().len() <= DISPLAY_LIMIT);
+            texts.push(mem.devices.display_text().to_string());
+        }
+        assert!(texts.windows(2).any(|w| w[1].len() < w[0].len()), "the text was trimmed");
+        while let Some(undo) = undos.pop() {
+            texts.pop();
+            mem.rollback(undo);
+            assert_eq!(Some(mem.devices.display_text()), texts.last().map(String::as_str));
+        }
     }
 
     #[test]

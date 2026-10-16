@@ -69,6 +69,8 @@ pub fn sanitize_settings(s: &mut Settings) {
     s.tab_width = s.tab_width.clamp(1, 16);
     s.recent_files.truncate(10);
     s.pipeline.rows = s.pipeline.rows.clamp(1, 256);
+    // Older versions allowed 10,000,000 steps (about 8 GB of undo data).
+    s.machine.history_limit = s.machine.history_limit.min(crate::settings_ui::MAX_HISTORY_LIMIT);
 }
 
 /// The stored dock layout, if it is valid.
@@ -148,10 +150,15 @@ mod tests {
     fn sanitizes_settings() {
         let mut s = Settings { font_size: 1000.0, tab_width: 0, ..Settings::default() };
         s.pipeline.rows = 0;
+        s.machine.history_limit = 10_000_000;
         sanitize_settings(&mut s);
         assert_eq!(s.font_size, crate::appearance::MAX_FONT_SIZE);
         assert_eq!(s.tab_width, 1);
         assert_eq!(s.pipeline.rows, 1);
+        assert_eq!(s.machine.history_limit, crate::settings_ui::MAX_HISTORY_LIMIT);
+        let mut s = Settings::default();
+        sanitize_settings(&mut s);
+        assert_eq!(s, Settings::default(), "sane values are kept");
     }
 
     #[test]

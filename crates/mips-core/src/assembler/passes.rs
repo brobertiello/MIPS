@@ -7,12 +7,13 @@
 //! known and produces the instruction words and data bytes.
 
 use super::expr::{Expr, parse_expr};
-use super::instr::{Expander, Val, to_f32};
+use super::instr::{Expander, Val, forms_for, to_f32, to_f64};
 use super::lexer::{TokKind, Token, join_tokens};
 use super::operands::{Opnd, parse_float, parse_operand, split_operands};
 use super::preprocess::{Preprocessed, Stmt};
 use super::{
-    AsmError, AsmOptions, IGNORED_DIRECTIVES, directive_names, is_mnemonic, pseudo_mnemonics, suggest, suggest_within,
+    AsmError, AsmOptions, IGNORED_DIRECTIVES, canonical_directive, directive_names, is_directive_name, is_mnemonic,
+    pseudo_mnemonics, suggest, suggest_within,
 };
 use crate::isa::Op;
 use crate::layout::{DATA_BASE, EXTERN_BASE, KDATA_BASE, KTEXT_BASE, MMIO_BASE, TEXT_BASE};
@@ -51,6 +52,17 @@ impl Seg {
 
     fn is_code(self) -> bool {
         matches!(self, Seg::Text | Seg::KText)
+    }
+
+    /// The segment a (lowercase) segment directive switches to.
+    fn from_directive(lower: &str) -> Option<Seg> {
+        match lower {
+            ".text" => Some(Seg::Text),
+            ".data" => Some(Seg::Data),
+            ".ktext" => Some(Seg::KText),
+            ".kdata" => Some(Seg::KData),
+            _ => None,
+        }
     }
 
     /// Default start address.
@@ -253,6 +265,17 @@ impl Asm<'_> {
 
     fn pass1(&mut self, idx: usize, s: &Stmt) {
         for l in &s.labels {
+            if l.text.starts_with('.') && is_directive(&l.text) {
+                // `.data:` - a directive written like a label.
+                let msg = format!("'{}' is a directive, not a label - remove the ':' after it", l.text);
+                self.err(s, AsmError::new(msg, l.col));
+                // Still switch segments, so the lines below don't report
+                // "put data after a '.data' directive" as well.
+                if let Some(seg) = Seg::from_directive(&l.lower()) {
+                    self.enter_segment(seg);
+                }
+                continue;
+            }
             self.define_label(l, s);
         }
         let Some(head) = &s.head else { return };
@@ -363,23 +386,29 @@ impl Asm<'_> {
                 format!("macro '{name}' is used before it is defined (move the '.macro' definition above this line)");
             return self.err(s, AsmError::new(msg, head.col));
         }
+        if let Some(msg) = foreign_instruction_hint(name, &s.rest) {
+            return self.err(s, AsmError::new(msg, head.col));
+        }
         // The instructions beginners use most come first so they win ties
-        // ("mov" suggests "move", not "movn").
+        // ("addd" suggests "add", not "addu").
         const COMMON: &[&str] = &[
             "add", "addi", "addu", "addiu", "sub", "subu", "li", "la", "move", "lw", "sw", "lb", "sb", "lbu", "lh",
             "sh", "beq", "bne", "blt", "bgt", "ble", "bge", "beqz", "bnez", "b", "j", "jal", "jr", "syscall", "mul",
             "div", "rem", "and", "or", "xor", "not", "nor", "andi", "ori", "sll", "srl", "sra", "slt", "slti", "lui",
             "nop", "mfhi", "mflo", "mult",
         ];
+        // Without operands the word is more likely a label missing its ':'
+        // than a misspelt instruction that needs operands (`sum` is not
+        // `sub`): suggest only near misses that take no operands then.
+        let no_operands = s.rest.is_empty();
         let candidates = COMMON
             .iter()
             .copied()
             .chain(Op::all().map(|o| o.mnemonic()))
             .chain(pseudo_mnemonics().iter().copied())
+            .filter(|c| !no_operands || forms_for(c).iter().any(|f| f.kinds.is_empty()))
             .chain(self.pre.macro_names.iter().map(String::as_str));
-        // Without operands the word may be a label missing its ':'; only
-        // suggest an instruction for a near miss then.
-        let limit = if s.rest.is_empty() || name.chars().count() <= 3 { 1 } else { 2 };
+        let limit = if no_operands || name.chars().count() <= 3 { 1 } else { 2 };
         let msg = match suggest_within(name, candidates, limit) {
             Some(best) => format!("unknown instruction '{name}' - did you mean '{best}'?"),
             None if s.rest.is_empty() => {
@@ -391,8 +420,9 @@ impl Asm<'_> {
     }
 
     fn directive(&mut self, idx: usize, s: &Stmt, head: &Token) {
-        let name = head.lower();
-        match name.as_str() {
+        let lower = head.lower();
+        let name = canonical_directive(&lower);
+        match name {
             ".text" => self.switch_segment(s, head, Seg::Text),
             ".data" => self.switch_segment(s, head, Seg::Data),
             ".ktext" => self.switch_segment(s, head, Seg::KText),
@@ -413,9 +443,19 @@ impl Asm<'_> {
                     .at_column(head.col);
                 self.diags.push(d);
             }
+            ".string" => {
+                let msg = format!(
+                    "unknown directive '{}' - did you mean '.asciiz'? (it stores the string followed by a zero byte)",
+                    head.text
+                );
+                self.err(s, AsmError::new(msg, head.col));
+            }
             _ => {
-                let candidates = directive_names().iter().copied();
-                let msg = match suggest(&name, candidates) {
+                // '.asciiz' wins ties: suggesting '.ascii' (no terminating
+                // zero byte) for a misspelt '.asciiz' would silently change
+                // what the program does.
+                let candidates = std::iter::once(".asciiz").chain(directive_names().iter().copied());
+                let msg = match suggest(name, candidates) {
                     Some(best) => format!("unknown directive '{}' - did you mean '{best}'?", head.text),
                     None => format!("unknown directive '{}'", head.text),
                 };
@@ -443,11 +483,16 @@ impl Asm<'_> {
         }
     }
 
-    fn switch_segment(&mut self, s: &Stmt, head: &Token, seg: Seg) {
+    /// Bind pending labels here, then continue in `seg` where it left off.
+    fn enter_segment(&mut self, seg: Seg) {
         let here = self.counter();
         self.bind(here);
         self.seg = seg;
         self.auto_align = true;
+    }
+
+    fn switch_segment(&mut self, s: &Stmt, head: &Token, seg: Seg) {
+        self.enter_segment(seg);
         let arg = match self.single_arg(s, head) {
             Ok(a) => a,
             Err(e) => return self.err(s, e),
@@ -626,10 +671,14 @@ impl Asm<'_> {
                 Ok(v) => v,
                 Err(e) => return self.err(s, e),
             };
+            let text = join_tokens(toks);
             let one: Vec<u8> = if double {
-                v.to_le_bytes().to_vec()
+                match to_f64(v, &text, toks[0].col) {
+                    Ok(d) => d.to_le_bytes().to_vec(),
+                    Err(e) => return self.err(s, e),
+                }
             } else {
-                match to_f32(v, &join_tokens(toks), toks[0].col) {
+                match to_f32(v, &text, toks[0].col) {
                     Ok(f) => f.to_le_bytes().to_vec(),
                     Err(e) => return self.err(s, e),
                 }
@@ -964,9 +1013,40 @@ impl Asm<'_> {
     }
 }
 
+/// The full message for a word from other assembly languages or habits
+/// (`exit`, `push`, `ret`, `inc`, ...) that MIPS spells differently, so the
+/// student is not sent to an unrelated near miss such as `ext` or `ush`.
+fn foreign_instruction_hint(name: &str, rest: &[Token]) -> Option<String> {
+    // Use the register the student wrote (`inc $t3`) in the advice.
+    let reg = rest.first().filter(|t| t.register().is_some()).map_or("$t0", |t| t.text.as_str());
+    let advice = match name.to_ascii_lowercase().as_str() {
+        "exit" | "halt" | "end" => {
+            let label = if rest.is_empty() {
+                format!("if '{name}' is meant to be a label, add a ':' after it; ")
+            } else {
+                String::new()
+            };
+            format!("{label}to end the program use 'li $v0, 10' followed by 'syscall'")
+        }
+        "ret" => "to return from a function use 'jr $ra'".to_string(),
+        "call" => "to call a function use 'jal label' (or 'jalr $t9' if its address is in a register)".to_string(),
+        "push" => format!("MIPS has no push: use 'addi $sp, $sp, -4' followed by 'sw {reg}, 0($sp)'"),
+        "pop" => format!("MIPS has no pop: use 'lw {reg}, 0($sp)' followed by 'addi $sp, $sp, 4'"),
+        "inc" => format!("to add 1 use 'addi {reg}, {reg}, 1'"),
+        "dec" => format!("to subtract 1 use 'addi {reg}, {reg}, -1'"),
+        "mov" => "did you mean 'move'? (to load a constant use 'li')".to_string(),
+        "jmp" => "did you mean 'j'? (to jump to an address held in a register use 'jr')".to_string(),
+        "cmp" => "MIPS has no compare instruction or flags: compare and branch in one step with 'beq', 'bne', \
+                  'blt', 'ble', 'bgt' or 'bge', or set a register to 0 or 1 with 'slt'"
+            .to_string(),
+        _ => return None,
+    };
+    Some(format!("unknown instruction '{name}' - {advice}"))
+}
+
 fn is_directive(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    directive_names().contains(&lower.as_str()) || IGNORED_DIRECTIVES.contains(&lower.as_str())
+    is_directive_name(&lower) || IGNORED_DIRECTIVES.contains(&lower.as_str())
 }
 
 /// " on line N" (or " on line N of file #k").

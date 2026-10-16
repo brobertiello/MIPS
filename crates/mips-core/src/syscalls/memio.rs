@@ -162,7 +162,7 @@ pub fn store_error(service: &str, e: MemError) -> Exception {
         ),
         MemFault::ReadOnlyText => format!(
             "{service}: cannot store into the text segment at 0x{a:08x} (put the buffer in .data, \
-             or enable self-modifying code in the settings)"
+             or turn on self-modifying code)"
         ),
         MemFault::Misaligned => format!("{service}: {}", e.message()),
     };
@@ -233,5 +233,8 @@ mod tests {
         let e = store_error("read_string", MemError { fault: MemFault::ReadOnlyText, addr: TEXT_BASE, store: true });
         assert!(e.message.contains("text segment at 0x00400000"), "{}", e.message);
         assert_eq!(e.cause, ExceptionCause::AddressStore);
+        // The hint fits every front end: no GUI settings, no CLI flags.
+        assert!(e.message.ends_with("(put the buffer in .data, or turn on self-modifying code)"), "{}", e.message);
+        assert!(!e.message.contains("settings"), "{}", e.message);
     }
 }

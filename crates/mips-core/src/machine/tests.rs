@@ -539,6 +539,52 @@ fn unhandled_exception_messages_follow_mars() {
     assert!(matches!(m.drain_events().as_slice(), [MachineEvent::Halted(Halt::Error(_))]));
 }
 
+/// CP0 Cause.ExcCode, Cause.BD, EPC, BadVAddr and Status.EXL.
+fn cp0_report(m: &Machine) -> (u32, bool, u32, u32, bool) {
+    let c = m.cpu.cp0[13];
+    ((c >> 2) & 31, c & cause::BD != 0, m.cpu.cp0[14], m.cpu.cp0[8], m.cpu.cp0[12] & status::EXL != 0)
+}
+
+#[test]
+fn unhandled_exceptions_are_recorded_in_cp0() {
+    // lw from a misaligned address with no handler: the halt leaves the
+    // details in CP0, as in MARS (the Coprocessor 0 tab shows them).
+    let mut m =
+        machine(ProgramBuilder::new(code![li(T0, DATA_BASE), ls(Lw, T1, 2, T0)]).words(DATA_BASE, &[1]).build());
+    assert_eq!(m.run(10), RunOutcome::Halted);
+    assert_eq!(halt_error(&m).cause, Some(ExceptionCause::AddressLoad));
+    assert_eq!(cp0_report(&m), (4, false, at(2), DATA_BASE + 2, true));
+    assert!(!m.cpu.ll_bit);
+    // The halting step is undone like any other, CP0 included.
+    assert!(m.step_back());
+    assert_eq!(cp0_report(&m), (0, false, 0, 0, false));
+    assert_eq!(m.status, Status::Ready);
+
+    // Overflow: no bad address.
+    let mut m = machine(ProgramBuilder::new(code![li(T0, 0x7FFF_FFFF), r3(Add, T1, T0, T0)]).build());
+    assert_eq!(m.run(10), RunOutcome::Halted);
+    assert_eq!(cp0_report(&m), (12, false, at(2), 0, true));
+
+    // In a delay slot: BD is set and EPC points at the branch.
+    let mut m = machine_with(
+        ProgramBuilder::new(code![li(T0, 0x7FFF_FFFF), br2(Beq, ZERO, ZERO, 2), r3(Add, T1, T0, T0), nop(), nop()])
+            .build(),
+        delay_slot_config(),
+    );
+    assert_eq!(m.run(10), RunOutcome::Halted);
+    assert_eq!(cp0_report(&m), (12, true, at(2), 0, true));
+
+    // A fetch address error (nothing executed, nothing recorded): CP0 still
+    // shows it, and step-back undoes the last real instruction with it.
+    let target = at(4) + 2;
+    let mut m = machine(ProgramBuilder::new(code![li(T0, target), rs_only(Jr, T0), nop(), nop()]).build());
+    assert_eq!(m.run(10), RunOutcome::Halted);
+    assert_eq!(cp0_report(&m), (4, false, target, target, true));
+    assert_eq!(m.history.len(), 3);
+    assert!(m.step_back());
+    assert_eq!((m.cpu.pc, cp0_report(&m)), (at(2), (0, false, 0, 0, false)));
+}
+
 #[test]
 fn syscall_errors_halt_and_are_undoable() {
     // Service 9999 does not exist (whatever the syscall implementation).
@@ -718,6 +764,56 @@ fn interrupts_are_ignored_without_a_handler() {
     let m = run_words(words);
     assert_eq!(m.stats.interrupts, 0);
     assert_eq!(m.cpu.cp0[13] & cause::IP_MASK, 0x300);
+}
+
+#[test]
+fn writing_back_a_device_driven_cause_bit_requests_nothing() {
+    // A keyboard handler that saves and restores Cause (mfc0/mtc0) while the
+    // keyboard line is high, then reads the key. Bit 8 was set by the device,
+    // not by a software request, so the handler runs once (as in MARS).
+    let program = ProgramBuilder::new(code![
+        li(S0, DATA_BASE),
+        li(T0, crate::layout::RECEIVER_CONTROL),
+        ri(Addiu, T1, ZERO, 2),
+        ls(Sw, T1, 0, T0),       // 5: enable keyboard interrupts
+        ls(Lw, T2, 0, S0),       // 6: wait until the handler sets the flag
+        br2(Beq, T2, ZERO, -2),  // 7
+        ri(Addiu, V0, ZERO, 10), // 8
+        syscall(),               // 9: exit
+    ])
+    .handler(code![
+        cop0(Mfc0, K0, 13),
+        cop0(Mtc0, K0, 13), // write back what was read: bit 8 is the device line
+        ri(Lui, K1, ZERO, 0xffff),
+        ls(Lw, K1, 4, K1), // read the key: lowers the line
+        ri(Lui, K1, ZERO, (DATA_BASE >> 16) as i32),
+        ri(Addiu, K0, ZERO, 1),
+        ls(Sw, K0, 0, K1),
+        eret(),
+    ])
+    .build();
+    let mut m = machine(program.clone());
+    m.mem.devices.push_key(b'k');
+    assert_eq!(m.run(10_000), RunOutcome::Halted);
+    assert_eq!(m.status, Status::Halted(Halt::Exited { code: 0 }));
+    assert_eq!(m.stats.interrupts, 1);
+    assert_eq!(m.cpu.cp0[SW_INTERRUPT_LATCH], 0, "no software request was latched");
+
+    // A software request made while the device line is high still sticks
+    // once it is latched, and writing 0 clears it.
+    let mut m = machine(program);
+    m.mem.devices.push_key(b'k');
+    m.mem.tick_devices();
+    m.mem.devices.write(crate::layout::RECEIVER_CONTROL, 2);
+    m.cpu.cp0[SW_INTERRUPT_LATCH] = cause::IP_KEYBOARD;
+    let mut mem = std::mem::take(&mut m.mem);
+    crate::cpu::exec::write_cp0(&mut m.cpu, &mem, 13, cause::IP_KEYBOARD | cause::IP_DISPLAY);
+    assert_eq!(m.cpu.cp0[SW_INTERRUPT_LATCH], cause::IP_KEYBOARD | cause::IP_DISPLAY);
+    crate::cpu::exec::write_cp0(&mut m.cpu, &mem, 13, 0);
+    assert_eq!(m.cpu.cp0[SW_INTERRUPT_LATCH], 0);
+    mem.devices.write(crate::layout::RECEIVER_CONTROL, 0);
+    crate::cpu::exec::write_cp0(&mut m.cpu, &mem, 13, cause::IP_KEYBOARD);
+    assert_eq!(m.cpu.cp0[SW_INTERRUPT_LATCH], cause::IP_KEYBOARD, "no device line: a software request");
 }
 
 // ===================================================================== run / breakpoints
@@ -986,6 +1082,49 @@ fn debugger_edits_to_text_are_executed() {
     assert_eq!(r(&m, T0), 5);
 }
 
+#[test]
+fn debugger_edits_made_before_a_step_back_are_executed() {
+    let program =
+        || ProgramBuilder::new(code![ri(Addiu, T0, ZERO, 1), ri(Addiu, T1, ZERO, 2), ri(Addiu, T2, ZERO, 3)]).build();
+    let mut m = machine(program());
+    step_n(&mut m, 2);
+    m.mem.poke_u32(at(1), ri(Addiu, T1, ZERO, 0x77));
+    assert!(m.step_back());
+    step_n(&mut m, 1);
+    assert_eq!(m.mem.peek_u32(at(1)), ri(Addiu, T1, ZERO, 0x77));
+    assert_eq!(r(&m, T1), 0x77, "the edited word runs, not the cached one");
+}
+
+#[test]
+fn stepping_back_over_self_modified_code_restores_the_executed_instruction() {
+    // target: addiu $v0, $zero, 7 is patched to addiu $v0, $zero, 42 by the
+    // program; self-modifying code is then switched off, and stepping back
+    // over the patch must bring the original instruction back into execution.
+    let original = ri(Addiu, V0, ZERO, 7);
+    let program = ProgramBuilder::new(code![
+        ri(Addiu, S0, ZERO, 0), // 0
+        original,               // 1: target
+        br2(Bne, S0, ZERO, 7),  // 2: second time round → done
+        ri(Addiu, S0, ZERO, 1), // 3
+        li(T0, at(1)),          // 4-5
+        li(T1, ri(Addiu, V0, ZERO, 42)),
+        ls(Sw, T1, 0, T0), // 8: patch the target
+        jump(J, at(1)),    // 9
+        nop(),             // 10: done
+    ])
+    .build();
+    let mut m = machine_with(program, MachineConfig { self_modifying_code: true, ..MachineConfig::default() });
+    step_n(&mut m, 10);
+    assert_eq!((m.cpu.pc, r(&m, S0)), (at(1), 1));
+    m.set_config(MachineConfig::default());
+    step_n(&mut m, 1);
+    assert_eq!(r(&m, V0), 42);
+    while m.step_back() {}
+    assert_eq!(m.mem.peek_u32(at(1)), original);
+    step_n(&mut m, 2);
+    assert_eq!(r(&m, V0), 7, "the restored word runs, not the patched one");
+}
+
 fn self_modifying_program() -> Program {
     ProgramBuilder::new(code![
         li(T0, ri(Addiu, T5, ZERO, 42)),
@@ -1027,16 +1166,19 @@ fn self_modifying_code() {
 #[test]
 fn self_modifying_code_can_run_freshly_written_words() {
     // Write `addiu $t5, $zero, 7` just past the program and jump there; the
-    // generated code then falls through into unwritten (zero) memory.
+    // generated code then falls through into zero words, which run as `nop`
+    // up to the end of the mapped page (DESIGN 4.2).
     let config = MachineConfig { self_modifying_code: true, ..MachineConfig::default() };
     let mut m = machine_with(
         ProgramBuilder::new(code![li(T0, ri(Addiu, T5, ZERO, 7)), li(T1, at(20)), ls(Sw, T0, 0, T1), rs_only(Jr, T1),])
             .build(),
         config.clone(),
     );
-    assert_eq!(m.run(100), RunOutcome::Halted);
+    assert_eq!(m.run(10_000), RunOutcome::Halted);
     assert_eq!(r(&m, T5), 7);
-    assert_eq!(halt_error(&m).message, format!("attempt to execute non-instruction at 0x{:08x}", at(21)));
+    let page_end = TEXT_BASE + crate::memory::PAGE_SIZE as u32;
+    assert_eq!(halt_error(&m).message, format!("attempt to execute non-instruction at 0x{page_end:08x}"));
+    assert_eq!(m.stats.instructions as u32, 7 + (page_end - at(21)) / 4, "the zero words ran as nops");
 
     // Switching SMC off again re-synchronises the decode cache.
     let mut m = machine_with(self_modifying_program(), config);
@@ -1044,6 +1186,89 @@ fn self_modifying_code_can_run_freshly_written_words() {
     m.set_config(MachineConfig::default());
     assert_eq!(m.run(100), RunOutcome::Halted);
     assert_eq!(r(&m, T5), 42);
+}
+
+#[test]
+fn self_modifying_code_executes_stored_nops() {
+    // Store `nop; jr $ra` into the heap and call it: the zero word is an
+    // instruction like any other once self-modifying code is on.
+    let heap = crate::layout::HEAP_BASE;
+    let program = || {
+        ProgramBuilder::new(code![
+            li(T0, heap),
+            ls(Sw, ZERO, 0, T0), // nop
+            li(T1, rs_only(Jr, RA)),
+            ls(Sw, T1, 4, T0),
+            rd_rs(Jalr, RA, T0),
+            ri(Addiu, S1, ZERO, 77),
+        ])
+        .build()
+    };
+    let mut m = machine_with(program(), MachineConfig { self_modifying_code: true, ..MachineConfig::default() });
+    assert_eq!(m.run(100), RunOutcome::Halted);
+    assert_eq!(m.status, Status::Halted(Halt::DroppedOff { pc: at(8) }));
+    assert_eq!(r(&m, S1), 77);
+    assert_eq!(m.trace.iter().filter(|t| t.pc == heap).count(), 1, "the nop executed");
+
+    // Without self-modifying code the heap is not executable.
+    let mut m = machine(program());
+    assert_eq!(m.run(100), RunOutcome::Halted);
+    assert_eq!(halt_error(&m).message, format!("attempt to execute non-instruction at 0x{heap:08x}"));
+}
+
+#[test]
+fn keys_typed_after_a_step_survive_stepping_back_over_it() {
+    let rx = crate::layout::RECEIVER_CONTROL;
+    let mut m = machine(ProgramBuilder::new(code![li(T0, rx), ls(Lw, T1, 0, T0), ls(Lw, T2, 4, T0), nop()]).build());
+    m.mem.devices.push_key(b'x');
+    step_n(&mut m, 1); // the tick delivers 'x'
+    assert!(m.mem.devices.receiver_ready());
+    m.mem.devices.push_key(b'y');
+    step_n(&mut m, 2);
+    m.mem.devices.push_key(b'z');
+    step_n(&mut m, 1); // reads 'x' (the receiver data)
+    assert_eq!((r(&m, T2), m.mem.devices.queued_keys()), (b'x' as u32, &b"yz"[..]));
+    m.mem.devices.push_key(b'w');
+
+    // Undo restores what the program consumed and keeps what was typed later.
+    assert!(m.step_back());
+    assert!(m.mem.devices.receiver_ready());
+    assert_eq!(m.mem.devices.queued_keys(), b"yzw");
+    while m.step_back() {}
+    assert!(!m.mem.devices.receiver_ready());
+    assert_eq!(m.mem.devices.queued_keys(), b"xyzw", "every typed key is queued again, in typing order");
+    assert_eq!(m.mem.devices.pending_keys(), 4);
+    assert_eq!(m.run(100), RunOutcome::Halted);
+    assert_eq!(r(&m, T2), b'x' as u32);
+}
+
+#[test]
+fn stepping_back_restores_the_trace_window() {
+    let config = MachineConfig { trace_capacity: 8, ..MachineConfig::default() };
+    let program = || ProgramBuilder::new(code![ri(Addiu, T0, T0, 1), jump(J, at(0))]).build();
+    let mut m = machine_with(program(), config.clone());
+    let mut traces = vec![m.trace.to_vec()];
+    for _ in 0..20 {
+        step_n(&mut m, 1);
+        traces.push(m.trace.to_vec());
+    }
+    assert_eq!(m.trace.len(), 8);
+    while let Some(expected) = traces.pop() {
+        assert_eq!(m.trace.to_vec(), expected, "trace after stepping back to {} steps", traces.len());
+        if !traces.is_empty() {
+            assert!(m.step_back());
+        }
+    }
+
+    // Only as much is kept as can be undone.
+    let mut m = machine_with(program(), MachineConfig { history_limit: 3, ..config });
+    m.run(50);
+    for _ in 0..3 {
+        assert!(m.step_back());
+        assert_eq!(m.trace.len(), 8);
+    }
+    assert_eq!(m.trace.last().map(|t| t.seq), Some(46));
+    assert!(!m.step_back());
 }
 
 // ===================================================================== input / dialogs
@@ -1318,11 +1543,15 @@ fn measure(body: Vec<u32>, iterations: u32, config: MachineConfig) -> (f64, u64)
 fn benchmark_instructions_per_second() {
     let mixed = || code![r3(Addu, T3, T3, T0), ls(Sw, T3, 0, S0), ls(Lw, T4, 0, S0), sh(Sll, T5, T4, 1)];
     let alu = || code![r3(Addu, T3, T3, T0), r3(Xor, T4, T3, T0), sh(Sll, T5, T4, 1), ri(Slti, T6, T5, 9)];
+    // Prints 'a' on the MMIO display every iteration (the display text grows
+    // to its 64 KiB limit; undo records must not copy it).
+    let display = || code![li(S2, crate::layout::TRANSMITTER_DATA), ri(Addiu, T3, ZERO, 0x61), ls(Sw, T3, 0, S2)];
     let history_off = MachineConfig { history_limit: 0, ..MachineConfig::default() };
     for (name, body, config) in [
         ("ALU loop, history on ", alu(), MachineConfig::default()),
         ("mixed loop (1/3 memory), history on ", mixed(), MachineConfig::default()),
         ("mixed loop (1/3 memory), history off", mixed(), history_off),
+        ("MMIO display loop, history on ", display(), MachineConfig::default()),
     ] {
         let (rate, n) = measure(body, 4_000_000, config);
         println!("{name}: {:.2} million instructions/s ({n} instructions)", rate / 1e6);

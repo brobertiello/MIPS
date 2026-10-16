@@ -106,10 +106,10 @@ pub fn cell_tooltip(t: &PipelineTimeline, index: usize, cycle: u64, kind: CellKi
         CellKind::Stall { before, own } => {
             let stall = e.stalls.iter().find(|s| s.cycle == cycle);
             let waiting = if before == Stage::Ex { "is held in ID" } else { "waits to enter ID" };
-            match stall.map(|s| s.cause) {
+            let mut s = match stall.map(|s| s.cause) {
                 Some(StallCause::Data { reg, producer_seq }) => format!(
-                    "Cycle {cycle} - stall (bubble)\n{me} {waiting}: it needs {reg} from {}, which is not \
-                     available yet. The hazard detection unit inserts a bubble (a nop) into {}.",
+                    "Cycle {cycle} - stall (bubble)\n{me} {waiting}: it needs {reg} from {}, which was not ready \
+                     in time. The hazard detection unit keeps it there and inserts a bubble (a nop) into {}.",
                     name_of(t, producer_seq),
                     before.label()
                 ),
@@ -120,7 +120,24 @@ pub fn cell_tooltip(t: &PipelineTimeline, index: usize, cycle: u64, kind: CellKi
                 ),
                 None if own => format!("Cycle {cycle} - stall"),
                 None => format!("Cycle {cycle} - waiting"),
+            };
+            if before == Stage::Ex {
+                // Held in ID: a value needed in ID arrives in the last of these
+                // cycles, and a branch resolved in ID decides there.
+                for f in e.forwards.iter().filter(|f| f.cycle == cycle) {
+                    s.push_str(&format!(
+                        "\n\nForwarding: {} arrives in ID from {} through the {} register.",
+                        f.reg,
+                        name_of(t, f.from_seq),
+                        f.source_register()
+                    ));
+                }
+                if let Some(c) = e.control.filter(|c| c.resolve_cycle == cycle && c.resolve_stage == Stage::Id) {
+                    let outcome = if c.taken { "control is transferred" } else { "the branch is not taken" };
+                    s.push_str(&format!("\n\nThe branch outcome is known in this cycle: {outcome}."));
+                }
             }
+            s
         }
         CellKind::Flushed(stage) => {
             let why = e
@@ -273,6 +290,24 @@ mod tests {
         // Out-of-range indices never panic.
         assert_eq!(cell_tooltip(&t, 99, 1, CellKind::Stage(Stage::If), ""), "");
         assert_eq!(squashed_tooltip(&t, 0, 5, 1, ""), "");
+    }
+
+    #[test]
+    fn branch_held_in_id_resolves_in_its_last_stall_cycle() {
+        // add $t0, $t1, $t2; beq $t0, $zero (not taken, resolved in ID): beq
+        // is held in ID in cycle 4, gets $t0 over EX/MEM there and resolves.
+        let recs = [
+            rec(0, Op::Add, Fields { rd: 8, rs: 9, rt: 10, ..Default::default() }),
+            rec(1, Op::Beq, Fields { rs: 8, imm: 3, ..Default::default() }),
+        ];
+        let t = simulate(&recs, &PipelineConfig::default());
+        let kind = t.entries[1].cell_at(4).unwrap();
+        assert_eq!(kind, CellKind::Stall { before: Stage::Ex, own: true });
+        let tip = cell_tooltip(&t, 1, 4, kind, "beq $t0, $zero, 3");
+        assert!(tip.starts_with("Cycle 4 - stall (bubble)\nbeq is held in ID: it needs $t0 from add"), "{tip}");
+        assert!(tip.contains("inserts a bubble (a nop) into EX"), "{tip}");
+        assert!(tip.contains("Forwarding: $t0 arrives in ID from add through the EX/MEM register."), "{tip}");
+        assert!(tip.contains("The branch outcome is known in this cycle: the branch is not taken."), "{tip}");
     }
 
     #[test]

@@ -248,7 +248,7 @@ fn every_directive_name_is_accepted() {
         let line = match *d {
             ".text" | ".data" | ".ktext" | ".kdata" | ".set" => d.to_string(),
             ".word" | ".half" | ".byte" | ".float" | ".double" | ".space" | ".align" => format!(".data\n{d} 1"),
-            ".ascii" | ".asciiz" => format!(".data\n{d} \"x\""),
+            ".ascii" | ".asciiz" | ".asciz" => format!(".data\n{d} \"x\""),
             ".globl" | ".global" => format!("{d} main\nmain: nop"),
             ".extern" => format!("{d} buf 4"),
             ".eqv" => format!("{d} N 4"),

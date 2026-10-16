@@ -48,12 +48,9 @@ pub fn encode(op: Op, f: &Fields) -> u32 {
     let fd = f.fd & 31;
     let cc = f.cc & 7;
 
-    let special = |rs: u32, rt: u32, rd: u32, sa: u32, funct: u32| {
-        (rs << 21) | (rt << 16) | (rd << 11) | (sa << 6) | funct
-    };
-    let special2 = |rs: u32, rt: u32, rd: u32, funct: u32| {
-        (0x1C << 26) | (rs << 21) | (rt << 16) | (rd << 11) | funct
-    };
+    let special =
+        |rs: u32, rt: u32, rd: u32, sa: u32, funct: u32| (rs << 21) | (rt << 16) | (rd << 11) | (sa << 6) | funct;
+    let special2 = |rs: u32, rt: u32, rd: u32, funct: u32| (0x1C << 26) | (rs << 21) | (rt << 16) | (rd << 11) | funct;
     let special3 = |rs: u32, rt: u32, rd: u32, sa: u32, funct: u32| {
         (0x1F << 26) | (rs << 21) | (rt << 16) | (rd << 11) | (sa << 6) | funct
     };
@@ -241,10 +238,14 @@ pub fn decode(word: u32) -> Option<Instr> {
     let sa = (word >> 6) & 31;
     let funct = word & 63;
     let tf = (word >> 16) & 1 == 1;
+    // Bit 17 is `nd` in BC1 (branch-likely, not supported) and must be zero
+    // in MOVCI/MOVCF (movf/movt): words with it set are Reserved Instructions.
+    let bit17 = (word >> 17) & 1 == 1;
 
     let op = match opcode {
         0x00 => match funct {
             0x00 => Sll,
+            0x01 if bit17 => return None,
             0x01 => {
                 if tf {
                     Movt
@@ -342,6 +343,7 @@ pub fn decode(word: u32) -> Option<Instr> {
         0x11 => match rs {
             0x00 => Mfc1,
             0x04 => Mtc1,
+            0x08 if bit17 => return None,
             0x08 => {
                 if tf {
                     Bc1t
@@ -365,6 +367,7 @@ pub fn decode(word: u32) -> Option<Instr> {
                     0x0D => pick(TruncWS, TruncWD),
                     0x0E => pick(CeilWS, CeilWD),
                     0x0F => pick(FloorWS, FloorWD),
+                    0x11 if bit17 => return None,
                     0x11 => {
                         if tf {
                             pick(MovtS, MovtD)
@@ -464,13 +467,8 @@ impl FieldSpan {
 pub fn field_layout(instr: &Instr) -> Vec<FieldSpan> {
     let w = instr.word;
     let bits = |hi: u8, lo: u8| (w >> lo) & ((1u64 << (hi - lo + 1)) - 1) as u32;
-    let span = |name: &'static str, hi: u8, lo: u8, meaning: String| FieldSpan {
-        name,
-        hi,
-        lo,
-        value: bits(hi, lo),
-        meaning,
-    };
+    let span =
+        |name: &'static str, hi: u8, lo: u8, meaning: String| FieldSpan { name, hi, lo, value: bits(hi, lo), meaning };
     let gpr = |i: u32| format!("${}", gpr_name(i as usize));
     let fpr = |i: u32| format!("${}", fpr_name(i as usize));
     let mn = instr.op.mnemonic().to_string();
@@ -497,20 +495,10 @@ pub fn field_layout(instr: &Instr) -> Vec<FieldSpan> {
     };
 
     match instr.op.syntax() {
-        Syntax::Code => vec![
-            op_field,
-            span("code", 25, 6, format!("{}", instr.code())),
-            span("funct", 5, 0, mn),
-        ],
-        Syntax::Label => vec![
-            op_field,
-            span(
-                "target",
-                25,
-                0,
-                format!("0x{:08x} >> 2 (low 28 bits)", instr.target() << 2),
-            ),
-        ],
+        Syntax::Code => vec![op_field, span("code", 25, 6, format!("{}", instr.code())), span("funct", 5, 0, mn)],
+        Syntax::Label => {
+            vec![op_field, span("target", 25, 0, format!("0x{:08x} >> 2 (low 28 bits)", instr.target() << 2))]
+        }
         Syntax::RtImm | Syntax::RtRsImm | Syntax::RsImm | Syntax::RtMem | Syntax::RsRtLabel | Syntax::RsLabel => {
             let imm_meaning = match instr.op.info().imm {
                 super::ImmKind::Unsigned => format!("{} (0x{:04x})", instr.zimm(), instr.zimm()),
@@ -733,6 +721,26 @@ mod tests {
         assert_eq!(decode(0x4200_0018).map(|i| i.op), Some(Op::Eret));
         // nop
         assert_eq!(decode(0).map(|i| i.op), Some(Op::Sll));
+    }
+
+    #[test]
+    fn must_be_zero_bit_17_is_checked() {
+        // bc1tl / bc1fl (nd = 1): branch-likely, not supported.
+        assert_eq!(decode(0x4503_0002), None);
+        assert_eq!(decode(0x4502_0002), None);
+        assert_eq!(decode(0x4501_0002).map(|i| i.op), Some(Op::Bc1t));
+        assert_eq!(decode(0x4500_0002).map(|i| i.op), Some(Op::Bc1f));
+        // movf/movt (SPECIAL funct 1) with bit 17 set.
+        assert_eq!(decode(0x0122_5001), None);
+        assert_eq!(decode(0x0123_5001), None);
+        assert_eq!(decode(0x0120_5001).map(|i| i.op), Some(Op::Movf));
+        assert_eq!(decode(0x0121_5001).map(|i| i.op), Some(Op::Movt));
+        // movf.fmt/movt.fmt (COP1 funct 0x11) with bit 17 set.
+        for op in [Op::MovfS, Op::MovtS, Op::MovfD, Op::MovtD] {
+            let word = encode(op, &Fields { fd: 2, fs: 4, cc: 5, ..Default::default() });
+            assert_eq!(decode(word).map(|i| i.op), Some(op));
+            assert_eq!(decode(word | 1 << 17), None, "{op:?} with bit 17 set");
+        }
     }
 
     #[test]

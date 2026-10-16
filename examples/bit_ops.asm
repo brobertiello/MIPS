@@ -11,7 +11,8 @@
 #    * Extracting and inserting bit fields, with shift + mask and with the
 #      MIPS32 Release 2 instructions ext / ins (not available in MARS 4.5).
 #    * Counting set bits in a loop, clz (count leading zeros), the
-#      "x & (x - 1)" power-of-two test and the xor swap.
+#      "x & (x - 1)" power-of-two test and the xor swap. Bit tricks compute
+#      x - 1 with addiu, which never traps (addi would, for 0x80000000).
 #    * Printing in hex (service 34) and binary (service 35).
 #
 #  Try this in the simulator
@@ -100,11 +101,12 @@ main:
         la      $a0, s_srl
         jal     print_hex_line
 
-        li      $t1, 0x80000000     # only the sign bit set
-        srl     $a1, $t1, 4         # logical: zeros come in
+        li      $s1, 0x80000000     # only the sign bit set (in $s1: it is still
+                                    # needed after the call below)
+        srl     $a1, $s1, 4         # logical: zeros come in
         la      $a0, s_neg
         jal     print_hex_line
-        sra     $a1, $t1, 4         # arithmetic: copies of the sign bit come in
+        sra     $a1, $s1, 4         # arithmetic: copies of the sign bit come in
         la      $a0, s_sra
         jal     print_hex_line
 
@@ -163,7 +165,8 @@ test_print:
         li      $t6, 0              # count
 pop_loop:
         beqz    $t5, pop_done
-        addi    $t7, $t5, -1        # x - 1 flips the lowest set bit and below
+        addiu   $t7, $t5, -1        # x - 1 flips the lowest set bit and below
+                                    # (addiu: addi would trap on 0x80000000 - 1)
         and     $t5, $t5, $t7       # x & (x - 1) removes the lowest set bit
         addi    $t6, $t6, 1
         j       pop_loop
@@ -239,7 +242,7 @@ print_is_power:
         syscall
         la      $a0, s_no
         beqz    $a1, pow_print      # 0 is not a power of two
-        addi    $t0, $a1, -1
+        addiu   $t0, $a1, -1        # x - 1, wrapping around (works for 0x80000000)
         and     $t0, $a1, $t0
         bnez    $t0, pow_print
         la      $a0, s_yes

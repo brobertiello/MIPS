@@ -160,6 +160,21 @@ pub fn target_at(line: &str, byte: usize, names: Option<&DocNames>) -> Option<(H
     Some((target, tok.range.clone()))
 }
 
+/// The word (letters, digits, `_`, `.`, `$`) around byte offset `byte` of
+/// `line`, e.g. to search the Reference for it. A sentence-ending `.` is
+/// not part of it.
+pub fn word_at(line: &str, byte: usize) -> Option<&str> {
+    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '$');
+    let byte = byte.min(line.len());
+    if !line.is_char_boundary(byte) {
+        return None;
+    }
+    let start = line[..byte].char_indices().rev().take_while(|&(_, c)| is_word(c)).last().map_or(byte, |(i, _)| i);
+    let end = byte + line[byte..].chars().take_while(|&c| is_word(c)).map(char::len_utf8).sum::<usize>();
+    let word = line[start..end].trim_end_matches('.');
+    (!word.is_empty() && word != "$").then_some(word)
+}
+
 /// Operand template of a real instruction, e.g. `add $rd, $rs, $rt`.
 pub fn syntax_template(op: Op) -> String {
     let operands = match op.syntax() {
@@ -475,5 +490,22 @@ mod tests {
         assert_eq!(HelpTarget::Label { name: "x".into(), line: 1 }.reference(), None);
         assert_eq!(HelpTarget::Label { name: "x".into(), line: 4 }.definition_line(), Some(4));
         assert_eq!(HelpTarget::Fpr(4).display_name(), "$f4");
+    }
+
+    #[test]
+    fn words_for_a_reference_search() {
+        let line = "loop:   frobnicate $t0   # print the sum.";
+        let at = |needle: &str, offset: usize| line.find(needle).unwrap() + offset;
+        assert_eq!(word_at(line, at("frob", 3)), Some("frobnicate"));
+        assert_eq!(word_at(line, at("frob", 10)), Some("frobnicate"), "caret just after the word");
+        assert_eq!(word_at(line, at("loop", 0)), Some("loop"));
+        assert_eq!(word_at(line, at("print", 2)), Some("print"), "words in comments too");
+        assert_eq!(word_at(line, at("sum", 3)), Some("sum"), "without the full stop");
+        assert_eq!(word_at(line, at("$t0", 1)), Some("$t0"));
+        assert_eq!(word_at(line, at("#", 0)), None);
+        assert_eq!(word_at("   ", 1), None);
+        assert_eq!(word_at("", 0), None);
+        assert_eq!(word_at("é", 1), None, "not a char boundary");
+        assert_eq!(word_at("x", 99), Some("x"));
     }
 }

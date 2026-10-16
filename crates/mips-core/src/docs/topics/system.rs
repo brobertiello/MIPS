@@ -5,7 +5,7 @@ pub(super) const EXCEPTIONS_AND_INTERRUPTS: &str = r##"An exception is an event 
 
 ## Without a handler
 
-Most programs do not have a handler. Then the simulator stops the program at the faulting instruction and reports the problem in the Messages panel, for example "Runtime exception at 0x00400010: arithmetic overflow". The Text Segment highlights the instruction, the Coprocessor 0 tab of the Registers panel shows the details, and you can step back (F8) to see how the program got there.
+Most programs do not have a handler. Then the simulator stops the program at the faulting instruction and reports the problem in the Messages panel, for example "Runtime exception at 0x00400010: arithmetic overflow in add: ... [Ov - arithmetic overflow]": the address of the faulting instruction, what went wrong, and the cause in brackets. The Text Segment highlights the instruction, the Coprocessor 0 tab of the Registers panel shows the details, and you can step back (F8) to see how the program got there.
 
 ## Exception causes
 
@@ -51,6 +51,7 @@ To get the ExcCode: `mfc0 $k0, $13`, then `srl $k0, $k0, 2` and `andi $k0, $k0, 
 - The handler can interrupt the program at any point, so it must not destroy any register the program uses. Only `$k0` and `$k1` are reserved for it; save every other register it needs (for example in `.kdata`) and restore it before returning. Pseudo-instructions use `$at`, so save `$at` first if you use them.
 - Read Cause to find out what happened and decide what to do: print a message, skip the faulting instruction, or end the program with syscall 10.
 - To skip the faulting instruction, add 4 to EPC before `eret`; otherwise `eret` re-executes it and the same exception happens again.
+- With delay slots on, check Cause bit 31 (BD) first. If it is 1, the faulting instruction was in a branch delay slot and EPC points at the branch: EPC + 4 would re-execute the faulting instruction outside the delay slot and then ignore the branch. To skip it, resume at the branch target instead (or at EPC + 8 if the branch is not taken).
 
 ## Example: catching errors and continuing
 
@@ -108,13 +109,13 @@ An interrupt is requested by a device rather than by an instruction, and is take
 - Status bit 0 (IE, interrupt enable) is 1 and Status bit 1 (EXL) is 0;
 - the interrupt line is pending in Cause and unmasked in Status: bit 8 is the keyboard, bit 9 the display.
 
-The keyboard requests an interrupt while a key is waiting and its interrupt-enable bit (bit 1 of 0xffff0000) is set; the display requests one when it becomes ready again and bit 1 of 0xffff0008 is set. A program can also request a software interrupt by setting Cause bit 8 or 9 with `mtc0`. Status starts as 0x0000ff11 (interrupts enabled, all lines unmasked), so enabling the device is usually all that is needed.
+The keyboard requests an interrupt while a key is waiting and its interrupt-enable bit (bit 1 of 0xffff0000) is set; the display requests one when it becomes ready again and bit 1 of 0xffff0008 is set. A program can also request a software interrupt by setting Cause bit 8 or 9 with `mtc0` (writing back a bit that a device is driving at that moment does not count as a request). Status starts as 0x0000ff11 (interrupts enabled, all lines unmasked), so enabling the device is usually all that is needed.
 
 An interrupt sets ExcCode to 0, and EPC holds the address of the instruction that has **not** run yet. The handler must therefore return to EPC unchanged; adding 4 would skip an instruction.
 
 ## Example: keyboard interrupts
 
-Run this program, then type into the key area of the **Keyboard & Display** panel. Every key interrupts the main loop; the handler stores it, and the main loop prints it. Press q to quit.
+Run this program, then type into the key area of the **Keyboard & Display** panel. Each key interrupts the main loop: the handler stores the key in `key` and turns keyboard interrupts off, and the main loop prints the key and turns them on again. Press q to quit.
 
 ```
 # Keyboard interrupts: keys typed in the Keyboard & Display panel are echoed; q quits
@@ -127,8 +128,9 @@ main:   lui  $t0, 0xffff        # $t0 = 0xffff0000 (receiver control)
         sw   $t1, 0($t0)        # the keyboard now interrupts when a key arrives
 wait:   lw   $t2, key           # has the handler stored a key?
         beqz $t2, wait
-        sw   $zero, key         # consume it
-        li   $v0, 11            # echo it on the console
+        sw   $zero, key         # consume it first,
+        sw   $t1, 0($t0)        # then let the keyboard interrupt again
+        li   $v0, 11            # echo the key on the console
         move $a0, $t2
         syscall
         bne  $t2, 'q', wait     # repeat until q
@@ -141,6 +143,7 @@ wait:   lw   $t2, key           # has the handler stored a key?
         bnez  $k0, not_irq      # non-zero: an exception, not an interrupt
         lui   $k0, 0xffff
         lw    $k1, 4($k0)       # read the key (this also clears the request)
+        sw    $zero, 0($k0)     # no more keyboard interrupts until main has taken it
         lui   $k0, 0x1001       # the address of key (first word of .data)
         sw    $k1, 0($k0)
         eret                    # interrupt: return to the interrupted instruction
@@ -150,6 +153,8 @@ not_irq:
         mtc0  $k0, $14
         eret
 ```
+
+Switching the keyboard interrupt off until the main loop has taken the key is what keeps keys from getting lost. The keyboard hands over the next waiting key as soon as the previous one has been read, so without it a burst of typing (or keys typed while the program was paused) would interrupt again at once and overwrite `key` before the main loop had printed it. While interrupts are off, further keys simply wait in the keyboard. The main loop clears `key` before it turns interrupts back on: in the other order, a key arriving between the two stores would be erased.
 
 This handler uses only `$k0` and `$k1` and no pseudo-instructions, so it cannot disturb the main program even though an interrupt may arrive between any two of its instructions, including the two halves of a pseudo-instruction that uses `$at`.
 
@@ -339,7 +344,7 @@ pub(super) const DELAY_SLOTS: &str = r##"On the original MIPS processors, the in
 
 ## Delay slots in this simulator
 
-Like MARS, the simulator does not simulate delay slots by default: a taken branch or jump takes effect immediately, which is how most courses teach MIPS at first. You can turn delay slots on in Settings (or with the delay slot toggle in the toolbar) to see how real MIPS hardware behaves. The setting applies to the next assembly, and the toolbar indicator always shows the current mode.
+Like MARS, the simulator does not simulate delay slots by default: a taken branch or jump takes effect immediately, which is how most courses teach MIPS at first. To see how real MIPS hardware behaves, turn them on with the Delay slots checkbox in the toolbar, with **Settings > Delay slots**, or in the Settings window (**Settings > All settings…**). Changing the setting reassembles and resets the loaded program, and the toolbar checkbox always shows the current mode.
 
 With delay slots enabled:
 
@@ -392,7 +397,7 @@ For a function call, the slot often holds the last argument setup:
 
 - Never put a branch or jump in a delay slot; the result is undefined on real hardware.
 - When delay slots are on, code written for the default mode can misbehave: the instruction after every branch now runs one extra time. Add a `nop` after each branch and jump when converting such code.
-- An exception in a delay-slot instruction sets the BD bit in Cause, and EPC points at the branch, so that `eret` re-executes the branch and its delay slot together.
+- An exception in a delay-slot instruction sets the BD bit in Cause, and EPC points at the branch, so that `eret` re-executes the branch and its delay slot together. A handler that wants to skip the faulting instruction must therefore not simply add 4 to EPC (see Exceptions and Interrupts).
 - The Pipeline panel shows the delay-slot instruction filling the first slot after a taken branch, instead of a squashed slot.
 "##;
 
@@ -414,20 +419,20 @@ Fix the first error first: later errors are sometimes caused by earlier ones.
 
 ## Understand run-time errors
 
-When the program stops with an error, the message gives the address of the faulting instruction, as in "Runtime exception at 0x00400024: address error on load". The Text Segment shows that instruction highlighted; double-click it to see the source line. For address errors, BadVAddr in the Coprocessor 0 tab holds the bad address: a value that is not a multiple of 4 suggests a missing multiplication of an index, and a small value such as 0x00000004 suggests an uninitialised pointer.
+When the program stops with an error, the message gives the address of the faulting instruction, what went wrong and the cause, as in "Runtime exception at 0x00400024: fetch address not aligned on word boundary 0x10010002 [AdEL - address error on load or instruction fetch]" (like MARS, the message calls a load a fetch). The Text Segment shows that instruction highlighted; double-click it to see the source line. For address errors, the message and BadVAddr in the Coprocessor 0 tab show the bad address: a value that is not a multiple of 4 suggests a missing multiplication of an index, and "address out of range 0x00000004" or another small value suggests an uninitialised pointer.
 
 ## Step, predict, check
 
 - **Step (F7)** one instruction at a time. Before each step, predict what will change; afterwards, the changed registers are highlighted in the Registers panel and changed memory is highlighted in the Memory panel. The first time a prediction is wrong, you have found the bug or a misunderstanding.
 - **Step Back (F8)** undoes steps. If a register suddenly holds a strange value, step back until it changes back, and you are at the instruction that wrote it.
-- **Breakpoints (F9)** let you run quickly (F5) to the interesting part instead of stepping through everything before it. Run to cursor does the same without leaving a breakpoint behind.
+- **Breakpoints (F9)** let you run quickly (F5) to the interesting part instead of stepping through everything before it. **Run > Run to Cursor** (or Run to here in the Text Segment's right-click menu) does the same without leaving a breakpoint behind.
 - **Pause (F6)** stops a program that runs too long, for example an infinite loop; the Text Segment then shows where it was.
 - A slow run speed in the toolbar (for example 5 instructions per second) lets you watch a loop run while every panel updates.
 
 ## Use the panels
 
 - Registers: hover over a value to see it as signed, unsigned, hex and float at once. Switch to decimal when you are thinking about counters, to hex when you are thinking about addresses.
-- Memory: jump to your data with the .data button or by typing a label, and use the stack view to check stack frames: every saved `$ra` should be a text-segment address such as 0x004000xx.
+- Memory: jump to your data with the .data button or by typing a label, and use the Stack view to check stack frames: every saved `$ra` should be a text-segment address such as 0x004000xx.
 - Labels: confirm where each label really is. A data label that is not a multiple of 4 cannot be used with `lw`.
 - Instruction Inspector: check exactly what an instruction does with the current values, which address a load will read and whether a branch will be taken.
 - Console: your program's output, and where it reads input; the status bar says Waiting for input when the program is waiting for you.
@@ -470,7 +475,7 @@ main:   li   $t0, 0x1234
 - **$ra not saved**: a function that calls another function returns to the wrong place, often looping forever. Save `$ra` on the stack in every non-leaf function.
 - **Temporary registers across calls**: a `$t` register changes "by itself" after a `jal` or a syscall. Keep the value in an `$s` register or save it.
 - **Unbalanced stack**: `$sp` is different after a function returns, and saved values come back wrong. Every push needs a matching pop.
-- **Missing exit**: the program runs past its last instruction into other code, or stops with a "dropped off the bottom" message. End with `li $v0, 10` and `syscall`.
+- **Missing exit**: the program runs past its last instruction into other code, or stops with "Program finished: execution ran past the last instruction". End with `li $v0, 10` and `syscall`.
 - **`lb` instead of `lbu`**: characters above 127 become negative numbers.
 - **Missing string terminator**: print_string prints garbage after your text. Use `.asciiz`, not `.ascii`.
 - **Misaligned data**: an address error on a label that follows `.byte` or `.space` data. Put `.align 2` before it.

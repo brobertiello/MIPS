@@ -2,8 +2,11 @@
 //!
 //! Bodies use the lightweight markdown described on [`Topic`]: every
 //! paragraph and every bullet is a single line, code blocks use plain
-//! ``` fences, and headings are `# ` or `## `. The tests check this, and
-//! that every code block containing a `main:` label assembles.
+//! ``` fences, and headings are `# ` or `## `. The tests check this, that
+//! every code block with a `main:` label or a segment directive (`.data`,
+//! `.text`, ...) assembles, and that the complete programs run as described.
+//! Menu paths are written in bold (`**File > Examples**`) and must name real
+//! menu items (see `MENU_PATHS` in the tests).
 
 mod basics;
 mod control;

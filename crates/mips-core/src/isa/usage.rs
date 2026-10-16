@@ -5,9 +5,15 @@
 //! which does it write?" for every real instruction in [`Op`]. The answer is
 //! *static*: it depends only on the instruction word, never on register
 //! values, so conditional writes (`movn`, `movz`, `movf`, `movt`, `sc`, ...)
-//! are reported as writes, and the old destination value is reported as a
-//! read for the conditional moves (when the condition fails the destination
-//! keeps its old value, so in a pipeline that value is a real input).
+//! are reported as writes.
+//!
+//! The conditional moves do **not** read their destination. MIPS32 defines
+//! `movn rd, rs, rt` as "if GPR[rt] != 0 then GPR[rd] <- GPR[rs]": when the
+//! condition fails the write is simply suppressed and `rd` keeps its value.
+//! In the in-order 5-stage pipeline every earlier writer of `rd` writes back
+//! before the move does, so the old value is never needed as an operand
+//! (unlike `ins`, `lwl` and `lwr`, which merge new bits into the old `rt`).
+//! A later reader of `rd` is charged against the move, its latest writer.
 //!
 //! Conventions:
 //! * `$zero` is never reported: reading it never waits for anything and
@@ -88,8 +94,9 @@ impl fmt::Display for Reg {
     }
 }
 
-/// Maximum number of registers in one [`RegSet`]. The largest sets are the
-/// reads of `syscall` (7 registers) and of `movf.d`/`movz.d` (5).
+/// Maximum number of registers in one [`RegSet`]. The largest set is the
+/// reads of `syscall` (7 registers); next come the double-precision
+/// arithmetic and `madd`-style reads (4).
 pub const REG_SET_CAPACITY: usize = 8;
 
 /// A small set of registers stored inline (no allocation), in insertion
@@ -266,17 +273,16 @@ pub fn reg_usage(instr: &Instr) -> RegUsage {
             r(&mut u, rs);
             w(&mut u, rd);
         }
-        // ---- conditional moves: rd = cond ? rs : rd (old rd is an input)
+        // ---- conditional moves: if cond then rd = rs (a false condition
+        // suppresses the write; the old rd is not an input, see module docs)
         Movn | Movz => {
             r(&mut u, rs);
             r(&mut u, rt);
-            r(&mut u, rd);
             w(&mut u, rd);
         }
         Movf | Movt => {
             r(&mut u, rs);
             r(&mut u, Reg::Fcc(instr.cc_hi() as u8));
-            r(&mut u, rd);
             w(&mut u, rd);
         }
         // ---- bit manipulation
@@ -404,29 +410,25 @@ pub fn reg_usage(instr: &Instr) -> RegUsage {
             r_pair(&mut u, fs);
             w_pair(&mut u, fd);
         }
-        // ---- FP conditional moves (old fd is an input)
+        // ---- FP conditional moves: if cond then fd = fs (old fd is not an input)
         MovfS | MovtS => {
             r(&mut u, fpr(fs));
             r(&mut u, Reg::Fcc(instr.cc_hi() as u8));
-            r(&mut u, fpr(fd));
             w(&mut u, fpr(fd));
         }
         MovfD | MovtD => {
             r_pair(&mut u, fs);
             r(&mut u, Reg::Fcc(instr.cc_hi() as u8));
-            r_pair(&mut u, fd);
             w_pair(&mut u, fd);
         }
         MovzS | MovnS => {
             r(&mut u, fpr(fs));
             r(&mut u, rt);
-            r(&mut u, fpr(fd));
             w(&mut u, fpr(fd));
         }
         MovzD | MovnD => {
             r_pair(&mut u, fs);
             r(&mut u, rt);
-            r_pair(&mut u, fd);
             w_pair(&mut u, fd);
         }
         // ---- conversions
@@ -582,13 +584,17 @@ mod tests {
     }
 
     #[test]
-    fn conditional_moves_read_destination() {
+    fn conditional_moves_do_not_read_destination() {
+        // movn $t0, $t1, $t2: reads the source and the condition only.
         let fl = Fields { rd: 8, rs: 9, rt: 10, ..Default::default() };
-        assert_eq!(usage(Op::Movn, fl), (vec![g(T0), g(T1), g(T2)], vec![g(T0)]));
-        assert_eq!(usage(Op::Movz, fl), (vec![g(T0), g(T1), g(T2)], vec![g(T0)]));
+        assert_eq!(usage(Op::Movn, fl), (vec![g(T1), g(T2)], vec![g(T0)]));
+        assert_eq!(usage(Op::Movz, fl), (vec![g(T1), g(T2)], vec![g(T0)]));
         let fl = Fields { rd: 8, rs: 9, cc: 2, ..Default::default() };
-        assert_eq!(usage(Op::Movt, fl), (sorted(vec![g(T0), g(T1), Reg::Fcc(2)]), vec![g(T0)]));
-        assert_eq!(usage(Op::Movf, fl), (sorted(vec![g(T0), g(T1), Reg::Fcc(2)]), vec![g(T0)]));
+        assert_eq!(usage(Op::Movt, fl), (vec![g(T1), Reg::Fcc(2)], vec![g(T0)]));
+        assert_eq!(usage(Op::Movf, fl), (vec![g(T1), Reg::Fcc(2)], vec![g(T0)]));
+        // movn $t0, $t0, $t1 reads $t0 as its source, not as the old destination.
+        let fl = Fields { rd: 8, rs: 8, rt: 9, ..Default::default() };
+        assert_eq!(usage(Op::Movn, fl), (vec![g(T0), g(T1)], vec![g(T0)]));
     }
 
     #[test]
@@ -677,12 +683,13 @@ mod tests {
         let fl = Fields { fd: 0, fs: 2, ..Default::default() };
         assert_eq!(usage(Op::MovS, fl), (vec![f(2)], vec![f(0)]));
         assert_eq!(usage(Op::MovD, fl), (vec![f(2), f(3)], vec![f(0), f(1)]));
+        // FP conditional moves read fs and the condition, never the old fd.
         let fl = Fields { fd: 0, fs: 2, cc: 5, ..Default::default() };
-        assert_eq!(usage(Op::MovtS, fl), (sorted(vec![f(0), f(2), Reg::Fcc(5)]), vec![f(0)]));
-        assert_eq!(usage(Op::MovfD, fl), (sorted(vec![f(0), f(1), f(2), f(3), Reg::Fcc(5)]), vec![f(0), f(1)]));
+        assert_eq!(usage(Op::MovtS, fl), (sorted(vec![f(2), Reg::Fcc(5)]), vec![f(0)]));
+        assert_eq!(usage(Op::MovfD, fl), (sorted(vec![f(2), f(3), Reg::Fcc(5)]), vec![f(0), f(1)]));
         let fl = Fields { fd: 0, fs: 2, rt: 9, ..Default::default() };
-        assert_eq!(usage(Op::MovzS, fl), (sorted(vec![f(0), f(2), g(T1)]), vec![f(0)]));
-        assert_eq!(usage(Op::MovnD, fl), (sorted(vec![f(0), f(1), f(2), f(3), g(T1)]), vec![f(0), f(1)]));
+        assert_eq!(usage(Op::MovzS, fl), (sorted(vec![f(2), g(T1)]), vec![f(0)]));
+        assert_eq!(usage(Op::MovnD, fl), (sorted(vec![f(2), f(3), g(T1)]), vec![f(0), f(1)]));
     }
 
     #[test]

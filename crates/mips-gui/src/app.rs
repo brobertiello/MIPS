@@ -22,8 +22,8 @@ use crate::export::{self, ExportKind, ListingOptions};
 use crate::files::{self, LineEnding};
 use crate::menus::{self, MenuCtx, tab_description};
 use crate::panels::{
-    Action, LogKind, MessageLog, Nav, PanelCtx, RefTarget, RunInfo, Tab, bitmap, console, editor, inspector, keyboard,
-    memory, messages, pipeline, reference, registers, symbols, text_segment,
+    Action, LogEntry, LogKind, MessageLog, Nav, PanelCtx, RefTarget, RepeatKey, RunInfo, Tab, bitmap, console, editor,
+    inspector, keyboard, memory, messages, pipeline, reference, registers, symbols, text_segment,
 };
 use crate::persist::{self, KEY_SESSION, Session};
 use crate::reports;
@@ -469,34 +469,7 @@ impl MipsApp {
     // ------------------------------------------------------------ export
 
     fn export(&mut self, ctx: &egui::Context, frame: &eframe::Frame, kind: ExportKind) {
-        let stale = self.doc.needs_assemble();
-        if self.machine.program.is_none() || (stale && self.settings.auto_assemble && !self.run.running) {
-            if !self.assemble(ctx, false) {
-                self.note(ctx, NoteKind::Error, "Fix the assembly errors before exporting.");
-                return;
-            }
-        } else if stale {
-            self.log.push(
-                LogKind::Warning,
-                "The source changed since it was last assembled; the export uses the previously assembled program.",
-            );
-        }
-        let Some(program) = self.machine.program.clone() else { return };
-        let mem = &self.machine.mem;
-        let read = |addr: u32| mem.peek_u8(addr);
-        let result = export::export(kind, &program, &read, ListingOptions { reg_names: self.settings.reg_names });
-        let data = match result {
-            Ok(data) => data,
-            Err(msg) => {
-                self.log.push(LogKind::Warning, format!("Nothing exported: {msg}"));
-                self.note(ctx, NoteKind::Warning, msg);
-                return;
-            }
-        };
-        if data.is_empty() {
-            self.note(ctx, NoteKind::Warning, "There was nothing to export.");
-            return;
-        }
+        let Some(data) = self.export_data(ctx, kind) else { return };
         let default_name = kind.default_file_name(&files::stem(&self.display_name()));
         let Some(path) = self
             .file_dialog(frame, (kind.filter_name(), &[kind.extension()]))
@@ -521,6 +494,46 @@ impl MipsApp {
                     format!("Could not write {}: {}.", path.display(), files::describe_io_error(&e)),
                 );
                 self.note(ctx, NoteKind::Error, "Export failed - see Messages");
+            }
+        }
+    }
+
+    /// The contents of an export (before asking where to save it), or `None`
+    /// when there is nothing to export (the reason is shown). A stale program
+    /// is reassembled first when auto-assemble is on, except for a data
+    /// dump: reassembling would reset memory, and the dump exists to show
+    /// what the running program wrote.
+    fn export_data(&mut self, ctx: &egui::Context, kind: ExportKind) -> Option<export::ExportData> {
+        let stale = self.doc.needs_assemble();
+        let reassemble = stale && self.settings.auto_assemble && !self.run.running && !kind.uses_memory();
+        if self.machine.program.is_none() || reassemble {
+            if !self.assemble(ctx, false) {
+                self.note(ctx, NoteKind::Error, "Fix the assembly errors before exporting.");
+                return None;
+            }
+        } else if stale {
+            let text = if kind.uses_memory() {
+                "The source changed since it was last assembled; the dump shows the memory of the loaded \
+                 (previously assembled) program."
+            } else {
+                "The source changed since it was last assembled; the export uses the previously assembled program."
+            };
+            self.log.push(LogKind::Warning, text);
+        }
+        let program = self.machine.program.clone()?;
+        let mem = &self.machine.mem;
+        let read = |addr: u32| mem.peek_u8(addr);
+        let result = export::export(kind, &program, &read, ListingOptions { reg_names: self.settings.reg_names });
+        match result {
+            Ok(data) if data.is_empty() => {
+                self.note(ctx, NoteKind::Warning, "There was nothing to export.");
+                None
+            }
+            Ok(data) => Some(data),
+            Err(msg) => {
+                self.log.push(LogKind::Warning, format!("Nothing exported: {msg}"));
+                self.note(ctx, NoteKind::Warning, msg);
+                None
             }
         }
     }
@@ -856,16 +869,28 @@ impl MipsApp {
         }
     }
 
-    /// F9: the editor's cursor line when the Editor tab is showing and has a
-    /// cursor, else the current instruction.
+    /// F9: the editor's cursor line while the editor has the keyboard focus;
+    /// else the selected row while the Text Segment tab is in front; else
+    /// the editor's cursor line while the Editor tab is in front; else the
+    /// current instruction.
     fn toggle_breakpoint_here(&mut self, ctx: &egui::Context) {
-        if docking::is_active(&self.dock, Tab::Editor)
-            && let Some((line, _)) = self.editor_cursor()
-        {
+        let editor_line = docking::is_active(&self.dock, Tab::Editor).then(|| self.editor_cursor()).flatten();
+        let typing = ctx.memory(|m| m.has_focus(editor::text_id()));
+        if typing && let Some((line, _)) = editor_line {
             self.toggle_breakpoint_at_line(ctx, SourceLoc::new(0, line));
             return;
         }
-        // The Text Segment panel does not expose its selected row, so use the PC.
+        if docking::is_active(&self.dock, Tab::TextSegment)
+            && let Some(addr) = self.panels.text_segment.selected()
+            && self.machine.program.as_ref().is_some_and(|p| p.text_at(addr).is_some())
+        {
+            self.toggle_breakpoint(ctx, addr);
+            return;
+        }
+        if let Some((line, _)) = editor_line {
+            self.toggle_breakpoint_at_line(ctx, SourceLoc::new(0, line));
+            return;
+        }
         if self.machine.program.is_some() {
             self.toggle_breakpoint(ctx, self.machine.cpu.pc);
         } else {
@@ -971,18 +996,24 @@ impl MipsApp {
     }
 
     /// Copy machine events into the message log (and report a halt once).
+    /// The same exception at the same PC over and over (e.g. a handler that
+    /// returns without skipping the faulting instruction) is one entry with a
+    /// repeat count, so the log, and the work per frame, stay small.
     fn drain_events(&mut self, ctx: &egui::Context) {
         for event in self.machine.drain_events() {
             match event {
                 MachineEvent::ExceptionVectored { cause, pc, message } => {
-                    let text = reports::exception_message(cause, pc, &message);
-                    match self.machine.program.as_ref().and_then(|p| p.text_at(pc)).map(|e| e.loc) {
-                        Some(loc) => self.log.push_at(LogKind::Runtime, text, loc),
-                        None => self.log.push(LogKind::Runtime, text),
-                    }
+                    let program = self.machine.program.as_deref();
+                    self.log.push_repeating(RepeatKey::Exception(cause, pc), || {
+                        let text = reports::exception_message(cause, pc, &message);
+                        LogEntry::new(LogKind::Runtime, text, program.and_then(|p| p.text_at(pc)).map(|e| e.loc))
+                    });
                 }
                 MachineEvent::Halted(halt) => self.report_halt(ctx, &halt),
-                MachineEvent::Info(text) => self.log.push(LogKind::Runtime, text),
+                MachineEvent::Info(text) => {
+                    self.log
+                        .push_repeating(RepeatKey::Note(text.clone()), || LogEntry::new(LogKind::Runtime, text, None));
+                }
             }
         }
         // The engine should always announce a halt; report it from the status if it did not.
@@ -1797,6 +1828,39 @@ mod tests {
         let pc = h.app.machine.cpu.pc;
         assert_ne!(pc, line3);
         assert_eq!(h.app.machine.breakpoints.iter().copied().collect::<Vec<_>>(), vec![pc]);
+        h.frame_with(vec![key(egui::Key::F9, egui::Modifiers::NONE)], |_| {});
+        assert!(h.app.machine.breakpoints.is_empty());
+        // ... or the row selected there, as its tooltips say.
+        let line5 = program.first_address_for_line(SourceLoc::new(0, 5)).unwrap();
+        h.app.panels.text_segment.select(line5);
+        h.frame_with(vec![key(egui::Key::F9, egui::Modifiers::NONE)], |_| {});
+        assert_eq!(h.app.machine.breakpoints.iter().copied().collect::<Vec<_>>(), vec![line5]);
+        // Back in the editor, F9 uses its cursor line again.
+        h.put_cursor_on_line(3);
+        h.frame_with(vec![key(egui::Key::F9, egui::Modifiers::NONE)], |_| {});
+        let mut set: Vec<u32> = h.app.machine.breakpoints.iter().copied().collect();
+        set.sort_unstable();
+        assert_eq!(set, vec![line3, line5]);
+    }
+
+    /// The find, replace and go-to fields are not the code: while one of them
+    /// has the focus, the cursor line (status bar, F9, Run to cursor) is still
+    /// the code's caret.
+    #[test]
+    fn f9_with_the_find_field_focused_uses_the_code_caret() {
+        let mut h = Harness::with_source(PROGRAM);
+        h.put_cursor_on_line(3);
+        h.frame_with(vec![key(egui::Key::F, egui::Modifiers::COMMAND)], |_| {});
+        h.frames(2);
+        h.frame_with(vec![egui::Event::Text("zzz".into())], |_| {});
+        h.frame();
+        let focused = h.ctx.memory(|m| m.focused());
+        assert!(focused.is_some() && focused != Some(editor::text_id()), "typing in the find field");
+        assert_eq!(h.app.editor_cursor().map(|(line, _)| line), Some(3));
+        h.frame_with(vec![key(egui::Key::F9, egui::Modifiers::NONE)], |_| {});
+        let program = h.app.machine.program.clone().expect("assembled for the breakpoint");
+        let line3 = program.first_address_for_line(SourceLoc::new(0, 3)).unwrap();
+        assert_eq!(h.app.machine.breakpoints.iter().copied().collect::<Vec<_>>(), vec![line3]);
     }
 
     #[test]
@@ -1979,6 +2043,65 @@ mod tests {
         h.act(Action::GotoSource(loc));
         assert!(h.app.shell.note.as_ref().is_some_and(|n| n.text.contains("lib.asm")));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A handler that returns with `eret` without skipping the faulting
+    /// instruction loops forever. MARS just spins; the GUI must too, without
+    /// one log entry per exception (hundreds of MB per second before).
+    #[test]
+    fn an_exception_loop_logs_one_counted_entry_and_stays_fast() {
+        const SRC: &str = "        .text\nmain:   li $t0, 0x7fffffff\nloop:   addi $t1, $t0, 1\n        j loop\n        \
+                           .ktext 0x80000180\n        eret\n";
+        let mut h = Harness::with_source(SRC);
+        h.app.settings.run_speed = 0;
+        h.act(Action::Assemble);
+        docking::focus(&mut h.app.dock, Tab::Messages);
+        h.act(Action::Run);
+        let start = Instant::now();
+        let mut slowest = std::time::Duration::ZERO;
+        for _ in 0..30 {
+            let frame = Instant::now();
+            h.frame();
+            slowest = slowest.max(frame.elapsed());
+        }
+        assert!(h.app.run.running, "still running the loop");
+        let runtime: Vec<&LogEntry> = h.app.log.entries.iter().filter(|e| e.kind == LogKind::Runtime).collect();
+        assert_eq!(runtime.len(), 1, "one entry for the repeated exception");
+        let entry = runtime[0];
+        assert!(entry.text.contains("Exception at 0x00400008") && entry.text.contains("[Ov"), "{}", entry.text);
+        assert_eq!(entry.loc, Some(SourceLoc::new(0, 3)));
+        assert!(entry.repeat > 1_000, "counted: {}", entry.repeat);
+        assert_eq!(u64::from(h.app.machine.stats.exceptions), entry.repeat, "every exception is counted");
+        assert!(h.app.log.entries.len() < 10, "{} entries", h.app.log.entries.len());
+        assert!(slowest.as_secs_f64() < 0.5, "slowest frame {slowest:?} ({:?} in all)", start.elapsed());
+    }
+
+    #[test]
+    fn a_data_dump_never_reassembles_and_shows_the_current_memory() {
+        const SRC: &str = "        .data\nx:      .word 0\n        .text\nmain:   li $t0, 0x1234abcd\n        sw $t0, x\n  \
+                           li $v0, 10\n        syscall\n";
+        let mut h = Harness::with_source(SRC);
+        h.act(Action::Assemble);
+        for _ in 0..4 {
+            h.act(Action::Step); // lui, ori, lui $at, sw
+        }
+        assert_eq!(h.app.machine.mem.peek_u32(0x1001_0000), 0x1234_abcd);
+        // Any edit, even a comment, makes the loaded program stale.
+        h.app.doc.text.push_str("# a comment\n");
+        h.app.doc.mark_edited();
+        let executed = h.app.machine.stats.instructions;
+        let ctx = h.ctx.clone();
+        let dump = h.app.export_data(&ctx, ExportKind::DataDump).expect("a dump");
+        assert_eq!(h.app.machine.stats.instructions, executed, "the paused run was not reset");
+        assert!(h.app.doc.needs_assemble(), "not reassembled");
+        let text = String::from_utf8(dump.into_bytes()).unwrap();
+        assert!(text.contains("0x10010000:  cd ab 34 12"), "the value the program stored:\n{text}");
+        let warning = h.app.log.entries.last().unwrap();
+        assert_eq!(warning.kind, LogKind::Warning);
+        assert!(warning.text.contains("the dump shows the memory of the loaded"), "{}", warning.text);
+        // The other exports still use the up-to-date program.
+        h.app.export_data(&ctx, ExportKind::Listing).expect("a listing");
+        assert!(!h.app.doc.needs_assemble(), "reassembled for the listing");
     }
 
     #[test]

@@ -164,6 +164,20 @@ pub fn ignored_directive_names() -> &'static [&'static str] {
 pub(crate) const IGNORED_DIRECTIVES: &[&str] =
     &[".ent", ".end", ".frame", ".mask", ".fmask", ".type", ".size", ".section"];
 
+/// Other assemblers' spellings accepted as aliases: (alias, directive).
+pub(crate) const DIRECTIVE_ALIASES: &[(&str, &str)] = &[(".asciz", ".asciiz")];
+
+/// The directive an alias stands for (lowercase in, lowercase out).
+pub(crate) fn canonical_directive(lower: &str) -> &str {
+    DIRECTIVE_ALIASES.iter().find(|(alias, _)| *alias == lower).map_or(lower, |(_, d)| d)
+}
+
+/// True if `lower` (lowercase, with the dot) is a directive the assembler
+/// performs, including aliases.
+pub(crate) fn is_directive_name(lower: &str) -> bool {
+    directive_names().contains(&canonical_directive(lower))
+}
+
 /// True if `name` is a real or pseudo instruction mnemonic (case-insensitive).
 pub(crate) fn is_mnemonic(name: &str) -> bool {
     if crate::isa::Op::from_mnemonic(name).is_some() {
@@ -190,7 +204,8 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// The closest candidate to `word`, if it is close enough to be a likely typo.
+/// The closest candidate to `word`, if it is close enough to be a likely typo
+/// (and keeps at least half of its characters, so `x` never suggests `b`).
 /// Earlier candidates win ties, so list the most likely ones first.
 pub(crate) fn suggest<'a>(word: &str, candidates: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     let limit = if word.chars().count() <= 3 { 1 } else { 2 };
@@ -209,7 +224,7 @@ pub(crate) fn suggest_within<'a>(
             continue;
         }
         let d = edit_distance(word, c);
-        if d <= limit && best.is_none_or(|(bd, _)| d < bd) {
+        if d <= limit && 2 * d <= c.chars().count() && best.is_none_or(|(bd, _)| d < bd) {
             best = Some((d, c));
         }
     }

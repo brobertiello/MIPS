@@ -11,9 +11,11 @@
 #
 #  Try this in the simulator
 #    * Set a breakpoint on the "jal fact" inside fact, run (F5) and keep
-#      pressing F5: each stop is one level deeper. Watch $sp go down by 8
-#      every time and open the Memory tab's stack view to see the frames
-#      (saved $ra and n) piling up.
+#      pressing F5. main calls fact(n) for n = 0 to 12, and within one of
+#      those calls each stop is one level deeper: $sp goes down by 8 and the
+#      Memory tab's stack view shows one more frame (saved $ra and n). When
+#      main moves on to the next n the recursion starts again from the top,
+#      so $sp jumps back up; fact(12), the last call, stops 11 times.
 #    * Then remove the breakpoint and step (F7) through the returns: $v0
 #      grows 1, 2, 6, 24, ... as the frames are popped.
 #    * Use Step Back (F8) to rewind a return and watch the frame reappear.

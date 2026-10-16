@@ -9,6 +9,9 @@
 #      -17 % 5 = -2.
 #    * mult produces a 64-bit product in HI:LO; mul keeps only the low half.
 #    * One 32-bit pattern can be printed as signed, unsigned or hex.
+#    * Values needed after a function call are kept in $s registers, and
+#      HI / LO are copied out before calling: a function may change the $t
+#      registers, HI and LO (see functions.asm).
 #
 #  Try this in the simulator
 #    * Step (F7) to the "div" instruction and watch HI and LO at the bottom of
@@ -74,20 +77,25 @@ main:
 
         # ---- division: quotient in LO, remainder in HI ----------------------
         div     $s0, $s1            # LO = a / b, HI = a % b
-        mflo    $a1                 # copy the quotient out of LO
+        mflo    $s2                 # copy the quotient out of LO
+        mfhi    $s3                 # and the remainder out of HI, before any
+                                    # call: a function may change HI and LO
         la      $a0, s_div
+        move    $a1, $s2
         jal     print_line
-        mfhi    $a1                 # copy the remainder out of HI
         la      $a0, s_rem
+        move    $a1, $s3
         jal     print_line
 
         neg     $t0, $s0            # $t0 = -a (pseudo: sub $t0, $zero, $s0)
         div     $t0, $s1            # truncates toward zero
-        mflo    $a1                 # -17 / 5 = -3
+        mflo    $s2                 # -17 / 5 = -3
+        mfhi    $s3                 # the remainder takes the dividend's sign: -2
         la      $a0, s_ndiv
+        move    $a1, $s2
         jal     print_line
-        mfhi    $a1                 # the remainder takes the dividend's sign: -2
         la      $a0, s_nrem
+        move    $a1, $s3
         jal     print_line
 
         # ---- a small expression: (a + b) * (a - b) ---------------------------
@@ -101,15 +109,17 @@ main:
         li      $v0, 4
         la      $a0, s_big
         syscall
-        li      $t0, 100000         # does not fit in 16 bits: li becomes lui + ori
-        mult    $t0, $t0            # HI:LO = 100000 * 100000
-        mfhi    $a1
+        li      $s2, 100000         # does not fit in 16 bits: li becomes lui + ori
+        mult    $s2, $s2            # HI:LO = 100000 * 100000
+        mfhi    $s3                 # copy both halves out before calling
+        mflo    $s4
         la      $a0, s_hi
+        move    $a1, $s3
         jal     print_hex_line
-        mflo    $a1
         la      $a0, s_lo
+        move    $a1, $s4
         jal     print_hex_line
-        mul     $a1, $t0, $t0       # only the low 32 bits survive
+        mul     $a1, $s2, $s2       # only the low 32 bits survive
         la      $a0, s_mul32
         jal     print_line
 

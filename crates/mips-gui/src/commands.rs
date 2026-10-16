@@ -27,7 +27,8 @@ pub enum Command {
     OpenWindow(ShellWindow),
     /// Edit menu commands, forwarded to the editor.
     Editor(EditorCommand),
-    /// F9: toggle a breakpoint on the editor's cursor line or the current instruction.
+    /// F9: toggle a breakpoint on the editor's cursor line, the selected Text
+    /// Segment row or the current instruction.
     ToggleBreakpointHere,
     /// Run › Run to cursor.
     RunToCursor,

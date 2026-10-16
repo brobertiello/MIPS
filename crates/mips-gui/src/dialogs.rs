@@ -4,6 +4,7 @@
 use crate::shortcuts;
 use crate::theme::palette;
 use eframe::egui::{self, Id, Key, Modifiers, RichText};
+use mips_core::syscalls;
 use mips_core::{ConfirmChoice, DialogResponse, IoRequest, MessageKind};
 use std::path::PathBuf;
 
@@ -40,50 +41,35 @@ pub fn escape_response(req: &IoRequest) -> Option<DialogResponse> {
     }
 }
 
-/// Parse integer text the way MARS's input dialog does: optional sign,
-/// decimal or `0x` hexadecimal, surrounding spaces ignored.
-pub fn parse_int_text(s: &str) -> Option<i32> {
-    let t = s.trim();
-    let (neg, body) = match t.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, t.strip_prefix('+').unwrap_or(t)),
-    };
-    let value: i64 = if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
-        let v = u32::from_str_radix(hex, 16).ok()?;
-        v as i32 as i64
-    } else {
-        if body.is_empty() || !body.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        body.parse().ok()?
-    };
-    let value = if neg { -value } else { value };
-    i32::try_from(value).ok()
-}
-
 /// A note telling the student what status the program will receive for
-/// this input (the syscall reports problems through `$a1`).
+/// this input (the syscall reports problems through `$a1`). The checks are
+/// the syscalls' own parsers ([`syscalls::parse_int`], [`syscalls::parse_f32`],
+/// [`syscalls::parse_f64`]), so the hint predicts exactly what the program gets.
 pub fn input_hint(req: &IoRequest, text: &str) -> Option<String> {
     let empty = text.trim().is_empty();
     match req {
         IoRequest::InputInt { .. } if empty => Some("Empty: the program will get status -3 in $a1.".into()),
-        IoRequest::InputInt { .. } if parse_int_text(text).is_none() => {
+        IoRequest::InputInt { .. } if syscalls::parse_int(text).is_none() => {
             Some("Not a valid integer: the program will get status -1 in $a1.".into())
         }
         IoRequest::InputFloat { .. } | IoRequest::InputDouble { .. } if empty => {
             Some("Empty: the program will get status -3 in $a1.".into())
         }
-        IoRequest::InputFloat { .. } | IoRequest::InputDouble { .. } if text.trim().parse::<f64>().is_err() => {
+        IoRequest::InputFloat { .. } if syscalls::parse_f32(text).is_none() => {
+            Some("Not a valid number: the program will get status -1 in $a1.".into())
+        }
+        IoRequest::InputDouble { .. } if syscalls::parse_f64(text).is_none() => {
             Some("Not a valid number: the program will get status -1 in $a1.".into())
         }
         IoRequest::InputString { .. } if text.is_empty() => {
             Some("Empty: the program will get status -3 in $a1.".into())
         }
-        IoRequest::InputString { max_len, .. } if text.chars().count() as u64 + 1 > u64::from(*max_len) => {
-            Some(format!(
-                "Longer than the buffer: only the first {} characters are stored (status -4).",
-                max_len.saturating_sub(1)
-            ))
+        // The buffer holds `max_len - 1` bytes of UTF-8 plus the terminating NUL.
+        IoRequest::InputString { max_len, .. } if text.len() as u64 + 1 > u64::from(*max_len) => {
+            let room = max_len.saturating_sub(1);
+            let unit =
+                if text.is_ascii() { "characters" } else { "bytes (an accented letter or symbol takes several)" };
+            Some(format!("Longer than the buffer: only the first {room} {unit} are stored (status -4)."))
         }
         _ => None,
     }
@@ -463,19 +449,72 @@ mod tests {
         );
     }
 
+    /// The `$a1` status the input-dialog syscall `service` (51-54, with a
+    /// 4-byte buffer for 54) really returns when the user types `text`.
+    fn syscall_status(service: u32, text: &str) -> i32 {
+        use mips_core::{AsmOptions, Machine, MachineConfig, RunOutcome};
+        let src = format!(
+            ".data\nbuf: .space 8\nmsg: .asciiz \"?\"\n.text\nmain: la $a0, msg\n la $a1, buf\n li $a2, 4\n \
+             li $v0, {service}\n syscall\n li $v0, 10\n syscall\n"
+        );
+        let program = mips_core::assemble(&src, &AsmOptions::default()).expect("test program assembles");
+        let mut m = Machine::new(MachineConfig::default());
+        m.load(std::sync::Arc::new(program));
+        assert_eq!(m.run(100), RunOutcome::NeedsInput);
+        m.respond_dialog(DialogResponse::Input(Some(text.to_string())));
+        m.step();
+        m.cpu.reg(5) as i32
+    }
+
+    /// The status a hint announces (`None`: no problem, status 0).
+    fn hinted_status(req: &IoRequest, text: &str) -> i32 {
+        match input_hint(req, text) {
+            None => 0,
+            Some(h) => ["-1", "-3", "-4"]
+                .iter()
+                .find(|s| h.contains(*s))
+                .map(|s| s.parse().unwrap())
+                .unwrap_or_else(|| panic!("hint without a status: {h}")),
+        }
+    }
+
     #[test]
-    fn integer_parsing() {
-        assert_eq!(parse_int_text(" 42 "), Some(42));
-        assert_eq!(parse_int_text("-7"), Some(-7));
-        assert_eq!(parse_int_text("+7"), Some(7));
-        assert_eq!(parse_int_text("0x1F"), Some(31));
-        assert_eq!(parse_int_text("0xffffffff"), Some(-1));
-        assert_eq!(parse_int_text("2147483647"), Some(i32::MAX));
-        assert_eq!(parse_int_text("-2147483648"), Some(i32::MIN));
-        assert_eq!(parse_int_text("2147483648"), None);
-        assert_eq!(parse_int_text("12a"), None);
-        assert_eq!(parse_int_text(""), None);
-        assert_eq!(parse_int_text("-"), None);
+    fn hints_predict_the_status_the_syscall_returns() {
+        let samples = [
+            "",
+            " ",
+            "42",
+            " -7 ",
+            "+7",
+            "0x1F",
+            "-0x10",
+            "0x+5",
+            "0xffffffff",
+            "2147483648",
+            "12a",
+            "1.5",
+            "1.5f",
+            "2d",
+            "-2.5e-3",
+            "NaN",
+            "Infinity",
+            "one",
+            "abc",
+            "abcd",
+            "héllo",
+            "€",
+        ];
+        let requests = [
+            (51, IoRequest::InputInt { message: msg("n") }),
+            (52, IoRequest::InputFloat { message: msg("x") }),
+            (53, IoRequest::InputDouble { message: msg("x") }),
+            (54, IoRequest::InputString { message: msg("s"), max_len: 4 }),
+        ];
+        for (service, req) in &requests {
+            for text in samples {
+                assert_eq!(hinted_status(req, text), syscall_status(*service, text), "syscall {service}, {text:?}");
+            }
+        }
     }
 
     #[test]
@@ -490,7 +529,13 @@ mod tests {
         let s = IoRequest::InputString { message: msg("name"), max_len: 4 };
         assert_eq!(input_hint(&s, "abc"), None);
         assert!(input_hint(&s, "abcd").unwrap().contains("first 3 characters"));
+        // "héé" is 3 characters but 5 bytes: it does not fit in 3 bytes.
+        assert!(input_hint(&s, "héé").unwrap().contains("first 3 bytes"));
         assert!(input_hint(&s, "").unwrap().contains("-3"));
+        // Signed hex and Java suffixes are accepted, as the syscalls accept them.
+        assert_eq!(input_hint(&int, "-0x10"), None);
+        assert!(input_hint(&int, "0x+5").unwrap().contains("-1"));
+        assert_eq!(input_hint(&f, "1.5f"), None);
         assert_eq!(input_hint(&IoRequest::Confirm { message: msg("?") }, ""), None);
     }
 

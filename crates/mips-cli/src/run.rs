@@ -4,6 +4,7 @@
 use crate::args::{InputArg, RunArgs};
 use crate::input::{self, LineSource};
 use crate::{EXIT_IO, EXIT_NO_INPUT, EXIT_RUNTIME, EXIT_STEP_LIMIT, listing, report, source};
+use mips_core::isa::registers::CP0_EPC;
 use mips_core::layout::EXCEPTION_HANDLER;
 use mips_core::{
     ConfirmChoice, DialogResponse, ExceptionCause, Halt, IoRequest, Machine, MachineConfig, MachineEvent, MessageKind,
@@ -168,16 +169,27 @@ impl Runner<'_> {
         let before = self.machine.stats.instructions;
         let outcome = self.machine.step();
         let executed = self.machine.stats.instructions > before;
-        // An interrupt is taken instead of executing the instruction at `pc`.
-        let interrupt = !executed && outcome == StepOutcome::ExceptionTaken(ExceptionCause::Interrupt);
         if executed || matches!(outcome, StepOutcome::ExceptionTaken(_)) {
             self.steps += 1;
             // Earlier output first, so the trace interleaves correctly.
             let _ = std::io::stdout().flush();
-            if interrupt {
-                eprintln!("[trace] interrupt: jumping to the handler at 0x{EXCEPTION_HANDLER:08x} (EPC = 0x{pc:08x})");
-            } else {
-                eprintln!("{}", listing::trace_line(&self.program, pc, word));
+            match outcome {
+                // Nothing ran: the step took an interrupt instead, or the
+                // fetch at `pc` itself failed (a misaligned or reserved PC),
+                // so the word there is no instruction worth showing.
+                StepOutcome::ExceptionTaken(cause) if !executed => {
+                    let handler = format!("jumping to the handler at 0x{EXCEPTION_HANDLER:08x}");
+                    if cause == ExceptionCause::Interrupt {
+                        let epc = self.machine.cpu.cp0[CP0_EPC];
+                        eprintln!("[trace] interrupt: {handler} (EPC = 0x{epc:08x})");
+                    } else {
+                        eprintln!(
+                            "[trace] fetch error ({}) at 0x{pc:08x}: nothing executed; {handler}",
+                            cause.mnemonic()
+                        );
+                    }
+                }
+                _ => eprintln!("{}", listing::trace_line(&self.program, pc, word)),
             }
         }
         match outcome {
@@ -336,6 +348,10 @@ impl Runner<'_> {
             Finish::Halted(Halt::Error(e)) => {
                 self.status_line(&format!("error: {e}"));
                 eprintln!("{}", describe_address(&self.program, e.pc));
+                // The simulator's hint is front-end neutral; name the switch.
+                if !self.args.self_modifying && e.message.contains("self-modifying code") {
+                    eprintln!("note: --self-modifying turns on self-modifying code");
+                }
             }
             Finish::StepLimit => {
                 self.status_line(&format!(
@@ -386,8 +402,8 @@ pub fn run(args: &RunArgs) -> i32 {
         // Undo is a GUI feature; recording it would only slow the CLI down.
         history_limit: 0,
         // A terminal already shows what the user types; otherwise echo it so
-        // the transcript on standard output is complete.
-        echo_input: !input.is_interactive(),
+        // the transcript on standard output is complete (unless --no-echo).
+        echo_input: args.echo && !input.is_interactive(),
         random_seed: args.seed,
         working_dir: std::env::current_dir().ok(),
         ..MachineConfig::default()
@@ -407,7 +423,12 @@ pub fn run(args: &RunArgs) -> i32 {
     let started = Instant::now();
     let finish = runner.execute();
     let elapsed = started.elapsed();
-    if let Err(Finish::Failed(msg)) = runner.flush_console() {
+    // `execute` flushes after every burst, so this only matters as a safety
+    // net. After a failure (typically a failed write to standard output,
+    // which `report` prints) another attempt would only add a second error.
+    if !matches!(finish, Finish::Failed(_))
+        && let Err(Finish::Failed(msg)) = runner.flush_console()
+    {
         eprintln!("error: {msg}");
     }
     runner.report(&finish, elapsed);

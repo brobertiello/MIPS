@@ -221,7 +221,7 @@ pub fn open(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
         memio::read_cstring(m, name_addr).map_err(|e| memio::string_error("open", "file name", "$a0", name_addr, e))?;
     let name = bytes_to_text(&name);
     let fd: i32 = if !m.config.file_io {
-        info(m, format!("open: file I/O is disabled in the settings, so opening \"{name}\" returned -1"));
+        info(m, format!("open: file I/O is turned off, so opening \"{name}\" returned -1"));
         -1
     } else if name.is_empty() {
         info(m, "open: the file name is empty, so open returned -1".into());

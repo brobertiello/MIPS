@@ -320,6 +320,29 @@ fn large_documents_stay_fast() {
     assert_eq!(panel.cursor_line_col().map(|(l, _)| l), Some(19_999));
 }
 
+/// Typing in a 20,000-line file. Real typing almost always has an idle frame
+/// between two keys (key release, caret blink), after which egui's text
+/// layout cache has dropped everything not used that frame; a keystroke must
+/// still cost about one line of work, not a re-layout of the whole file.
+#[test]
+fn typing_in_a_large_file_after_an_idle_frame_is_fast() {
+    let src: String = (0..20_000).map(|i| format!("L{i}:  addi $t0, $t0, 1  # count {i}\n")).collect();
+    let mut h = Harness::new(&src);
+    let mut panel = EditorPanel::new();
+    draw(&mut h, &mut panel, vec![]);
+    focus_at(&mut h, &mut panel, 4); // after "L0: "
+    let mut worst = std::time::Duration::ZERO;
+    for _ in 0..3 {
+        draw(&mut h, &mut panel, vec![]); // idle frame
+        let start = std::time::Instant::now();
+        draw(&mut h, &mut panel, vec![egui::Event::Text("x".into())]);
+        worst = worst.max(start.elapsed());
+    }
+    assert!(h.doc.text.starts_with("L0: xxx addi"), "{:?}", &h.doc.text[..20]);
+    eprintln!("20k lines: slowest keystroke after an idle frame took {worst:?}");
+    assert!(worst.as_secs_f64() < 0.1, "a keystroke took {worst:?}");
+}
+
 #[test]
 fn opening_another_document_forgets_the_undo_history() {
     let mut h = Harness::new("first file");
@@ -340,7 +363,30 @@ fn opening_another_document_forgets_the_undo_history() {
     h.doc.path = Some("renamed.asm".into());
     draw(&mut h, &mut panel, vec![]);
     assert_eq!(h.doc.text, edited);
-    assert_eq!(panel.doc_identity.as_ref().map(|(p, _, _)| p.clone()), Some(Some("renamed.asm".into())));
+    assert_eq!(panel.doc_id, Some(h.doc.id));
+}
+
+/// Save As of a file that was never edited (an example, a freshly opened
+/// file) only changes its path: the caret and scroll position stay.
+#[test]
+fn save_as_of_an_unmodified_file_keeps_the_caret() {
+    let mut h = Harness::new(&numbered_lines(200, "line"));
+    h.doc.path = Some("hello.asm".into());
+    let mut panel = EditorPanel::new();
+    draw(&mut h, &mut panel, vec![]);
+    focus_at(&mut h, &mut panel, 1500);
+    assert_eq!(h.doc.revision, 0, "not edited");
+    let before = caret(&h);
+    assert_eq!(before, Some(Selection::caret(1500)));
+    h.doc.path = Some("copy of hello.asm".into()); // what Save As does
+    draw(&mut h, &mut panel, vec![]);
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(caret(&h), before, "the caret did not jump to the top");
+    assert!(panel.cursor_line_col().is_some_and(|(line, _)| line > 100));
+    // Opening a file, even one with the same name, is a new document.
+    h.doc = Document::new(numbered_lines(200, "line"), Some("copy of hello.asm".into()));
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(caret(&h), Some(Selection::caret(0)));
 }
 
 /// `count` numbered comment lines.
@@ -459,6 +505,25 @@ fn ctrl_click_goes_to_a_label_definition() {
     draw(&mut h, &mut panel, vec![]);
     draw(&mut h, &mut panel, vec![]);
     assert_eq!(panel.cursor_line_col(), Some((1, 1)));
+}
+
+#[test]
+fn f1_opens_the_reference_page_or_searches_for_the_word() {
+    let src = "main:   li $v0, 4\n        frobnicate $t0   # print it\n";
+    let mut h = Harness::new(src);
+    let mut panel = EditorPanel::new();
+    let mut f1_at = |h: &mut Harness, needle: &str| {
+        h.actions.clear();
+        focus_at(h, &mut panel, src.find(needle).unwrap() + 1);
+        draw(h, &mut panel, vec![key(Key::F1, Modifiers::NONE)]);
+        std::mem::take(&mut h.actions)
+    };
+    assert_eq!(f1_at(&mut h, "li "), vec![Action::ShowReference(RefTarget::Pseudo("li".into()))]);
+    assert_eq!(f1_at(&mut h, "$v0"), vec![Action::ShowReference(RefTarget::Register("$v0".into()))]);
+    // No page of its own: search the Reference for the word instead.
+    assert_eq!(f1_at(&mut h, "frob"), vec![Action::ShowReference(RefTarget::Search("frobnicate".into()))]);
+    assert_eq!(f1_at(&mut h, "main"), vec![Action::ShowReference(RefTarget::Search("main".into()))]);
+    assert_eq!(f1_at(&mut h, "print"), vec![Action::ShowReference(RefTarget::Search("print".into()))]);
 }
 
 #[test]

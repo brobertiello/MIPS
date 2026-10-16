@@ -24,7 +24,7 @@ use crate::io::{Console, DialogResponse, InputBuffer, IoRequest};
 use crate::isa::registers::{CP0_BADVADDR, CP0_CAUSE, CP0_EPC, CP0_STATUS};
 use crate::isa::{Category, Instr, Op, decode};
 use crate::layout::{EXCEPTION_HANDLER, Segment, TEXT_BASE};
-use crate::memory::Memory;
+use crate::memory::{MemError, MemFault, MemUndo, Memory};
 use crate::mmio::Devices;
 use crate::program::{Program, SourceLoc};
 use crate::syscalls::{self, FileTable, SysState, SyscallOutcome};
@@ -185,11 +185,13 @@ impl Machine {
         let mut mem = Memory::new();
         mem.allow_text_write = config.self_modifying_code;
         let mem_generation = mem.generation();
+        let mut trace = Trace::new(config.trace_capacity);
+        trace.retain_evicted(config.history_limit);
         Self {
             cpu: CpuState::default(),
             mem,
             history: History::new(config.history_limit),
-            trace: Trace::new(config.trace_capacity),
+            trace,
             delay_slots: config.delay_slots,
             config,
             program: None,
@@ -272,6 +274,9 @@ impl Machine {
     pub fn set_config(&mut self, config: MachineConfig) {
         self.history.set_limit(config.history_limit);
         self.trace.set_capacity(config.trace_capacity);
+        // Step-back restores trace records pushed out of the ring, for as
+        // many steps as can be undone.
+        self.trace.retain_evicted(config.history_limit);
         if self.mem.allow_text_write != config.self_modifying_code {
             self.mem.allow_text_write = config.self_modifying_code;
             self.code_dirty = true;
@@ -409,7 +414,7 @@ impl Machine {
         self.last_writes.clear();
         self.last_writes.extend(mem.bytes.iter().map(|&(addr, _)| addr));
         normalize_addresses(&mut self.last_writes);
-        self.mem.rollback(mem);
+        self.rollback_memory(mem);
         if let Some(sys) = sys {
             self.sys = *sys;
         }
@@ -423,7 +428,6 @@ impl Machine {
             self.trace.pop();
         }
         self.dialog_response = None;
-        self.mem_generation = self.mem.generation();
         true
     }
 
@@ -553,11 +557,14 @@ impl Machine {
                     None => Fetched::Reserved(w.word),
                 };
             }
-        } else if self.code.contains(pc) || (self.mem.is_mapped(pc) && self.mem.peek_u32(pc) != 0) {
-            // Self-modifying code: words come from memory, and any non-zero
-            // word the program (or the user) stored is executable. An all-zero
-            // word outside the assembled program counts as never written, so
-            // that execution still drops off the end of the program.
+        } else if self.code.contains(pc)
+            || (self.mem.is_mapped(pc) && (pc != self.user_text_end || self.mem.peek_u32(pc) != 0))
+        {
+            // Self-modifying code: words come from memory, and every word of a
+            // mapped page is executable, a zero word being a `nop` (DESIGN
+            // 4.2). The one exception is an all-zero word at the end of the
+            // user text, which counts as never written, so that execution
+            // still drops off the end of the program.
             return match self.mem.fetch(pc) {
                 Ok(word) => match decode(word) {
                     Some(ins) => Fetched::Instr(ins),
@@ -601,6 +608,17 @@ impl Machine {
 
     /// Enter the kernel exception handler (DESIGN 4.6).
     fn enter_exception(&mut self, exc: ExceptionCause, bad_addr: Option<u32>) {
+        self.record_exception(exc, bad_addr);
+        self.cpu.set_pc(EXCEPTION_HANDLER);
+    }
+
+    /// Record an exception in CP0 without transferring control: Cause.ExcCode
+    /// and Cause.BD, EPC (the faulting instruction, or the branch when it is
+    /// in a delay slot), BadVAddr for address errors and Status.EXL; the link
+    /// bit is cleared. Unhandled exceptions are recorded too before the
+    /// machine halts, as MARS does, so the Coprocessor 0 registers show what
+    /// went wrong.
+    fn record_exception(&mut self, exc: ExceptionCause, bad_addr: Option<u32>) {
         let cpu = &mut self.cpu;
         let in_delay_slot = cpu.in_delay_slot;
         let mut c = cpu.cp0[CP0_CAUSE] & !(cause::EXC_CODE_MASK | cause::BD);
@@ -616,7 +634,6 @@ impl Machine {
         }
         cpu.cp0[CP0_STATUS] |= status::EXL;
         cpu.ll_bit = false;
-        cpu.set_pc(EXCEPTION_HANDLER);
     }
 
     /// Take a pending interrupt instead of executing an instruction.
@@ -662,6 +679,7 @@ impl Machine {
             self.events.push(MachineEvent::ExceptionVectored { cause, pc, message: e.message });
             StepOutcome::ExceptionTaken(cause)
         } else {
+            self.record_exception(cause, e.bad_addr);
             self.halt(Halt::Error(RuntimeError::from_exception(pc, &e)));
             StepOutcome::Halted
         };
@@ -674,7 +692,14 @@ impl Machine {
     fn fetch_fault(&mut self, rec: StepRecord, e: Exception) -> StepOutcome {
         let pc = self.cpu.pc;
         if !self.has_handler {
-            return self.halt_without_executing(rec, Halt::Error(RuntimeError::from_exception(pc, &e)));
+            // Nothing executed, so the step is not recorded; CP0 is updated
+            // after the rollback so that it shows the fault. The previous
+            // history record restores CP0 when that instruction is undone.
+            self.abandon_step(rec);
+            self.last_writes.clear();
+            self.record_exception(e.cause, e.bad_addr);
+            self.halt(Halt::Error(RuntimeError::from_exception(pc, &e)));
+            return StepOutcome::Halted;
         }
         self.stats.exceptions += 1;
         let cause = e.cause;
@@ -735,9 +760,9 @@ impl Machine {
     }
 
     /// Halt for a reason that involves no executed instruction (dropped off
-    /// the end, non-instruction, fetch error without handler). The step's
-    /// side effects (device tick, Cause mirror) are undone and nothing is
-    /// recorded, so step-back from here undoes the last real instruction.
+    /// the end, non-instruction). The step's side effects (device tick,
+    /// Cause mirror) are undone and nothing is recorded, so step-back from
+    /// here undoes the last real instruction.
     fn halt_without_executing(&mut self, rec: StepRecord, halt: Halt) -> StepOutcome {
         self.abandon_step(rec);
         self.last_writes.clear();
@@ -753,7 +778,7 @@ impl Machine {
     fn abandon_step(&mut self, rec: StepRecord) {
         let undo = self.mem.end_log();
         if !undo.is_empty() {
-            self.mem.rollback(undo);
+            self.rollback_memory(undo);
         }
         self.cpu = rec.cpu;
         self.stats = rec.stats;
@@ -768,6 +793,19 @@ impl Machine {
         if !rec.input_consumed.is_empty() {
             self.input.unread(&rec.input_consumed);
         }
+        self.mem_generation = self.mem.generation();
+    }
+
+    /// Undo a step's memory and device effects, keeping the decode cache
+    /// honest: it must be re-read if memory was edited from outside since the
+    /// machine's last change (a debugger edit made before this step-back),
+    /// or if the rollback itself puts code bytes back (a self-modifying store
+    /// undone after self-modifying code was switched off).
+    fn rollback_memory(&mut self, undo: MemUndo) {
+        if self.mem.generation() != self.mem_generation || undo.bytes.iter().any(|&(a, _)| Segment::of(a).is_code()) {
+            self.code_dirty = true;
+        }
+        self.mem.rollback(undo);
         self.mem_generation = self.mem.generation();
     }
 
@@ -836,14 +874,13 @@ fn describe_interrupt(cpu: &CpuState) -> String {
     format!("interrupt ({}) taken at 0x{:08x}", sources.join(", "), cpu.pc)
 }
 
+/// AdEL for an instruction fetch from a misaligned or reserved address, with
+/// the same (MARS) wording as a data load.
 #[cold]
 fn fetch_address_error(pc: u32) -> Exception {
-    let message = if pc & 3 != 0 {
-        format!("instruction fetch address 0x{pc:08x} is not aligned on a word boundary")
-    } else {
-        format!("instruction fetch address 0x{pc:08x} is out of range (reserved memory)")
-    };
-    Exception::with_addr(ExceptionCause::AddressLoad, pc, message)
+    let fault = if pc & 3 != 0 { MemFault::Misaligned } else { MemFault::Reserved };
+    let e = MemError { fault, addr: pc, store: false };
+    Exception::with_addr(e.cause(), pc, e.message())
 }
 
 /// Statistics by instruction category. Every completed instruction is counted

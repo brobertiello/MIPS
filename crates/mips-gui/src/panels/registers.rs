@@ -784,6 +784,11 @@ impl RegistersPanel {
                 let code = (value & mips_core::cpu::cause::EXC_CODE_MASK) >> mips_core::cpu::cause::EXC_CODE_SHIFT;
                 let (mn, desc) = model::exc_code_text(code);
                 extra.push(format!("ExcCode {code} = {mn}: {desc}."));
+                extra.push(
+                    "Bits 15..8 (IP7..IP0) are set from the interrupt lines before every instruction, so \
+                     editing them here does not last."
+                        .into(),
+                );
             }
             _ => {}
         }
@@ -827,12 +832,15 @@ impl RegistersPanel {
                 let (fg, bg) = view.colors(changed, f.value == 0);
                 let rich = RichText::new(text).monospace().color(fg).background_color(bg);
                 let resp = ui.add(egui::Label::new(rich).sense(Sense::click()).selectable(false));
-                let toggle = f.is_flag() && view.editable;
+                let mirrored = is_mirrored_bit(reg, f);
+                let toggle = f.is_flag() && view.editable && !mirrored;
                 let resp = resp.on_hover_ui(|ui| {
                     ui.set_max_width(360.0);
                     ui.label(RichText::new(format!("{} ({}) = {}", f.name, f.bits_text(), f.value)).strong());
                     ui.label(&f.meaning);
-                    if toggle {
+                    if mirrored {
+                        ui.label(RichText::new(MIRRORED_IP_HINT).small().weak());
+                    } else if toggle {
                         ui.label(RichText::new("Click to toggle this bit.").small().weak());
                     } else if f.is_flag() {
                         ui.label(RichText::new("Pause the program to toggle bits.").small().weak());
@@ -855,6 +863,19 @@ impl RegistersPanel {
             ui.end_row();
         });
     }
+}
+
+/// Why the Cause.IP chips cannot be clicked.
+const MIRRORED_IP_HINT: &str = "Read-only: the pending-interrupt bits mirror the interrupt lines. The simulator sets \
+                                them again before every instruction from the keyboard and display devices and from \
+                                what the program wrote with mtc0 (IP1 and IP0 only), so a click here would be undone \
+                                at once.";
+
+/// Cause.IP7..IP0 are recomputed from the interrupt lines before every
+/// instruction (`Machine::mirror_interrupt_lines`), so toggling them would
+/// have no effect.
+fn is_mirrored_bit(reg: usize, f: &BitField) -> bool {
+    reg == CP0_CAUSE && f.is_flag() && (8..=15).contains(&f.lo)
 }
 
 /// A bold column header with an explanation.
@@ -966,6 +987,33 @@ mod tests {
         h.frame(vec![], |ui, cx| panel.ui(ui, cx));
         h.machine.program = None;
         h.frame(vec![], |ui, cx| panel.ui(ui, cx));
+    }
+
+    #[test]
+    fn cause_ip_bits_are_read_only() {
+        for f in model::decode_cause(u32::MAX) {
+            assert_eq!(is_mirrored_bit(CP0_CAUSE, &f), f.name.starts_with("IP"), "{}", f.name);
+        }
+        assert!(model::decode_status(u32::MAX).iter().all(|f| !is_mirrored_bit(CP0_STATUS, f)), "IM bits toggle");
+
+        // Clicking the chips: IP0 stays as the hardware lines say, BD still toggles.
+        use crate::panels::text_segment::test_support::{Harness as PaintHarness, loaded_machine, sample_program};
+        let mut h = PaintHarness::new(loaded_machine(sample_program())).with_screen_size(1000.0, 1600.0);
+        h.machine.cpu.cp0[CP0_CAUSE] = 0;
+        let mut panel = RegistersPanel::new();
+        panel.tab = RegTab::Cp0;
+        h.frames(3, |ui, cx| panel.ui(ui, cx));
+        let chip_below = |h: &PaintHarness, name: &str| {
+            let label = h.text_rect(name).unwrap_or_else(|| panic!("{name} chip shown"));
+            egui::pos2(label.center().x, label.bottom() + label.height() * 0.6)
+        };
+        let ip0 = chip_below(&h, "IP0");
+        h.click_at(ip0, false, |ui, cx| panel.ui(ui, cx));
+        assert_eq!(h.machine.cpu.cp0[CP0_CAUSE], 0, "a click on IP0 has no (short-lived) effect");
+        assert!(h.log.entries.is_empty());
+        let bd = chip_below(&h, "BD");
+        h.click_at(bd, false, |ui, cx| panel.ui(ui, cx));
+        assert_eq!(h.machine.cpu.cp0[CP0_CAUSE], mips_core::cpu::cause::BD, "other bits still toggle");
     }
 
     /// Open the editor on `key`, type `text`, press Enter.

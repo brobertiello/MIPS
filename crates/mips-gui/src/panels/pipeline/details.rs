@@ -103,8 +103,8 @@ pub fn legend(ui: &mut egui::Ui) {
         }
         ui.add_space(8.0);
         chip(ui, CellLook::Stall, &p).on_hover_text(
-            "A stall: the hazard detection unit holds this instruction back because an operand is not ready, \
-             and a bubble (nop) goes down the pipeline instead.",
+            "A stall: the hazard detection unit holds this instruction in ID because an operand is not ready, \
+             and a bubble (nop) goes into EX instead.",
         );
         ui.weak("bubble");
         ui.add_space(6.0);
@@ -156,8 +156,9 @@ fn stat(ui: &mut egui::Ui, label: &str, value: String, color: Color32, tip: &str
     .on_hover_text(tip);
 }
 
-/// The statistics strip above the diagram.
-pub fn stats(ui: &mut egui::Ui, totals: &Totals, window: &WindowStats, skipped: usize) {
+/// The statistics strip above the diagram. `skipped` executed instructions
+/// are older than the timeline (dropped from the trace, or not replayed).
+pub fn stats(ui: &mut egui::Ui, totals: &Totals, window: &WindowStats, skipped: u64) {
     let p = crate::theme::palette(ui);
     let normal = ui.visuals().text_color();
     let tone = |n: u64, c: Color32| if n > 0 { c } else { normal };
@@ -174,7 +175,8 @@ pub fn stats(ui: &mut egui::Ui, totals: &Totals, window: &WindowStats, skipped: 
             "Cycles",
             totals.cycles.to_string(),
             normal,
-            "Clock cycles from the first fetch to the last write back. An ideal pipeline needs instructions + 4.",
+            "Clock cycles from the first fetch in the timeline to the last write back. An ideal pipeline needs \
+             instructions + 4.",
         );
         stat(
             ui,
@@ -216,12 +218,23 @@ pub fn stats(ui: &mut egui::Ui, totals: &Totals, window: &WindowStats, skipped: 
         ))
         .on_hover_text("Statistics for the rows currently shown in the diagram.");
         if skipped > 0 {
-            ui.weak(format!("(oldest {skipped} traced instructions not simulated)")).on_hover_text(
-                "Only the most recent part of a long trace is replayed through the pipeline, so cycle 1 is \
-                 the first of those instructions.",
+            ui.label(RichText::new(dropped_notice(skipped)).color(p.warning)).on_hover_text(
+                "The execution trace keeps only the most recent instructions (see the trace capacity in the \
+                 settings), and at most 4096 of them are replayed through the pipeline. Cycle numbers are \
+                 counted from the oldest replayed instruction: instruction #N is fetched in cycle N + 1, as in \
+                 an ideal pipeline (the stalls of the dropped instructions are not known), so the numbers keep \
+                 advancing as you step. A row can still move back a cycle when the instruction dropped from the \
+                 front had stalled. The statistics cover only the replayed instructions.",
             );
         }
     });
+}
+
+/// The notice shown when the `skipped` oldest executed instructions are no
+/// longer in the timeline.
+fn dropped_notice(skipped: u64) -> String {
+    let older = if skipped == 1 { "#0 is".to_string() } else { format!("#0-#{} are", skipped - 1) };
+    format!("Older instructions dropped: {older} not in this timeline; cycle {} = fetch of #{skipped}", skipped + 1)
 }
 
 /// The "this cycle" snapshot: what each of the five stages holds in `cycle`.
@@ -386,8 +399,9 @@ pub fn about(ui: &mut egui::Ui, config: &PipelineConfig) {
             } else {
                 bullet(
                     ui,
-                    "Forwarding is off: an instruction cannot be in ID before the producer of its operands is in \
-                     WB, so a dependent instruction right after its producer waits 2 cycles.",
+                    "Forwarding is off: an instruction is held in ID until the producer of its operands is in \
+                     WB (it reads the register file in that cycle), so a dependent instruction right after its \
+                     producer waits 2 cycles.",
                 );
             }
             if config.branch_in_id {
@@ -465,6 +479,15 @@ mod tests {
         assert_eq!(v.cycle(&t, (3, 8)), 3);
         let empty = PipelineTimeline::default();
         assert_eq!(ViewState::default().cycle(&empty, (1, 1)), 1);
+    }
+
+    #[test]
+    fn dropped_notice_names_the_numbering() {
+        assert_eq!(dropped_notice(1), "Older instructions dropped: #0 is not in this timeline; cycle 2 = fetch of #1");
+        assert_eq!(
+            dropped_notice(88),
+            "Older instructions dropped: #0-#87 are not in this timeline; cycle 89 = fetch of #88"
+        );
     }
 
     #[test]

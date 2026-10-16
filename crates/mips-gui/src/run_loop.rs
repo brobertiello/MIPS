@@ -4,7 +4,9 @@
 //! running. At "Max" speed it executes `Machine::run(10_000)` repeatedly for
 //! about 12 ms; at a paced speed it credits the elapsed time and executes that
 //! many instructions one at a time (so every step's memory writes are seen and
-//! breakpoints are checked before every instruction).
+//! breakpoints are checked before every instruction). A `sleep` syscall
+//! pauses execution for its duration counted from when it ran; at "Max" speed
+//! a sleep that ends within the frame's budget is waited out in the frame.
 //!
 //! `Machine::run` never checks the breakpoint on the *first* instruction of a
 //! call (so that continuing from a breakpoint works). Because the loop calls
@@ -306,12 +308,28 @@ impl RunLoop {
             }
             (Budget::Instructions(n), 1)
         };
-        let result = burst(engine, budget, chunk, self.exempt_next, self.run_to, writes);
+        let mut result = burst(engine, budget, chunk, self.exempt_next, self.run_to, writes);
         self.exempt_next = false;
-        match result.outcome {
-            RunOutcome::Sleep(ms) => {
-                self.sleep_until = Some(now + Duration::from_millis(u64::from(ms)));
+        while let RunOutcome::Sleep(ms) = result.outcome {
+            // The sleep lasts `ms` from when the syscall ran, not from the
+            // start of the frame (the burst may already have run for a while).
+            let wake = Instant::now().max(now) + Duration::from_millis(u64::from(ms));
+            match budget {
+                // At maximum speed a sleep that ends within this frame's budget
+                // is waited out here and the burst goes on, so that a loop of
+                // short sleeps is not slowed down to one sleep per frame.
+                Budget::Until(deadline) if wake < deadline => {
+                    std::thread::sleep(wake.saturating_duration_since(Instant::now()));
+                    let more = burst(engine, budget, chunk, false, self.run_to, writes);
+                    result = Burst { outcome: more.outcome, executed: result.executed + more.executed };
+                }
+                _ => {
+                    self.sleep_until = Some(wake);
+                    break;
+                }
             }
+        }
+        match result.outcome {
             // The blocked syscall re-executes once input arrives; do not stop
             // at its breakpoint a second time.
             RunOutcome::NeedsInput => self.exempt_next = true,
@@ -554,11 +572,13 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(rl.is_sleeping(t0 + Duration::from_millis(100)));
-        assert_eq!(
-            rl.tick(&mut m, t0 + Duration::from_millis(100), 0, false, &mut w),
-            Tick::Sleeping(Duration::from_millis(400))
-        );
-        assert_eq!(rl.repaint_after(t0 + Duration::from_millis(100), 0), Duration::from_millis(400));
+        // About 400 ms are left (the sleep began when the syscall ran, a moment after t0).
+        let about_400 = |d: Duration| d >= Duration::from_millis(400) && d < Duration::from_millis(450);
+        match rl.tick(&mut m, t0 + Duration::from_millis(100), 0, false, &mut w) {
+            Tick::Sleeping(d) => assert!(about_400(d), "{d:?}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(about_400(rl.repaint_after(t0 + Duration::from_millis(100), 0)));
         assert!(!rl.is_sleeping(t0 + Duration::from_millis(600)));
 
         // A syscall with a breakpoint that blocks on input is not stopped at again on resume.
@@ -578,6 +598,82 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(m.pc > BASE);
+    }
+
+    /// An engine whose every `run` call takes `delay` (a long burst).
+    struct Slow {
+        inner: Fake,
+        delay: Duration,
+    }
+
+    impl Engine for Slow {
+        fn pc(&self) -> u32 {
+            self.inner.pc()
+        }
+        fn has_breakpoint(&self, addr: u32) -> bool {
+            self.inner.has_breakpoint(addr)
+        }
+        fn insert_breakpoint(&mut self, addr: u32) -> bool {
+            self.inner.insert_breakpoint(addr)
+        }
+        fn remove_breakpoint(&mut self, addr: u32) {
+            self.inner.remove_breakpoint(addr)
+        }
+        fn run_chunk(&mut self, max: u64) -> RunOutcome {
+            std::thread::sleep(self.delay);
+            self.inner.run_chunk(max)
+        }
+        fn last_writes(&self) -> &[u32] {
+            self.inner.last_writes()
+        }
+        fn executed(&self) -> u64 {
+            self.inner.executed()
+        }
+    }
+
+    #[test]
+    fn a_sleep_starts_when_the_syscall_runs() {
+        let mut inner = Fake::new(10);
+        inner.special.push((BASE, RunOutcome::Sleep(50)));
+        let mut m = Slow { inner, delay: Duration::from_millis(30) };
+        let mut w = HashSet::new();
+        let mut rl = RunLoop::default();
+        let t0 = Instant::now();
+        rl.start(t0);
+        match rl.tick(&mut m, t0, 1_000, false, &mut w) {
+            Tick::Ran(b) => assert_eq!(b.outcome, RunOutcome::Sleep(50)),
+            other => panic!("{other:?}"),
+        }
+        // The syscall ran 30 ms into the frame: the program sleeps until 80 ms, not 50.
+        let until = rl.sleep_until.expect("sleeping");
+        assert!(until >= t0 + Duration::from_millis(80), "woke {:?} after the frame start", until - t0);
+    }
+
+    #[test]
+    fn short_sleeps_do_not_end_the_frame_at_max_speed() {
+        // A loop of `sleep 0`: every one ends at once, so the frame keeps running.
+        let mut m = Fake::new(100);
+        for k in 1..=5 {
+            m.special.push((BASE + 8 * k, RunOutcome::Sleep(0)));
+        }
+        let mut w = HashSet::new();
+        let mut rl = RunLoop::default();
+        let t0 = Instant::now();
+        rl.start(t0);
+        match rl.tick(&mut m, t0, 0, false, &mut w) {
+            Tick::Ran(b) => assert_eq!(b, Burst { outcome: RunOutcome::Halted, executed: 100 }),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(rl.sleep_until, None);
+        // A sleep longer than the frame still ends it.
+        let mut m = Fake::new(100);
+        m.special.push((BASE + 8, RunOutcome::Sleep(200)));
+        rl.start(t0);
+        match rl.tick(&mut m, Instant::now(), 0, false, &mut w) {
+            Tick::Ran(b) => assert_eq!(b, Burst { outcome: RunOutcome::Sleep(200), executed: 3 }),
+            other => panic!("{other:?}"),
+        }
+        assert!(rl.is_sleeping(Instant::now()));
     }
 
     #[test]

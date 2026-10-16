@@ -11,6 +11,39 @@ use eframe::egui::{self, Id, RichText};
 pub const THEMES: [(ThemePref, &str); 3] =
     [(ThemePref::Dark, "Dark"), (ThemePref::Light, "Light"), (ThemePref::System, "Follow system")];
 
+/// Largest step-back history the settings allow (about 0.8 GB when full).
+pub const MAX_HISTORY_LIMIT: usize = 1_000_000;
+
+/// Measured memory use of the undo history per remembered step, in bytes:
+/// each step record is 624 bytes, and the history's ring buffer grows to a
+/// power-of-two capacity, which comes to about 0.82 KB per step when full.
+const HISTORY_BYTES_PER_STEP: f64 = 820.0;
+
+/// `"about 39 MB"`: the estimated memory of a full history of `limit` steps.
+pub fn history_memory_text(limit: usize) -> String {
+    let mb = limit as f64 * HISTORY_BYTES_PER_STEP / 1e6;
+    if limit == 0 {
+        "no memory".to_string()
+    } else if mb < 1.0 {
+        format!("about {:.0} KB", (mb * 1000.0).max(1.0))
+    } else if mb < 10.0 {
+        format!("about {mb:.1} MB")
+    } else {
+        format!("about {mb:.0} MB")
+    }
+}
+
+/// Hover text of the history limit, with the memory it needs.
+fn history_hint(limit: usize) -> String {
+    format!(
+        "How many instructions Step Back (F8) can undo. 0 turns undo off (slightly faster). Each step \
+         remembered takes about 0.82 KB, so {} steps use {} once the history is full (at most {} steps).",
+        crate::run_loop::group_thousands(limit as u64),
+        history_memory_text(limit),
+        crate::run_loop::group_thousands(MAX_HISTORY_LIMIT as u64)
+    )
+}
+
 /// Reset everything except the recent-files list (and the welcome toggle).
 pub fn restore_defaults(settings: &mut Settings) {
     let recent = std::mem::take(&mut settings.recent_files);
@@ -111,11 +144,8 @@ fn contents(ui: &mut egui::Ui, s: &mut Settings) {
 
         ui.label("Step-back history");
         ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut s.machine.history_limit).range(0..=10_000_000).speed(1000.0))
-                .on_hover_text(
-                    "How many instructions Step Back (F8) can undo. 0 turns undo off (slightly faster). Large \
-                     values use more memory.",
-                );
+            ui.add(egui::DragValue::new(&mut s.machine.history_limit).range(0..=MAX_HISTORY_LIMIT).speed(1000.0))
+                .on_hover_text(history_hint(s.machine.history_limit));
             ui.label(RichText::new("steps").weak());
         });
         ui.end_row();
@@ -261,6 +291,19 @@ mod tests {
         assert_eq!(s.font_size, Settings::default().font_size);
         assert!(!s.machine.delay_slots);
         assert!(!s.show_welcome);
+    }
+
+    #[test]
+    fn history_limit_shows_its_memory_cost() {
+        // The default 50,000 steps measure about 39-41 MB (0.82 KB per step).
+        assert_eq!(history_memory_text(50_000), "about 41 MB");
+        assert_eq!(history_memory_text(MAX_HISTORY_LIMIT), "about 820 MB");
+        assert_eq!(history_memory_text(5_000), "about 4.1 MB");
+        assert_eq!(history_memory_text(100), "about 82 KB");
+        assert_eq!(history_memory_text(0), "no memory");
+        let hint = history_hint(50_000);
+        assert!(hint.contains("50,000 steps use about 41 MB") && hint.contains("1,000,000"), "{hint}");
+        assert!(MAX_HISTORY_LIMIT <= 1_000_000, "a larger history could exhaust a student's RAM");
     }
 
     #[test]

@@ -13,8 +13,9 @@
 #      recursive part executes far more instructions than the loop.
 #    * Watch the "calls" word in the Memory tab (find it in the Labels tab)
 #      count up while you step through fib.
-#    * Set a breakpoint on "fib_base" and run: the stack view shows how deep
-#      the recursion is at each stop.
+#    * Set a breakpoint on "move $v0, $a0", the first instruction after the
+#      fib_base label (a line with only a label cannot hold a breakpoint),
+#      and run: the stack view shows how deep the recursion is at each stop.
 #
 #  Settings: defaults.
 # =============================================================================

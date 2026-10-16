@@ -1,12 +1,15 @@
 //! The example programs in `examples/`: golden console-output tests (one
 //! table-driven test, see [`GOLDEN`]) plus scripted tests for the examples
-//! that need devices, dialogs or randomness.
+//! that need devices, dialogs or randomness, and checks that the hints in
+//! the example headers match what the simulator really does.
 
 mod common;
 
 use common::{End, Setup, format_diagnostics, line_diff, load_program, run_to_end};
+use mips_core::assembler::pseudo_mnemonics;
 use mips_core::{
-    AsmOptions, ConfirmChoice, DialogResponse, Halt, IoRequest, Machine, MachineConfig, MessageKind, assemble,
+    AsmOptions, ConfirmChoice, DialogResponse, ExceptionCause, Halt, IoRequest, Machine, MachineConfig, MachineEvent,
+    MessageKind, Op, RunOutcome, SourceLoc, Status, assemble,
 };
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -84,21 +87,36 @@ fn temp_dir(tag: &str) -> PathBuf {
 
 /// Load an example into a machine configured like the GUI would.
 fn load_example(name: &str, delay_slots: bool, config: MachineConfig) -> Result<Machine, String> {
-    let program = assemble(&example_source(name), &asm_options(name, delay_slots))
+    load_source(name, &example_source(name), delay_slots, config)
+}
+
+/// Like [`load_example`], with `src` (a modified copy of the example) as the source.
+fn load_source(name: &str, src: &str, delay_slots: bool, config: MachineConfig) -> Result<Machine, String> {
+    let program = assemble(src, &asm_options(name, delay_slots))
         .map_err(|d| format!("assembly failed:\n{}", format_diagnostics(&d)))?;
     let mut m = Machine::new(MachineConfig { delay_slots, ..config });
     m.load(Arc::new(program));
     Ok(m)
 }
 
+/// Every example, in [`GOLDEN`] then [`SCRIPTED`] order.
+fn all_examples() -> impl Iterator<Item = &'static str> {
+    GOLDEN.iter().map(|g| g.name).chain(SCRIPTED.iter().copied())
+}
+
 fn run_golden(case: &Golden) -> Result<(), String> {
+    run_golden_source(case, &example_source(case.name))
+}
+
+/// Run `src` (the example or a modified copy) as the golden test `case`.
+fn run_golden_source(case: &Golden, src: &str) -> Result<(), String> {
     let dir = examples_dir();
     let expected = read_text(&dir.join(format!("expected/{}.out", case.name)))?;
     let input = read_text(&dir.join(format!("expected/{}.in", case.name))).ok();
 
     let work = case.temp_dir.then(|| temp_dir(case.name));
     let config = MachineConfig { random_seed: Some(1), working_dir: work.clone(), ..MachineConfig::default() };
-    let mut m = load_example(case.name, case.delay_slots, config)?;
+    let mut m = load_source(case.name, src, case.delay_slots, config)?;
     if let Some(text) = &input {
         m.push_input(text);
     }
@@ -171,7 +189,7 @@ fn every_example_is_tested() {
 #[test]
 fn every_example_assembles() {
     let mut failures = Vec::new();
-    for name in GOLDEN.iter().map(|g| g.name).chain(SCRIPTED.iter().copied()) {
+    for name in all_examples() {
         let delay_slots = name == "delay_slots";
         match assemble(&example_source(name), &asm_options(name, delay_slots)) {
             Ok(p) => {
@@ -479,4 +497,361 @@ fn examples_without_a_handler_stop_at_the_first_exception() {
         other => panic!("expected an overflow error, got {other:?}"),
     }
     assert_eq!(m.cpu.reg(10), 99, "$t2 keeps its value");
+}
+
+// ---------------------------------------------------------------------------
+// The hints in the example headers must match what the simulator does
+// ---------------------------------------------------------------------------
+
+/// The header comment of an example (its leading `#` lines) as one line of
+/// text: `#` and indentation removed, words joined by single spaces, so a
+/// phrase that wraps onto the next comment line can still be found.
+fn header_text(src: &str) -> String {
+    let words: Vec<&str> = src
+        .lines()
+        .take_while(|line| line.trim_start().starts_with('#'))
+        .flat_map(|line| line.trim_start().trim_start_matches('#').split_whitespace())
+        .collect();
+    words.join(" ")
+}
+
+/// The statement part of a source line: the comment (a `#` outside string
+/// and character literals) removed and whitespace collapsed.
+fn code_of(line: &str) -> String {
+    let mut end = line.len();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+        } else if c == '"' || c == '\'' {
+            quote = Some(c);
+        } else if c == '#' {
+            end = i;
+            break;
+        }
+    }
+    line[..end].split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Split the leading `label:` definitions off a statement (see [`code_of`]).
+fn split_labels(code: &str) -> (Vec<&str>, &str) {
+    let mut labels = Vec::new();
+    let mut rest = code;
+    while let Some((label, after)) = rest.split_once(':') {
+        let is_label = !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || "_.$".contains(c));
+        if !is_label {
+            break;
+        }
+        labels.push(label);
+        rest = after.trim_start();
+    }
+    (labels, rest)
+}
+
+/// 1-based numbers of the source lines whose statement contains `text`.
+fn lines_containing(src: &str, text: &str) -> Vec<u32> {
+    src.lines().zip(1..).filter(|(line, _)| code_of(line).contains(text)).map(|(_, n)| n).collect()
+}
+
+/// The text from the end of `open` up to the next `"`, and what follows that quote.
+fn quoted_after<'a>(text: &'a str, open: &str) -> Option<(&'a str, &'a str)> {
+    let start = text.find(open)? + open.len();
+    let len = text[start..].find('"')?;
+    Some((&text[start..start + len], &text[start + len + 1..]))
+}
+
+/// `src` with the first `from` replaced by `to`; panics if `from` is missing.
+fn replace_once(src: &str, from: &str, to: &str) -> String {
+    assert!(src.contains(from), "the example no longer contains {from:?}");
+    src.replacen(from, to, 1)
+}
+
+/// The mnemonics of the real instructions assembled from line `line` of the main file.
+fn real_instructions_of_line(program: &mips_core::Program, line: u32) -> Vec<&'static str> {
+    program
+        .text
+        .iter()
+        .filter(|e| e.loc == SourceLoc::new(0, line))
+        .map(|e| mips_core::isa::decode(e.word).expect("assembled words decode").op.mnemonic())
+        .collect()
+}
+
+/// loops.asm asks the student to compare a pseudo branch with the real
+/// instructions it became: the number and the list it gives must match.
+#[test]
+fn loops_hint_describes_the_expansion_of_bgt() {
+    let src = example_source("loops");
+    let header = header_text(&src);
+    let (statement, rest) = quoted_after(&header, "Compare the source line \"").expect("the hint quotes a source line");
+    let rest = rest.strip_prefix(" with the ").expect("\"... with the <number> real instructions ...\"");
+    let (number, rest) = rest.split_once(' ').unwrap();
+    let count = ["one", "two", "three", "four", "five", "six"]
+        .iter()
+        .position(|w| *w == number)
+        .map(|i| i + 1)
+        .unwrap_or_else(|| panic!("{number:?} is not a number word"));
+    let listed: Vec<&str> = rest
+        .split_once('(')
+        .and_then(|(_, r)| r.split_once(')'))
+        .map(|(list, _)| list.split(", ").collect())
+        .expect("the hint lists the real instructions in parentheses");
+
+    let program = assemble(&src, &asm_options("loops", false)).unwrap();
+    let lines = lines_containing(&src, statement);
+    assert_eq!(lines.len(), 1, "\"{statement}\" should be on exactly one line");
+    let real = real_instructions_of_line(&program, lines[0]);
+    assert_eq!(real.len(), count, "\"{statement}\" became {real:?}, but the hint says {number}");
+    assert_eq!(listed, real, "the real instructions the hint lists");
+}
+
+/// A hint "set a breakpoint on "<statement>"" must name a line the editor
+/// accepts a breakpoint on: one holding an instruction, not only a label.
+#[test]
+fn breakpoint_hints_name_lines_with_instructions() {
+    let mut failures = Vec::new();
+    let mut hints = 0;
+    for name in all_examples() {
+        let src = example_source(name);
+        let program = assemble(&src, &asm_options(name, name == "delay_slots")).unwrap();
+        let header = header_text(&src);
+        for (at, _) in header.match_indices("breakpoint") {
+            // The quoted statement of this hint, unless the sentence moves on first.
+            let after = &header[at..];
+            let Some(open) = after.find('"') else { continue };
+            if after[..open].contains(['.', ':']) {
+                continue;
+            }
+            let Some((wanted, _)) = quoted_after(after, "\"") else { continue };
+            hints += 1;
+            let lines = lines_containing(&src, wanted);
+            if !lines.iter().any(|&line| program.first_address_for_line(SourceLoc::new(0, line)).is_some()) {
+                failures
+                    .push(format!("{name}: no line containing \"{wanted}\" holds an instruction (lines {lines:?})"));
+            }
+        }
+    }
+    assert!(hints >= 6, "found only {hints} breakpoint hints; is the parser still right?");
+    assert!(failures.is_empty(), "breakpoint hints the editor would refuse:\n{}", failures.join("\n"));
+}
+
+/// factorial.asm: a breakpoint on the recursive "jal fact" stops once per
+/// level of each fact(n) that main computes, one frame deeper every time, and
+/// the next n starts again from the top, as the header says.
+#[test]
+fn factorial_breakpoint_hint_matches_the_stack() {
+    let mut m = load_example("factorial", false, MachineConfig::default()).unwrap();
+    let program = Arc::clone(m.program.as_ref().unwrap());
+    let recurse = common::sym(&m, "fact_recurse");
+    let jal = program.text.iter().find(|e| e.addr > recurse && e.source == "jal fact").expect("the recursive jal").addr;
+    m.breakpoints.insert(jal);
+    let mut stops = Vec::new(); // (the n main is computing, $sp) at each stop
+    loop {
+        match m.run(EXAMPLE_CAP) {
+            RunOutcome::Breakpoint(pc) => {
+                assert_eq!(pc, jal);
+                stops.push((common::reg(&m, "$s0"), common::reg(&m, "$sp")));
+            }
+            RunOutcome::Halted => break,
+            other => panic!("unexpected {other:?}\n{}", common::describe(&m)),
+        }
+    }
+    assert_eq!(m.status, Status::Halted(Halt::Exited { code: 0 }));
+    // fact(n) stops in fact(n), fact(n-1), ..., fact(2), 8 bytes deeper each time.
+    let first_frame = mips_core::layout::SP_INIT - 8;
+    for n in 0..=12u32 {
+        let sps: Vec<u32> = stops.iter().filter(|s| s.0 == n).map(|s| s.1).collect();
+        let expected: Vec<u32> = (0..n.saturating_sub(1)).map(|k| first_frame - 8 * k).collect();
+        assert_eq!(sps, expected, "stops while main computes {n}!");
+    }
+    let last = stops.iter().filter(|s| s.0 == 12).count();
+    let header = header_text(&example_source("factorial"));
+    for claim in [
+        "each stop is one level deeper: $sp goes down by 8".to_string(),
+        "the recursion starts again from the top".to_string(),
+        format!("fact(12), the last call, stops {last} times"),
+    ] {
+        assert!(header.contains(&claim), "the breakpoint hint should say {claim:?}:\n{header}");
+    }
+}
+
+/// file_io.asm: an example opened from File > Examples has never been saved,
+/// so it has no folder (`working_dir` is None) and a relative file name
+/// resolves against the simulator's working directory. The hint must say so.
+#[test]
+fn file_io_hint_covers_programs_that_were_never_saved() {
+    let header = header_text(&example_source("file_io"));
+    for claim in ["next to this program", "File > Save As", "working directory"] {
+        assert!(header.contains(claim), "the hint should mention {claim:?}:\n{header}");
+    }
+}
+
+/// bit_ops.asm's bit tricks (population count, power-of-two test) must work
+/// for every 32-bit pattern, also those with bit 31 set.
+#[test]
+fn bit_ops_tricks_work_when_bit_31_is_set() {
+    let value = 0x8765_4321u32;
+    let src =
+        replace_once(&example_source("bit_ops"), "li      $s0, 0x12345678", &format!("li      $s0, 0x{value:08x}"));
+    let src = replace_once(&src, "li      $a1, 96", "li      $a1, 0x80000000");
+    let mut m = load_source("bit_ops", &src, false, MachineConfig::default()).unwrap();
+    assert_eq!(run_to_end(&mut m, EXAMPLE_CAP), End::Halted(Halt::Exited { code: 0 }), "{}", common::describe(&m));
+    let console = m.console.text();
+    assert!(console.contains(&format!("number of 1 bits   = {}\n", value.count_ones())), "{console}");
+    // The label still says 96, but the value tested is 0x80000000: a power of two.
+    assert!(console.contains("96 is a power of two? yes\n"), "{console}");
+}
+
+/// interrupts.asm's busy counter must wrap around instead of trapping:
+/// started just below 2^31, it runs past 0x7fffffff without an exception.
+#[test]
+fn interrupts_counter_wraps_around_without_trapping() {
+    let src =
+        replace_once(&example_source("interrupts"), "        li      $s0, 0\n", "        li      $s0, 0x7ffffff0\n");
+    let mut m = load_source("interrupts", &src, false, MachineConfig::default()).unwrap();
+    assert_eq!(run_to_end(&mut m, 1_000), End::StepCap, "no key typed yet: main keeps counting");
+    let count = common::reg(&m, "$s0");
+    assert!((0x8000_0000..0x8000_1000).contains(&count), "the counter should have wrapped, it is 0x{count:08x}");
+    m.mem.devices.push_key(b'\n');
+    assert_eq!(run_to_end(&mut m, EXAMPLE_CAP), End::Halted(Halt::Exited { code: 0 }));
+    assert_eq!(m.stats.exceptions, 0, "counting must never raise an exception");
+    assert_eq!(m.stats.interrupts, 1, "one interrupt, for the Enter key");
+    let overflows = m
+        .drain_events()
+        .into_iter()
+        .filter(|e| matches!(e, MachineEvent::ExceptionVectored { cause: ExceptionCause::Overflow, .. }))
+        .count();
+    assert_eq!(overflows, 0);
+}
+
+/// Code that puts garbage into HI, LO, the FP registers `fprs` and the
+/// general registers `gprs` (`$at` is used too).
+fn clobber_code(gprs: &[&str], fprs: impl Iterator<Item = u32>) -> String {
+    let mut code = String::from("        li      $t0, 0x7fc0dead\n        mthi    $t0\n        mtlo    $t0\n");
+    for f in fprs {
+        code += &format!("        mtc1    $t0, $f{f}\n");
+    }
+    for (i, r) in gprs.iter().enumerate() {
+        code += &format!("        li      {r}, 0x0badf{i:03x}\n");
+    }
+    code
+}
+
+/// `src` with garbage put into every register a caller may not rely on
+/// across a call, as functions.asm teaches: at the start of each function
+/// called with `jal` ($v0, $v1, $t0..$t9, HI, LO, $f0..$f11, $f16..$f19, but
+/// not the arguments) and again before each `jr $ra` (also $a0..$a3 and
+/// $f12..$f15, but not the results $v0, $v1, $f0..$f3). A program that
+/// follows the convention behaves exactly the same.
+fn with_clobbered_calls(src: &str) -> String {
+    const TEMPS: [&str; 10] = ["$t0", "$t1", "$t2", "$t3", "$t4", "$t5", "$t6", "$t7", "$t8", "$t9"];
+    let entry_regs: Vec<&str> = ["$v0", "$v1"].into_iter().chain(TEMPS).collect();
+    let return_regs: Vec<&str> = ["$a0", "$a1", "$a2", "$a3"].into_iter().chain(TEMPS).collect();
+    let at_entry = clobber_code(&entry_regs, (0..12).chain(16..20));
+    let at_return = clobber_code(&return_regs, 4..20);
+    let functions: BTreeSet<String> = src
+        .lines()
+        .filter_map(|line| split_labels(&code_of(line)).1.strip_prefix("jal ").map(str::to_string))
+        .collect();
+    let mut out = String::new();
+    for line in src.lines() {
+        let code = code_of(line);
+        let (labels, statement) = split_labels(&code);
+        let entry = labels.iter().any(|l| functions.contains(*l));
+        let ret = statement == "jr $ra";
+        if !entry && !ret {
+            out += line;
+            out.push('\n');
+            continue;
+        }
+        for label in &labels {
+            out += &format!("{label}:\n");
+        }
+        if entry {
+            out += &at_entry;
+        }
+        if ret {
+            out += &at_return;
+        }
+        if !statement.is_empty() {
+            out += &format!("        {statement}\n");
+        }
+    }
+    out
+}
+
+/// The examples keep what they need after a call in $s registers (or
+/// $f20..$f31) and copy HI/LO out first, as functions.asm teaches, instead of
+/// relying on a helper happening not to touch $t, $a, $f0..$f19 or HI/LO.
+#[test]
+fn examples_follow_the_calling_convention() {
+    let mut failures = Vec::new();
+    // delay_slots.asm deliberately computes in the delay slot of "jr $ra".
+    for case in GOLDEN.iter().filter(|g| !g.delay_slots) {
+        let src = with_clobbered_calls(&example_source(case.name));
+        if let Err(e) = run_golden_source(case, &src) {
+            failures.push(format!("==== examples/{}.asm ====\n{e}", case.name));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "examples that rely on caller-saved registers or HI/LO surviving a call:\n\n{}",
+        failures.join("\n\n")
+    );
+}
+
+#[test]
+fn clobbering_breaks_a_program_that_relies_on_temporaries() {
+    let src = "main: li $t0, 5\n jal f\n move $a0, $t0\n li $v0, 1\n syscall\n li $v0, 10\n syscall\nf: jr $ra\n";
+    let print = |src: &str| {
+        let mut m = load_program(&Setup::default(), src);
+        assert_eq!(run_to_end(&mut m, 10_000), End::Halted(Halt::Exited { code: 0 }));
+        m.console.text().to_string()
+    };
+    assert_eq!(print(src), "5");
+    assert_ne!(print(&with_clobbered_calls(src)), "5");
+}
+
+/// Every coprocessor instruction an example's "What this teaches" section
+/// names (mnemonics with a '.' or a digit, such as li.s, cvt.d.s or bc1t) is
+/// used by the program, so a student can find it in the Text Segment.
+#[test]
+fn instructions_named_in_headers_are_used() {
+    let pseudo = pseudo_mnemonics();
+    let mut failures = Vec::new();
+    let mut named = 0;
+    for name in all_examples() {
+        let src = example_source(name);
+        let header = header_text(&src);
+        let teaches = header.split_once("What this teaches").map_or("", |(_, rest)| rest);
+        let teaches = teaches.split_once("Try this in the simulator").map_or(teaches, |(t, _)| t);
+        let program = assemble(&src, &asm_options(name, name == "delay_slots")).unwrap();
+        let used: BTreeSet<String> = program
+            .text
+            .iter()
+            .flat_map(|e| {
+                let written = e.source.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
+                let real = mips_core::isa::decode(e.word).map(|i| i.op.mnemonic().to_string()).unwrap_or_default();
+                [written, real]
+            })
+            .collect();
+        for word in teaches.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '_')) {
+            let word = word.trim_matches('.');
+            let coprocessor = word.contains(|c: char| c == '.' || c.is_ascii_digit());
+            if coprocessor && (Op::from_mnemonic(word).is_some() || pseudo.contains(&word)) {
+                named += 1;
+                if !used.contains(word) {
+                    failures.push(format!("{name}: the header names {word}, but the program never uses it"));
+                }
+            }
+        }
+    }
+    assert!(named >= 10, "found only {named} instruction names; is the parser still right?");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
