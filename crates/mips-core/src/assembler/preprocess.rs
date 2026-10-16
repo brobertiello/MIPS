@@ -1,0 +1,575 @@
+//! Source loading and token-level preprocessing.
+//!
+//! Turns the main source (plus `.include`d files) into a flat list of
+//! [`Stmt`]s, handling everything that works on tokens rather than on
+//! addresses:
+//!
+//! * `.include "file"` — inserts another file (nested, with cycle detection);
+//! * `.eqv NAME text` — token substitution from the definition onwards;
+//! * `.macro` / `.end_macro` — definitions (overloaded by parameter count)
+//!   and expansions, with per-expansion renaming of labels defined in the
+//!   body (`loop` → `loop_M3`).
+
+use super::lexer::{TokKind, Token, lex_line};
+use super::operands::split_operands;
+use super::{AsmError, AsmOptions, directive_names, is_mnemonic};
+use crate::program::{Diagnostic, SourceFile, SourceLoc};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+/// Maximum nesting of macro expansions.
+pub(crate) const MAX_MACRO_DEPTH: usize = 32;
+/// Maximum number of lines all macro expansions together may produce (a
+/// macro that calls itself twice would otherwise grow exponentially).
+pub(crate) const MAX_EXPANDED_LINES: usize = 250_000;
+
+/// One logical statement after preprocessing.
+#[derive(Clone, Debug)]
+pub(crate) struct Stmt {
+    /// Source line (for macro expansions: the invocation line).
+    pub loc: SourceLoc,
+    /// Innermost macro this statement was expanded from.
+    pub macro_name: Option<Rc<str>>,
+    /// Label definitions (`name:`), as identifier tokens.
+    pub labels: Vec<Token>,
+    /// Mnemonic or directive.
+    pub head: Option<Token>,
+    /// Operand tokens (after `.eqv` and macro parameter substitution).
+    pub rest: Vec<Token>,
+}
+
+impl Stmt {
+    /// Turn an error about this statement into a diagnostic.
+    pub fn diag(&self, e: AsmError) -> Diagnostic {
+        let mut msg = e.msg;
+        if let Some(m) = &self.macro_name {
+            msg.push_str(&format!(" (in expansion of macro '{m}')"));
+        }
+        let d = Diagnostic::error(self.loc, msg);
+        match e.col {
+            Some(c) => d.at_column(c),
+            None => d,
+        }
+    }
+}
+
+/// The result of preprocessing.
+#[derive(Debug, Default)]
+pub(crate) struct Preprocessed {
+    pub files: Vec<SourceFile>,
+    pub stmts: Vec<Stmt>,
+    /// Every `.eqv` name defined.
+    pub eqv_names: HashSet<String>,
+    /// Every macro name defined anywhere (to explain use-before-definition).
+    pub macro_names: HashSet<String>,
+}
+
+#[derive(Debug)]
+struct MacroDef {
+    name: String,
+    /// Parameter names including the `%`.
+    params: Vec<String>,
+    body: Vec<(SourceLoc, Vec<Token>)>,
+    /// Labels defined in the body (renamed per expansion).
+    locals: HashSet<String>,
+    loc: SourceLoc,
+    /// Directory for `.include`s inside the body.
+    dir: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+struct Eqv {
+    tokens: Vec<Token>,
+    loc: SourceLoc,
+}
+
+/// Where the line being processed comes from.
+#[derive(Clone, Debug)]
+struct Ctx {
+    dir: Option<PathBuf>,
+    macro_name: Option<Rc<str>>,
+    depth: usize,
+}
+
+struct Pre<'a> {
+    files: Vec<SourceFile>,
+    /// Canonical path → index in `files`.
+    file_index: HashMap<PathBuf, u16>,
+    /// Canonical paths of the files currently being read (cycle detection).
+    include_stack: Vec<PathBuf>,
+    eqvs: HashMap<String, Eqv>,
+    macros: HashMap<String, Vec<Rc<MacroDef>>>,
+    defining: Option<MacroDef>,
+    expansions: u32,
+    /// Body lines produced by macro expansions so far.
+    expanded_lines: usize,
+    /// The expansion limit was hit (reported once; no further expansion).
+    expansion_overflow: bool,
+    stmts: Vec<Stmt>,
+    diags: &'a mut Vec<Diagnostic>,
+}
+
+/// Preprocess `source` (the main file). Errors are appended to `diags`.
+pub(crate) fn preprocess(source: &str, opts: &AsmOptions, diags: &mut Vec<Diagnostic>) -> Preprocessed {
+    let main_path = opts.base_dir.as_ref().map(|d| d.join(&opts.file_name));
+    let mut pre = Pre {
+        files: vec![SourceFile { name: opts.file_name.clone(), path: main_path.clone() }],
+        file_index: HashMap::new(),
+        include_stack: Vec::new(),
+        eqvs: HashMap::new(),
+        macros: HashMap::new(),
+        defining: None,
+        expansions: 0,
+        expanded_lines: 0,
+        expansion_overflow: false,
+        stmts: Vec::new(),
+        diags,
+    };
+    if let Some(p) = &main_path {
+        let canon = canonical(p);
+        pre.file_index.insert(canon.clone(), 0);
+        pre.include_stack.push(canon);
+    }
+    let ctx = Ctx { dir: opts.base_dir.clone(), macro_name: None, depth: 0 };
+    pre.process_file(source, 0, &ctx);
+    let eqv_names = pre.eqvs.keys().cloned().collect();
+    let macro_names = pre.macros.keys().cloned().collect();
+    Preprocessed { files: pre.files, stmts: pre.stmts, eqv_names, macro_names }
+}
+
+fn canonical(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Number of leading `name:` pairs.
+fn label_count(toks: &[Token]) -> usize {
+    let mut n = 0;
+    while toks.get(2 * n).is_some_and(|t| t.is_ident()) && toks.get(2 * n + 1).is_some_and(|t| t.kind == TokKind::Colon)
+    {
+        n += 1;
+    }
+    n
+}
+
+fn head_is(toks: &[Token], directive: &str) -> bool {
+    toks.first().is_some_and(|t| t.is_ident() && t.text.eq_ignore_ascii_case(directive))
+}
+
+impl Pre<'_> {
+    fn error(&mut self, loc: SourceLoc, ctx: &Ctx, e: AsmError) {
+        let stmt = Stmt { loc, macro_name: ctx.macro_name.clone(), labels: vec![], head: None, rest: vec![] };
+        self.diags.push(stmt.diag(e));
+    }
+
+    fn process_file(&mut self, text: &str, file: u16, ctx: &Ctx) {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        for (n, line) in text.lines().enumerate() {
+            let loc = SourceLoc::new(file, n as u32 + 1);
+            match lex_line(line) {
+                Ok(toks) => self.line(toks, loc, ctx),
+                Err(e) => {
+                    let e = AsmError::new(e.msg, e.col);
+                    self.error(loc, ctx, e);
+                }
+            }
+        }
+        if self.defining.as_ref().is_some_and(|d| d.loc.file == file)
+            && let Some(def) = self.defining.take()
+        {
+            let msg = format!("macro '{}' is missing its '.end_macro'", def.name);
+            self.diags.push(Diagnostic::error(def.loc, msg));
+        }
+    }
+
+    /// Process one line of tokens.
+    fn line(&mut self, toks: Vec<Token>, loc: SourceLoc, ctx: &Ctx) {
+        if toks.is_empty() {
+            return;
+        }
+        let nlabels = label_count(&toks);
+        let body = &toks[2 * nlabels..];
+
+        if let Some(def) = &mut self.defining {
+            if head_is(body, ".end_macro") {
+                if let Some(extra) = body.get(1) {
+                    let e = AsmError::new(format!("unexpected '{}' after '.end_macro'", extra.text), extra.col);
+                    self.error(loc, ctx, e);
+                }
+                self.finish_macro(ctx);
+            } else if head_is(body, ".macro") {
+                let name = def.name.clone();
+                let e = AsmError::new(
+                    format!("a macro can't be defined inside another macro (is '.end_macro' missing for '{name}'?)"),
+                    body[0].col,
+                );
+                self.error(loc, ctx, e);
+            } else {
+                def.body.push((loc, toks));
+            }
+            return;
+        }
+
+        let labels: Vec<Token> = (0..nlabels).map(|i| toks[2 * i].clone()).collect();
+        if head_is(body, ".macro") {
+            self.emit_labels(labels, loc, ctx);
+            self.begin_macro(body, loc, ctx);
+            return;
+        }
+        if head_is(body, ".end_macro") {
+            self.emit_labels(labels, loc, ctx);
+            self.error(loc, ctx, AsmError::new("'.end_macro' without a matching '.macro'", body[0].col));
+            return;
+        }
+        if head_is(body, ".eqv") {
+            self.emit_labels(labels, loc, ctx);
+            self.define_eqv(body, loc, ctx);
+            return;
+        }
+        if head_is(body, ".include") {
+            self.emit_labels(labels, loc, ctx);
+            self.include(body, loc, ctx);
+            return;
+        }
+
+        let body = self.substitute_eqvs(body);
+        if let Some(head) = body.first()
+            && head.is_ident()
+            && self.macros.contains_key(&head.text)
+        {
+            self.emit_labels(labels, loc, ctx);
+            self.invoke(&body, loc, ctx);
+            return;
+        }
+        let mut it = body.into_iter();
+        let head = it.next();
+        self.stmts.push(Stmt { loc, macro_name: ctx.macro_name.clone(), labels, head, rest: it.collect() });
+    }
+
+    fn emit_labels(&mut self, labels: Vec<Token>, loc: SourceLoc, ctx: &Ctx) {
+        if !labels.is_empty() {
+            self.stmts.push(Stmt { loc, macro_name: ctx.macro_name.clone(), labels, head: None, rest: vec![] });
+        }
+    }
+
+    fn substitute_eqvs(&self, toks: &[Token]) -> Vec<Token> {
+        if self.eqvs.is_empty() {
+            return toks.to_vec();
+        }
+        let mut out = Vec::with_capacity(toks.len());
+        for t in toks {
+            match self.eqvs.get(&t.text).filter(|_| t.is_ident()) {
+                Some(eqv) => {
+                    for (i, v) in eqv.tokens.iter().enumerate() {
+                        let mut v = v.clone();
+                        v.col = t.col;
+                        if i == 0 {
+                            v.space_before = t.space_before;
+                        }
+                        out.push(v);
+                    }
+                }
+                None => out.push(t.clone()),
+            }
+        }
+        out
+    }
+
+    fn define_eqv(&mut self, body: &[Token], loc: SourceLoc, ctx: &Ctx) {
+        let Some(name) = body.get(1) else {
+            let e = AsmError::new("'.eqv' needs a name and a value, e.g. '.eqv SIZE 10'", body[0].col);
+            return self.error(loc, ctx, e);
+        };
+        let problem = if !name.is_ident() {
+            Some(format!("'{}' is not a valid name for '.eqv'", name.text))
+        } else if name.register().is_some() {
+            Some(format!("'{}' is a register and can't be redefined with '.eqv'", name.text))
+        } else if name.text.starts_with('$') {
+            Some(format!("'{}' is not a valid '.eqv' name (names starting with '$' look like registers)", name.text))
+        } else if is_mnemonic(&name.text) {
+            Some(format!("'{}' is an instruction name and can't be used as an '.eqv' name", name.text))
+        } else if name.text.starts_with('.') && directive_names().contains(&name.lower().as_str()) {
+            Some(format!("'{}' is a directive and can't be used as an '.eqv' name", name.text))
+        } else {
+            None
+        };
+        if let Some(msg) = problem {
+            return self.error(loc, ctx, AsmError::new(msg, name.col));
+        }
+        if body.len() < 3 {
+            let msg = format!("'.eqv {}' needs a value, e.g. '.eqv {} 10'", name.text, name.text);
+            return self.error(loc, ctx, AsmError::new(msg, name.col));
+        }
+        if let Some(prev) = self.eqvs.get(&name.text) {
+            let msg = format!("'{}' is already defined by '.eqv' on line {}", name.text, prev.loc.line);
+            return self.error(loc, ctx, AsmError::new(msg, name.col));
+        }
+        let tokens = self.substitute_eqvs(&body[2..]);
+        self.eqvs.insert(name.text.clone(), Eqv { tokens, loc });
+    }
+
+    fn include(&mut self, body: &[Token], loc: SourceLoc, ctx: &Ctx) {
+        let path_bytes = match body {
+            [_, t] => match &t.kind {
+                TokKind::Str(b) => b.clone(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        if path_bytes.is_empty() {
+            let e = AsmError::new(
+                "'.include' expects a file name in double quotes, e.g. .include \"macros.asm\"",
+                body[0].col,
+            );
+            return self.error(loc, ctx, e);
+        }
+        let col = body[1].col;
+        let name = String::from_utf8_lossy(&path_bytes).into_owned();
+        let rel = PathBuf::from(&name);
+        let full = match (&ctx.dir, rel.is_absolute()) {
+            (Some(dir), false) => dir.join(&rel),
+            _ => rel,
+        };
+        let canon = canonical(&full);
+        if self.include_stack.contains(&canon) {
+            let msg = format!("circular '.include': '{name}' is already being included (a file can't include itself)");
+            return self.error(loc, ctx, AsmError::new(msg, col));
+        }
+        let text = match std::fs::read_to_string(&full) {
+            Ok(t) => t,
+            Err(err) => {
+                let hint = if ctx.dir.is_none() && !full.is_absolute() {
+                    " (save your program first so relative paths can be found)"
+                } else {
+                    ""
+                };
+                let msg = format!("cannot read included file '{}': {err}{hint}", full.display());
+                return self.error(loc, ctx, AsmError::new(msg, col));
+            }
+        };
+        let index = match self.file_index.get(&canon) {
+            Some(&i) => i,
+            None => {
+                let Ok(i) = u16::try_from(self.files.len()) else {
+                    return self.error(loc, ctx, AsmError::new("too many included files", col));
+                };
+                let display = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name.clone());
+                self.files.push(SourceFile { name: display, path: Some(full.clone()) });
+                self.file_index.insert(canon.clone(), i);
+                i
+            }
+        };
+        self.include_stack.push(canon);
+        let inner =
+            Ctx { dir: full.parent().map(Path::to_path_buf), macro_name: ctx.macro_name.clone(), depth: ctx.depth };
+        self.process_file(&text, index, &inner);
+        self.include_stack.pop();
+    }
+
+    fn begin_macro(&mut self, body: &[Token], loc: SourceLoc, ctx: &Ctx) {
+        let Some(name) = body.get(1).filter(|t| t.is_ident() && !t.text.starts_with('$')) else {
+            let col = body.get(1).map_or(body[0].col, |t| t.col);
+            let e = AsmError::new("expected a macro name after '.macro', e.g. '.macro print_int(%value)'", col);
+            self.error(loc, ctx, e);
+            // Still swallow the body so its lines are not assembled.
+            self.defining = Some(MacroDef {
+                name: String::from("?"),
+                params: vec![],
+                body: vec![],
+                locals: HashSet::new(),
+                loc,
+                dir: ctx.dir.clone(),
+            });
+            return;
+        };
+        let mut params_toks = &body[2..];
+        if params_toks.first().is_some_and(|t| t.kind == TokKind::LParen) {
+            match params_toks.last() {
+                Some(t) if t.kind == TokKind::RParen && params_toks.len() >= 2 => {
+                    params_toks = &params_toks[1..params_toks.len() - 1];
+                }
+                _ => {
+                    let e = AsmError::new("missing ')' after the macro parameters", params_toks[0].col);
+                    self.error(loc, ctx, e);
+                    params_toks = &params_toks[1..];
+                }
+            }
+        }
+        let mut params: Vec<String> = Vec::new();
+        for t in params_toks {
+            match t.kind {
+                TokKind::Comma => {}
+                TokKind::Param => {
+                    if params.contains(&t.text) {
+                        let e = AsmError::new(format!("parameter '{}' is listed twice", t.text), t.col);
+                        self.error(loc, ctx, e);
+                    } else {
+                        params.push(t.text.clone());
+                    }
+                }
+                _ => {
+                    let e = AsmError::new(
+                        format!("macro parameters must start with '%' (e.g. %value), found '{}'", t.text),
+                        t.col,
+                    );
+                    self.error(loc, ctx, e);
+                }
+            }
+        }
+        self.defining = Some(MacroDef {
+            name: name.text.clone(),
+            params,
+            body: vec![],
+            locals: HashSet::new(),
+            loc,
+            dir: ctx.dir.clone(),
+        });
+    }
+
+    fn finish_macro(&mut self, ctx: &Ctx) {
+        let Some(mut def) = self.defining.take() else { return };
+        if def.name == "?" {
+            return;
+        }
+        for (_, toks) in &def.body {
+            for i in 0..label_count(toks) {
+                def.locals.insert(toks[2 * i].text.clone());
+            }
+        }
+        let mut bad = Vec::new();
+        for (loc, toks) in &def.body {
+            for t in toks.iter().filter(|t| t.kind == TokKind::Param) {
+                if !def.params.contains(&t.text) {
+                    bad.push((
+                        *loc,
+                        AsmError::new(format!("'{}' is not a parameter of macro '{}'", t.text, def.name), t.col),
+                    ));
+                }
+            }
+        }
+        for (loc, e) in bad {
+            self.error(loc, ctx, e);
+        }
+        let overloads = self.macros.entry(def.name.clone()).or_default();
+        if let Some(prev) = overloads.iter().find(|m| m.params.len() == def.params.len()) {
+            let msg = format!(
+                "macro '{}' with {} parameter(s) is already defined on line {}",
+                def.name,
+                def.params.len(),
+                prev.loc.line
+            );
+            let loc = def.loc;
+            self.error(loc, ctx, AsmError::nocol(msg));
+            return;
+        }
+        overloads.push(Rc::new(def));
+    }
+
+    fn invoke(&mut self, body: &[Token], loc: SourceLoc, ctx: &Ctx) {
+        let head = &body[0];
+        let args = match macro_args(&body[1..]) {
+            Ok(a) => a,
+            Err(e) => return self.error(loc, ctx, e),
+        };
+        let overloads = &self.macros[&head.text];
+        let Some(def) = overloads.iter().find(|m| m.params.len() == args.len()).cloned() else {
+            let mut counts: Vec<usize> = overloads.iter().map(|m| m.params.len()).collect();
+            counts.sort_unstable();
+            let expected = counts.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(" or ");
+            let msg = format!(
+                "macro '{}' takes {expected} argument(s), but {} {} given",
+                head.text,
+                args.len(),
+                if args.len() == 1 { "was" } else { "were" }
+            );
+            return self.error(loc, ctx, AsmError::new(msg, head.col));
+        };
+        if self.expansion_overflow {
+            // A runaway expansion was already reported; don't pile on.
+            return;
+        }
+        if ctx.depth >= MAX_MACRO_DEPTH {
+            let msg = format!(
+                "macro expansion nested more than {MAX_MACRO_DEPTH} levels deep - does macro '{}' call itself?",
+                def.name
+            );
+            self.expansion_overflow = true;
+            return self.error(loc, ctx, AsmError::new(msg, head.col));
+        }
+        let n = self.expansions;
+        self.expansions += 1;
+        let inner = Ctx { dir: def.dir.clone(), macro_name: Some(Rc::from(def.name.as_str())), depth: ctx.depth + 1 };
+        for (_, line) in &def.body {
+            if self.expansion_overflow {
+                return;
+            }
+            self.expanded_lines += 1;
+            if self.expanded_lines > MAX_EXPANDED_LINES {
+                let msg = format!(
+                    "macro expansions produced more than {MAX_EXPANDED_LINES} lines - does macro '{}' call itself?",
+                    def.name
+                );
+                self.expansion_overflow = true;
+                return self.error(loc, ctx, AsmError::new(msg, head.col));
+            }
+            let mut out = Vec::with_capacity(line.len());
+            for t in line {
+                if t.kind == TokKind::Param
+                    && let Some(i) = def.params.iter().position(|p| *p == t.text)
+                {
+                    for (j, a) in args[i].iter().enumerate() {
+                        let mut a = a.clone();
+                        a.col = head.col;
+                        if j == 0 {
+                            a.space_before = t.space_before;
+                        }
+                        out.push(a);
+                    }
+                    continue;
+                }
+                let mut t = t.clone();
+                t.col = head.col;
+                if t.is_ident() && def.locals.contains(&t.text) {
+                    t.text = format!("{}_M{n}", t.text);
+                }
+                out.push(t);
+            }
+            self.line(out, loc, &inner);
+        }
+    }
+}
+
+/// Split macro invocation arguments: `name(a, b)` or `name a, b`.
+fn macro_args(toks: &[Token]) -> Result<Vec<Vec<Token>>, AsmError> {
+    if toks.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut inner = toks;
+    if toks[0].kind == TokKind::LParen {
+        // Find the parenthesis matching the first one.
+        let mut depth = 0usize;
+        let mut close = None;
+        for (i, t) in toks.iter().enumerate() {
+            match t.kind {
+                TokKind::LParen => depth += 1,
+                TokKind::RParen => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        close = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        match close {
+            Some(c) if c == toks.len() - 1 => inner = &toks[1..c],
+            Some(_) => {}
+            None => return Err(AsmError::new("missing ')' after the macro arguments", toks[0].col)),
+        }
+    }
+    if inner.is_empty() {
+        return Ok(vec![]);
+    }
+    Ok(split_operands(inner)?.into_iter().map(|a| a.to_vec()).collect())
+}
