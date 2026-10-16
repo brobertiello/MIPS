@@ -38,7 +38,8 @@ impl Default for MachineConfig {
             delay_slots: false,
             start_at_main: true,
             self_modifying_code: false,
-            history_limit: 100_000,
+            // Each step costs ~620 bytes of undo data, so this is ~30 MB at most.
+            history_limit: 50_000,
             trace_capacity: 512,
             file_io: true,
             echo_input: true,

@@ -35,7 +35,7 @@ mod preprocess;
 #[cfg(test)]
 mod tests;
 
-use crate::program::{Diagnostic, Program};
+use crate::program::{Diagnostic, Program, SourceFile};
 use std::path::PathBuf;
 
 /// Assembler options.
@@ -80,14 +80,40 @@ impl AsmError {
 /// any warnings; on failure every error (and warning) is returned, sorted by
 /// location.
 pub fn assemble(source: &str, opts: &AsmOptions) -> Result<Program, Vec<Diagnostic>> {
+    let report = assemble_report(source, opts);
+    report.program.ok_or(report.diagnostics)
+}
+
+/// Full result of an assembly, successful or not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AsmReport {
+    /// The program, if there were no errors (its `diagnostics` holds the warnings).
+    pub program: Option<Program>,
+    /// Every error and warning, sorted by location.
+    pub diagnostics: Vec<Diagnostic>,
+    /// The source files involved (index = `SourceLoc::file`), so diagnostics can
+    /// name `.include`d files even when assembly failed.
+    pub files: Vec<SourceFile>,
+}
+
+/// Like [`assemble`], but also returns the file list on failure.
+pub fn assemble_report(source: &str, opts: &AsmOptions) -> AsmReport {
     let mut diags = Vec::new();
     let pre = preprocess::preprocess(source, opts, &mut diags);
     let out = passes::run(&pre, opts, &mut diags);
     diags.sort_by_key(|d| (d.loc, d.column));
+    let files = pre.files;
     if diags.iter().any(Diagnostic::is_error) {
-        return Err(diags);
+        return AsmReport { program: None, diagnostics: diags, files };
     }
-    Ok(Program { files: pre.files, text: out.text, data: out.data, symbols: out.symbols, diagnostics: diags })
+    let program = Program {
+        files: files.clone(),
+        text: out.text,
+        data: out.data,
+        symbols: out.symbols,
+        diagnostics: diags.clone(),
+    };
+    AsmReport { program: Some(program), diagnostics: diags, files }
 }
 
 /// Every pseudo-instruction mnemonic the assembler accepts (lowercase).

@@ -280,9 +280,15 @@ impl Memory {
             self.device_write(addr, 4, v);
             return Ok(());
         }
-        for (i, b) in v.to_le_bytes().into_iter().enumerate() {
-            self.logged_write(addr + i as u32, b);
+        // Aligned, so the word lies within one page: a single page lookup.
+        let off = (addr & PAGE_MASK) as usize;
+        let page = self.pages.entry(addr >> PAGE_BITS).or_insert_with(|| Box::new([0u8; PAGE_SIZE]));
+        if self.logging {
+            for i in 0..4 {
+                self.log.bytes.push((addr + i as u32, page[off + i]));
+            }
         }
+        page[off..off + 4].copy_from_slice(&v.to_le_bytes());
         self.generation += 1;
         Ok(())
     }
@@ -325,6 +331,13 @@ impl Memory {
 
     #[inline]
     fn raw_u32(&self, addr: u32) -> u32 {
+        let off = (addr & PAGE_MASK) as usize;
+        if off <= PAGE_SIZE - 4 {
+            return match self.pages.get(&(addr >> PAGE_BITS)) {
+                Some(p) => u32::from_le_bytes([p[off], p[off + 1], p[off + 2], p[off + 3]]),
+                None => 0,
+            };
+        }
         u32::from_le_bytes([
             self.raw_read(addr),
             self.raw_read(addr.wrapping_add(1)),
@@ -365,6 +378,31 @@ impl Memory {
             self.peek_u8(addr.wrapping_add(2)),
             self.peek_u8(addr.wrapping_add(3)),
         ])
+    }
+
+    /// Fill `out` with consecutive little-endian words starting at `addr`,
+    /// without side effects. Much faster than repeated [`Memory::peek_u32`]
+    /// for large regions (one page lookup per 4 KiB). `addr` should be word-aligned.
+    pub fn peek_words(&self, addr: u32, out: &mut [u32]) {
+        let mut cached: Option<(u32, Option<&Page>)> = None;
+        for (i, slot) in out.iter_mut().enumerate() {
+            let a = addr.wrapping_add((i as u32) << 2);
+            let off = (a & PAGE_MASK) as usize;
+            if Devices::contains(a) || off > PAGE_SIZE - 4 {
+                *slot = self.peek_u32(a);
+                continue;
+            }
+            let key = a >> PAGE_BITS;
+            let page = match cached {
+                Some((k, p)) if k == key => p,
+                _ => {
+                    let p = self.pages.get(&key);
+                    cached = Some((key, p));
+                    p
+                }
+            };
+            *slot = page.map_or(0, |p| u32::from_le_bytes([p[off], p[off + 1], p[off + 2], p[off + 3]]));
+        }
     }
 
     /// Debug write of one byte (no checks, not undoable).
@@ -440,5 +478,19 @@ mod tests {
         assert_eq!(undo.bytes.len(), 5);
         m.rollback(undo);
         assert_eq!(m.peek_u32(DATA_BASE), 0xAAAA_AAAA);
+    }
+
+    #[test]
+    fn peek_words_matches_peek_u32() {
+        let mut m = Memory::new();
+        let base = DATA_BASE + 4096 - 8; // straddles a page boundary
+        for i in 0..6u32 {
+            m.store_u32(base + 4 * i, 0x0101_0101 * (i + 1)).unwrap();
+        }
+        let mut out = [0u32; 8];
+        m.peek_words(base, &mut out);
+        for (i, w) in out.iter().enumerate() {
+            assert_eq!(*w, m.peek_u32(base + 4 * i as u32));
+        }
     }
 }
