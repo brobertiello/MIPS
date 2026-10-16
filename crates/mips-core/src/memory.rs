@@ -1,0 +1,444 @@
+//! Sparse, paged, little-endian memory with MMIO dispatch and undo logging.
+//!
+//! * Checked accessors (`load_*` / `store_*`) enforce alignment, reject the
+//!   reserved region below `.text`, protect the code segments unless
+//!   self-modifying code is enabled, and route the keyboard/display MMIO
+//!   registers to [`Devices`]. They are what the CPU and syscalls use.
+//! * `peek_*` / `poke_*` are side-effect-free debug accessors for the GUI.
+//! * Between [`Memory::begin_log`] and [`Memory::end_log`] every byte written
+//!   is journaled (address + old value), and the device state is snapshotted
+//!   before its first mutation, so a step can be undone exactly.
+
+use crate::exceptions::ExceptionCause;
+use crate::layout::{Segment, TEXT_BASE};
+use crate::mmio::Devices;
+use std::collections::HashMap;
+
+pub const PAGE_BITS: u32 = 12;
+pub const PAGE_SIZE: usize = 1 << PAGE_BITS;
+const PAGE_MASK: u32 = (PAGE_SIZE as u32) - 1;
+
+/// Why a checked memory access failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemFault {
+    /// Address not a multiple of the access size.
+    Misaligned,
+    /// Address in the reserved region below the text segment.
+    Reserved,
+    /// Store into `.text`/`.ktext` while self-modifying code is disabled.
+    ReadOnlyText,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemError {
+    pub fault: MemFault,
+    pub addr: u32,
+    pub store: bool,
+}
+
+impl MemError {
+    /// The exception this fault raises (AdEL or AdES).
+    pub fn cause(&self) -> ExceptionCause {
+        if self.store { ExceptionCause::AddressStore } else { ExceptionCause::AddressLoad }
+    }
+
+    pub fn message(&self) -> String {
+        let kind = if self.store { "store" } else { "load" };
+        match self.fault {
+            MemFault::Misaligned => format!("{kind} address 0x{:08x} is not aligned to the access size", self.addr),
+            MemFault::Reserved => format!("{kind} address 0x{:08x} is out of range (reserved memory)", self.addr),
+            MemFault::ReadOnlyText => format!(
+                "cannot store to text segment address 0x{:08x} (enable self-modifying code in settings)",
+                self.addr
+            ),
+        }
+    }
+}
+
+type Page = Box<[u8; PAGE_SIZE]>;
+
+/// Undo information for one step's memory effects.
+#[derive(Clone, Debug, Default)]
+pub struct MemUndo {
+    /// `(address, previous byte)` in write order.
+    pub bytes: Vec<(u32, u8)>,
+    /// Device state before its first mutation during the step.
+    pub devices: Option<Box<Devices>>,
+}
+
+impl MemUndo {
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty() && self.devices.is_none()
+    }
+}
+
+#[derive(Clone)]
+pub struct Memory {
+    pages: HashMap<u32, Page>,
+    /// Memory-mapped keyboard & display.
+    pub devices: Devices,
+    /// Permit stores into code segments.
+    pub allow_text_write: bool,
+    logging: bool,
+    log: MemUndo,
+    generation: u64,
+}
+
+impl Default for Memory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for Memory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Memory").field("pages", &self.pages.len()).field("generation", &self.generation).finish()
+    }
+}
+
+impl Memory {
+    pub fn new() -> Self {
+        Self {
+            pages: HashMap::new(),
+            devices: Devices::default(),
+            allow_text_write: false,
+            logging: false,
+            log: MemUndo::default(),
+            generation: 0,
+        }
+    }
+
+    /// Erase all memory and reset the devices.
+    pub fn clear(&mut self) {
+        self.pages.clear();
+        self.devices = Devices::default();
+        self.log = MemUndo::default();
+        self.logging = false;
+        self.generation += 1;
+    }
+
+    /// Incremented by every write; lets views cache rendered memory.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    // ---------------------------------------------------------------- raw
+
+    #[inline]
+    fn raw_read(&self, addr: u32) -> u8 {
+        match self.pages.get(&(addr >> PAGE_BITS)) {
+            Some(p) => p[(addr & PAGE_MASK) as usize],
+            None => 0,
+        }
+    }
+
+    #[inline]
+    fn raw_write(&mut self, addr: u32, v: u8) {
+        let page = self.pages.entry(addr >> PAGE_BITS).or_insert_with(|| Box::new([0u8; PAGE_SIZE]));
+        page[(addr & PAGE_MASK) as usize] = v;
+    }
+
+    #[inline]
+    fn logged_write(&mut self, addr: u32, v: u8) {
+        if self.logging {
+            let old = self.raw_read(addr);
+            self.log.bytes.push((addr, old));
+        }
+        self.raw_write(addr, v);
+    }
+
+    fn snapshot_devices(&mut self) {
+        if self.logging && self.log.devices.is_none() {
+            self.log.devices = Some(Box::new(self.devices.clone()));
+        }
+    }
+
+    /// Record the current device state for undo before mutating
+    /// [`Memory::devices`] directly during a step.
+    pub fn note_device_change(&mut self) {
+        self.snapshot_devices();
+    }
+
+    // ---------------------------------------------------------------- undo log
+
+    /// Start journaling writes for one step.
+    pub fn begin_log(&mut self) {
+        self.log.bytes.clear();
+        self.log.devices = None;
+        self.logging = true;
+    }
+
+    /// Stop journaling and return what the step changed.
+    pub fn end_log(&mut self) -> MemUndo {
+        self.logging = false;
+        std::mem::take(&mut self.log)
+    }
+
+    /// Undo a step's memory effects.
+    pub fn rollback(&mut self, undo: MemUndo) {
+        for &(addr, old) in undo.bytes.iter().rev() {
+            self.raw_write(addr, old);
+        }
+        if let Some(d) = undo.devices {
+            self.devices = *d;
+        }
+        self.generation += 1;
+    }
+
+    // ---------------------------------------------------------------- checked
+
+    fn check(&self, addr: u32, size: u32, store: bool) -> Result<(), MemError> {
+        if addr % size != 0 {
+            return Err(MemError { fault: MemFault::Misaligned, addr, store });
+        }
+        if addr < TEXT_BASE {
+            return Err(MemError { fault: MemFault::Reserved, addr, store });
+        }
+        if store && !self.allow_text_write && Segment::of(addr).is_code() {
+            return Err(MemError { fault: MemFault::ReadOnlyText, addr, store });
+        }
+        Ok(())
+    }
+
+    fn device_read(&mut self, addr: u32, size: u32) -> u32 {
+        self.snapshot_devices();
+        let word = self.devices.read(addr & !3);
+        let shift = (addr & 3) * 8;
+        match size {
+            1 => (word >> shift) & 0xFF,
+            2 => (word >> shift) & 0xFFFF,
+            _ => word,
+        }
+    }
+
+    fn device_write(&mut self, addr: u32, size: u32, value: u32) {
+        self.snapshot_devices();
+        let word_addr = addr & !3;
+        let merged = match size {
+            4 => value,
+            _ => {
+                let shift = (addr & 3) * 8;
+                let mask = if size == 1 { 0xFFu32 } else { 0xFFFF } << shift;
+                (self.devices.peek(word_addr) & !mask) | ((value << shift) & mask)
+            }
+        };
+        self.devices.write(word_addr, merged);
+        self.generation += 1;
+    }
+
+    pub fn load_u8(&mut self, addr: u32) -> Result<u8, MemError> {
+        self.check(addr, 1, false)?;
+        if Devices::contains(addr) {
+            return Ok(self.device_read(addr, 1) as u8);
+        }
+        Ok(self.raw_read(addr))
+    }
+
+    pub fn load_u16(&mut self, addr: u32) -> Result<u16, MemError> {
+        self.check(addr, 2, false)?;
+        if Devices::contains(addr) {
+            return Ok(self.device_read(addr, 2) as u16);
+        }
+        Ok(u16::from_le_bytes([self.raw_read(addr), self.raw_read(addr + 1)]))
+    }
+
+    pub fn load_u32(&mut self, addr: u32) -> Result<u32, MemError> {
+        self.check(addr, 4, false)?;
+        if Devices::contains(addr) {
+            return Ok(self.device_read(addr, 4));
+        }
+        Ok(self.raw_u32(addr))
+    }
+
+    pub fn store_u8(&mut self, addr: u32, v: u8) -> Result<(), MemError> {
+        self.check(addr, 1, true)?;
+        if Devices::contains(addr) {
+            self.device_write(addr, 1, v as u32);
+            return Ok(());
+        }
+        self.logged_write(addr, v);
+        self.generation += 1;
+        Ok(())
+    }
+
+    pub fn store_u16(&mut self, addr: u32, v: u16) -> Result<(), MemError> {
+        self.check(addr, 2, true)?;
+        if Devices::contains(addr) {
+            self.device_write(addr, 2, v as u32);
+            return Ok(());
+        }
+        let b = v.to_le_bytes();
+        self.logged_write(addr, b[0]);
+        self.logged_write(addr + 1, b[1]);
+        self.generation += 1;
+        Ok(())
+    }
+
+    pub fn store_u32(&mut self, addr: u32, v: u32) -> Result<(), MemError> {
+        self.check(addr, 4, true)?;
+        if Devices::contains(addr) {
+            self.device_write(addr, 4, v);
+            return Ok(());
+        }
+        for (i, b) in v.to_le_bytes().into_iter().enumerate() {
+            self.logged_write(addr + i as u32, b);
+        }
+        self.generation += 1;
+        Ok(())
+    }
+
+    /// Fetch an instruction word (alignment and range checked, never MMIO side effects).
+    pub fn fetch(&self, addr: u32) -> Result<u32, MemError> {
+        self.check(addr, 4, false)?;
+        Ok(self.raw_u32(addr))
+    }
+
+    /// Read a NUL-terminated string (at most `max_len` bytes, terminator excluded).
+    pub fn read_cstring(&mut self, addr: u32, max_len: usize) -> Result<Vec<u8>, MemError> {
+        let mut out = Vec::new();
+        let mut a = addr;
+        while out.len() < max_len {
+            let b = self.load_u8(a)?;
+            if b == 0 {
+                break;
+            }
+            out.push(b);
+            a = a.wrapping_add(1);
+        }
+        Ok(out)
+    }
+
+    /// Read `len` bytes with checked byte loads.
+    pub fn read_bytes(&mut self, addr: u32, len: usize) -> Result<Vec<u8>, MemError> {
+        (0..len as u32).map(|i| self.load_u8(addr.wrapping_add(i))).collect()
+    }
+
+    /// Write bytes with checked (and journaled) byte stores.
+    pub fn write_bytes(&mut self, addr: u32, bytes: &[u8]) -> Result<(), MemError> {
+        for (i, &b) in bytes.iter().enumerate() {
+            self.store_u8(addr.wrapping_add(i as u32), b)?;
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- loader / debug
+
+    #[inline]
+    fn raw_u32(&self, addr: u32) -> u32 {
+        u32::from_le_bytes([
+            self.raw_read(addr),
+            self.raw_read(addr.wrapping_add(1)),
+            self.raw_read(addr.wrapping_add(2)),
+            self.raw_read(addr.wrapping_add(3)),
+        ])
+    }
+
+    /// Copy bytes into memory with no checks or journaling (program loading).
+    pub fn load_image(&mut self, addr: u32, bytes: &[u8]) {
+        for (i, &b) in bytes.iter().enumerate() {
+            self.raw_write(addr.wrapping_add(i as u32), b);
+        }
+        self.generation += 1;
+    }
+
+    /// Read a byte without side effects (device registers show their current value).
+    pub fn peek_u8(&self, addr: u32) -> u8 {
+        if Devices::contains(addr) {
+            return (self.devices.peek(addr & !3) >> ((addr & 3) * 8)) as u8;
+        }
+        self.raw_read(addr)
+    }
+
+    /// Read a little-endian halfword without side effects (no alignment needed).
+    pub fn peek_u16(&self, addr: u32) -> u16 {
+        u16::from_le_bytes([self.peek_u8(addr), self.peek_u8(addr.wrapping_add(1))])
+    }
+
+    /// Read a little-endian word without side effects (no alignment needed).
+    pub fn peek_u32(&self, addr: u32) -> u32 {
+        if !Devices::contains(addr) && !Devices::contains(addr.wrapping_add(3)) {
+            return self.raw_u32(addr);
+        }
+        u32::from_le_bytes([
+            self.peek_u8(addr),
+            self.peek_u8(addr.wrapping_add(1)),
+            self.peek_u8(addr.wrapping_add(2)),
+            self.peek_u8(addr.wrapping_add(3)),
+        ])
+    }
+
+    /// Debug write of one byte (no checks, not undoable).
+    pub fn poke_u8(&mut self, addr: u32, v: u8) {
+        if Devices::contains(addr) {
+            self.device_write(addr, 1, v as u32);
+        } else {
+            self.raw_write(addr, v);
+            self.generation += 1;
+        }
+    }
+
+    /// Debug write of one little-endian word (no checks, not undoable).
+    pub fn poke_u32(&mut self, addr: u32, v: u32) {
+        for (i, b) in v.to_le_bytes().into_iter().enumerate() {
+            self.poke_u8(addr.wrapping_add(i as u32), b);
+        }
+    }
+
+    /// Whether any byte of the page containing `addr` has ever been written.
+    pub fn is_mapped(&self, addr: u32) -> bool {
+        self.pages.contains_key(&(addr >> PAGE_BITS))
+    }
+
+    /// Base addresses of all allocated pages, ascending.
+    pub fn page_bases(&self) -> Vec<u32> {
+        let mut v: Vec<u32> = self.pages.keys().map(|k| k << PAGE_BITS).collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// Advance device timers by one instruction (journaled when needed).
+    pub fn tick_devices(&mut self) {
+        if self.devices.needs_tick() {
+            self.snapshot_devices();
+            self.devices.tick();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::DATA_BASE;
+
+    #[test]
+    fn little_endian_words() {
+        let mut m = Memory::new();
+        m.store_u32(DATA_BASE, 0x1122_3344).unwrap();
+        assert_eq!(m.load_u8(DATA_BASE).unwrap(), 0x44);
+        assert_eq!(m.load_u16(DATA_BASE + 2).unwrap(), 0x1122);
+        assert_eq!(m.peek_u32(DATA_BASE), 0x1122_3344);
+    }
+
+    #[test]
+    fn faults() {
+        let mut m = Memory::new();
+        assert_eq!(m.load_u32(DATA_BASE + 1).unwrap_err().fault, MemFault::Misaligned);
+        assert_eq!(m.load_u32(0x100).unwrap_err().fault, MemFault::Reserved);
+        assert_eq!(m.store_u32(TEXT_BASE, 1).unwrap_err().fault, MemFault::ReadOnlyText);
+        m.allow_text_write = true;
+        assert!(m.store_u32(TEXT_BASE, 1).is_ok());
+    }
+
+    #[test]
+    fn undo_restores_bytes() {
+        let mut m = Memory::new();
+        m.store_u32(DATA_BASE, 0xAAAA_AAAA).unwrap();
+        m.begin_log();
+        m.store_u32(DATA_BASE, 0x1234_5678).unwrap();
+        m.store_u8(DATA_BASE, 0x99).unwrap();
+        let undo = m.end_log();
+        assert_eq!(undo.bytes.len(), 5);
+        m.rollback(undo);
+        assert_eq!(m.peek_u32(DATA_BASE), 0xAAAA_AAAA);
+    }
+}

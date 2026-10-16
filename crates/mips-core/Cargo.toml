@@ -1,0 +1,10 @@
+[package]
+name = "mips-core"
+description = "MIPS32 assembler and simulator engine (no GUI dependencies)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde = { workspace = true }

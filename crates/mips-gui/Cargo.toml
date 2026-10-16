@@ -1,0 +1,21 @@
+[package]
+name = "mips-gui"
+description = "Desktop GUI for the MIPS assembly simulator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "mips-sim"
+path = "src/main.rs"
+
+# egui_dock 0.21 is built against egui 0.36, so the whole egui stack is pinned
+# to 0.36 to keep a single egui version in the dependency graph.
+[dependencies]
+mips-core = { workspace = true }
+serde = { workspace = true }
+eframe = { version = "=0.36.2", features = ["persistence"] }
+egui_extras = "=0.36.2"
+egui_dock = { version = "=0.21.1", features = ["serde"] }
+rfd = "0.17"

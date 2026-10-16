@@ -1,0 +1,8 @@
+/target
+**/*.rs.bk
+*.pdb
+.vscode/
+.idea/
+# Per-checkout cargo settings (e.g. a shared target-dir for agent worktrees)
+.cargo/
+.claude/worktrees/
