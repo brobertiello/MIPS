@@ -69,10 +69,10 @@ pub const DARK: Palette = Palette {
 };
 
 pub const LIGHT: Palette = Palette {
-    current_line_bg: Color32::from_rgba_premultiplied(250, 235, 120, 150),
-    pc_marker: Color32::from_rgb(200, 140, 0),
+    current_line_bg: Color32::from_rgba_unmultiplied_const(250, 235, 120, 150),
+    pc_marker: Color32::from_rgb(160, 100, 0),
     changed: Color32::from_rgb(200, 60, 0),
-    changed_bg: Color32::from_rgba_premultiplied(255, 200, 160, 160),
+    changed_bg: Color32::from_rgba_unmultiplied_const(255, 200, 160, 160),
     breakpoint: Color32::from_rgb(210, 30, 30),
     error: Color32::from_rgb(200, 30, 30),
     warning: Color32::from_rgb(170, 110, 0),
