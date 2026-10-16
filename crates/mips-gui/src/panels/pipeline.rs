@@ -40,6 +40,13 @@ const ABOUT: &str = "This is a timing visualisation of instructions that have al
     detection unit stalls, which values are forwarded and which fetches are squashed after taken branches. \
     It never changes what the program does.";
 
+/// Tooltip of the toolbar's delay-slot indicator: where the setting lives and
+/// what changing it does (app.rs reassembles and resets the program at once).
+const DELAY_SLOTS_TIP: &str = "Whether the program ran with branch delay slots (the instruction after a branch \
+    always executes and fills the first slot after it). Change it with the Delay slots toggle (in the toolbar, \
+    the Settings menu, or the Execution section of the settings window); a loaded program is reassembled and \
+    reset right away.";
+
 /// Identifies the inputs a computed timeline depends on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CacheKey {
@@ -77,8 +84,10 @@ fn hash_record(r: &ExecRecord, h: &mut impl Hasher) {
 struct Cache {
     key: CacheKey,
     timeline: PipelineTimeline,
-    /// Older trace records left out of the simulation.
-    skipped: usize,
+    /// Executed instructions older than the simulated records: the ones the
+    /// trace ring buffer already dropped plus any cut by [`MAX_SIMULATED`]
+    /// (the sequence number of the oldest simulated record).
+    skipped: u64,
     /// `ui.input().time` when computed.
     computed_at: f64,
 }
@@ -210,19 +219,30 @@ impl PipelinePanel {
                 return;
             }
         }
-        let skipped = trace.len().saturating_sub(MAX_SIMULATED);
-        let records: Vec<ExecRecord> = trace.iter().skip(skipped).copied().collect();
+        let records: Vec<ExecRecord> = trace.iter().skip(trace.len().saturating_sub(MAX_SIMULATED)).copied().collect();
         let config = pipeline_config(&cx.settings.pipeline, &records, cx.machine.config.delay_slots);
-        let timeline = pipeline::simulate(&records, &config);
+        let (timeline, skipped) = simulate_window(&records, &config);
         self.cache = Some(Cache { key, timeline, skipped, computed_at: now });
         // New contents: follow the newest cycle again.
         self.view.pinned_cycle = None;
     }
 }
 
+/// Simulate the newest part of the execution (`records`, oldest first) and
+/// return it with the number of older instructions it leaves out.
+///
+/// Cycle numbers are based on sequence numbers, which do not change when old
+/// records drop out of the trace: the oldest record, instruction #n, is
+/// fetched in cycle n + 1 (as in an ideal pipeline), so the numbers keep
+/// advancing as you step instead of starting again at 1 once the trace is full.
+fn simulate_window(records: &[ExecRecord], config: &PipelineConfig) -> (PipelineTimeline, u64) {
+    let skipped = records.first().map_or(0, |r| r.seq);
+    (pipeline::simulate_from(records, config, skipped + 1), skipped)
+}
+
 /// The model options: forwarding and branch stage from the settings; delay
-/// slots as the trace was actually executed (the machine setting only takes
-/// effect on reset, so it is just the fallback).
+/// slots as the trace was actually executed (the machine setting is just the
+/// fallback for a trace without a branch).
 fn pipeline_config(settings: &PipelineSettings, records: &[ExecRecord], delay_slot_setting: bool) -> PipelineConfig {
     PipelineConfig {
         forwarding: settings.forwarding,
@@ -255,10 +275,7 @@ fn toolbar(ui: &mut egui::Ui, s: &mut PipelineSettings, view: &mut ViewState, de
             .on_hover_text("How many of the most recently executed instructions the diagram shows.");
         ui.separator();
         let ds = if delay_slots { "Delay slots: on" } else { "Delay slots: off" };
-        ui.weak(ds).on_hover_text(
-            "Whether the program ran with branch delay slots (the instruction after a branch always executes and \
-             fills the first slot after it). Change it in Settings > Machine; it applies after Reset.",
-        );
+        ui.weak(ds).on_hover_text(DELAY_SLOTS_TIP);
         ui.separator();
         ui.toggle_value(&mut view.show_legend, "Legend").on_hover_text("Show what the cells, colours and arrows mean.");
         ui.weak("(?)").on_hover_text(ABOUT);
@@ -344,6 +361,17 @@ mod tests {
         assert!(!pipeline_config(&s, &without, true).delay_slots);
         // No branch in the trace: fall back to the machine setting.
         assert!(pipeline_config(&s, &[rec(0, Op::Sll, false, false)], true).delay_slots);
+    }
+
+    #[test]
+    fn delay_slot_tip_names_the_real_controls() {
+        // The settings window has no "Machine" section, and changing the
+        // setting reassembles the program immediately (no Reset needed).
+        assert!(!DELAY_SLOTS_TIP.contains("Settings > Machine"));
+        assert!(!DELAY_SLOTS_TIP.contains("after Reset"));
+        for needle in ["Delay slots toggle", "toolbar", "Execution section", "reassembled and reset right away"] {
+            assert!(DELAY_SLOTS_TIP.contains(needle), "{needle}");
+        }
     }
 
     #[test]
@@ -479,7 +507,43 @@ mod tests {
         }
         settings.pipeline.rows = MAX_ROWS;
         let texts = render(&mut machine, &mut settings, 1400.0);
-        assert!(texts.iter().any(|t| t.contains("not simulated")), "{texts:?}");
+        let notice = "Older instructions dropped: #0-#1903 are not in this timeline; cycle 1905 = fetch of #1904";
+        assert!(texts.iter().any(|t| t == notice), "{texts:?}");
+    }
+
+    #[test]
+    fn window_is_numbered_from_its_oldest_sequence_number() {
+        let recs: Vec<ExecRecord> = (88..92).map(|seq| rec(seq, Op::Sll, false, false)).collect();
+        let (t, skipped) = simulate_window(&recs, &PipelineConfig::default());
+        assert_eq!(skipped, 88);
+        assert_eq!(t.entries[0].first_cycle(), 89);
+        assert_eq!(t.newest_known_cycle(), Some(92));
+        assert_eq!(t.totals.cycles, 8);
+        let (t, skipped) = simulate_window(&recs[..0], &PipelineConfig::default());
+        assert_eq!((t.len(), skipped), (0, 0));
+        let from_start: Vec<ExecRecord> = (0..2).map(|seq| rec(seq, Op::Sll, false, false)).collect();
+        assert_eq!(simulate_window(&from_start, &PipelineConfig::default()).0.entries[0].first_cycle(), 1);
+    }
+
+    #[test]
+    fn full_trace_keeps_cycle_numbers_advancing_and_says_so() {
+        use mips_core::{Machine, MachineConfig};
+        // A trace ring buffer of 8 records after 20 executed instructions.
+        let mut machine = Machine::new(MachineConfig { trace_capacity: 8, ..MachineConfig::default() });
+        let mut settings = crate::settings::Settings::default();
+        let push = |m: &mut Machine, seq: u64| m.trace.push(rec(seq, Op::Sll, false, false));
+        for seq in 0..20 {
+            push(&mut machine, seq);
+        }
+        let texts = render(&mut machine, &mut settings, 1400.0);
+        let has = |texts: &[String], s: &str| texts.iter().any(|t| t == s);
+        assert!(has(&texts, "Cycle 20"), "{texts:?}");
+        assert!(has(&texts, "Older instructions dropped: #0-#11 are not in this timeline; cycle 13 = fetch of #12"));
+        // One more step: the newest cycle advances instead of staying put.
+        push(&mut machine, 20);
+        let texts = render(&mut machine, &mut settings, 1400.0);
+        assert!(has(&texts, "Cycle 21"), "{texts:?}");
+        assert!(has(&texts, "Older instructions dropped: #0-#12 are not in this timeline; cycle 14 = fetch of #13"));
     }
 
     #[test]

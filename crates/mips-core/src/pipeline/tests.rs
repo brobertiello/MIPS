@@ -140,6 +140,33 @@ fn note_texts(e: &PipeEntry) -> Vec<&str> {
     e.notes.iter().map(|n| n.text.as_str()).collect()
 }
 
+/// Every stage holds at most one thing (an instruction or a squashed fetch)
+/// in every cycle, and [`PipelineTimeline::occupant`] reports exactly that.
+fn assert_one_occupant_per_stage(t: &PipelineTimeline) {
+    let (Some(first), Some(last)) = (t.entries.first(), t.entries.last()) else { return };
+    let end =
+        last.last_cycle().max(t.entries.iter().flat_map(|e| &e.squashed).map(|s| s.flush_cycle).max().unwrap_or(0));
+    for c in first.first_cycle()..=end {
+        for s in Stage::ALL {
+            let instrs: Vec<usize> =
+                (0..t.len()).filter(|&i| t.entries[i].stage_at(c).map(|x| x.0) == Some(s)).collect();
+            let squashed: Vec<(usize, usize)> = (0..t.len())
+                .flat_map(|o| (0..t.entries[o].squashed.len()).map(move |q| (o, q)))
+                .filter(|&(o, q)| t.entries[o].squashed[q].stage_at(c) == Some(s))
+                .collect();
+            assert!(instrs.len() + squashed.len() <= 1, "cycle {c} {s}: {instrs:?} + {squashed:?}");
+            match (instrs.first(), squashed.first(), t.occupant(s, c)) {
+                (Some(&i), _, StageSlot::Instr { index, .. } | StageSlot::Flushed { index }) => assert_eq!(index, i),
+                (None, Some(&(o, q)), slot) => {
+                    assert_eq!(slot, StageSlot::Squashed { owner: o, slot: q }, "cycle {c} {s}")
+                }
+                (None, None, StageSlot::Empty | StageSlot::Bubble { .. }) => {}
+                (_, _, slot) => panic!("cycle {c} {s}: occupant {slot:?}, expected {instrs:?} / {squashed:?}"),
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- basics
 
 #[test]
@@ -217,11 +244,13 @@ fn alu_to_alu_with_forwarding_never_stalls() {
 
 #[test]
 fn alu_to_alu_without_forwarding_waits_for_write_back() {
-    // Distance 1: two stalls, ID lines up with the producer's WB (cycle 5).
+    // Distance 1: two stalls. sub is held in ID (bubbles go into EX) until its
+    // last ID cycle lines up with the producer's WB (cycle 5); or waits in IF.
     let t = Trace::new().op(Op::Add, r3(T0, T1, T2)).op(Op::Sub, r3(T3, T0, T1)).op(Op::Or, r3(T2, T1, T1)).run(NO_FWD);
-    assert_eq!(cycles(&t), vec![[1, 2, 3, 4, 5], [2, 5, 6, 7, 8], [5, 6, 7, 8, 9]]);
-    assert_eq!(stalls(&t.entries[1], true), vec![(3, Stage::Id), (4, Stage::Id)]);
-    assert!(t.entries[2].stalls.is_empty());
+    assert_eq!(cycles(&t), vec![[1, 2, 3, 4, 5], [2, 3, 6, 7, 8], [3, 6, 7, 8, 9]]);
+    assert_eq!(stalls(&t.entries[1], true), vec![(4, Stage::Ex), (5, Stage::Ex)]);
+    assert!(stalls(&t.entries[2], true).is_empty());
+    assert_eq!(stalls(&t.entries[2], false), vec![(4, Stage::Id), (5, Stage::Id)]);
     assert!(t.entries.iter().all(|e| e.forwards.is_empty()));
     assert_eq!(t.totals.stalls, 2);
     assert_eq!(t.totals.cycles, 9);
@@ -237,8 +266,8 @@ fn alu_to_alu_without_forwarding_waits_for_write_back() {
 
     // Distance 2: one stall. Distance 3: none (split-cycle register file).
     let t = Trace::new().op(Op::Add, r3(T0, T1, T2)).op(Op::Addi, ri(T3, 0, 1)).op(Op::Sub, r3(T3, T0, T1)).run(NO_FWD);
-    assert_eq!(cycles(&t), vec![[1, 2, 3, 4, 5], [2, 3, 4, 5, 6], [3, 5, 6, 7, 8]]);
-    assert_eq!(stalls(&t.entries[2], true), vec![(4, Stage::Id)]);
+    assert_eq!(cycles(&t), vec![[1, 2, 3, 4, 5], [2, 3, 4, 5, 6], [3, 4, 6, 7, 8]]);
+    assert_eq!(stalls(&t.entries[2], true), vec![(5, Stage::Ex)]);
     let t = Trace::new()
         .op(Op::Add, r3(T0, T1, T2))
         .op(Op::Addi, ri(T3, 0, 1))
@@ -254,8 +283,8 @@ fn several_producers_without_forwarding() {
     // add $t0; add $t1; add $t2, $t0, $t1: $t1 (WB 6) is the binding wait.
     let t =
         Trace::new().op(Op::Add, r3(T0, T1, T2)).op(Op::Add, r3(T1, T2, T2)).op(Op::Add, r3(T2, T0, T1)).run(NO_FWD);
-    assert_eq!(cycles(&t)[2], [3, 6, 7, 8, 9]);
-    assert_eq!(stalls(&t.entries[2], true), vec![(4, Stage::Id), (5, Stage::Id)]);
+    assert_eq!(cycles(&t)[2], [3, 4, 7, 8, 9]);
+    assert_eq!(stalls(&t.entries[2], true), vec![(5, Stage::Ex), (6, Stage::Ex)]);
     assert_eq!(t.entries[2].stalls[0].cause, StallCause::Data { reg: gpr(T1), producer_seq: 1 });
     let notes = &t.entries[2].notes;
     assert_eq!(notes.len(), 2);
@@ -321,8 +350,8 @@ fn load_use_with_forwarding_costs_one_stall() {
 #[test]
 fn load_use_without_forwarding_costs_two_stalls() {
     let t = Trace::new().op(Op::Lw, ri(T0, SP, 0)).op(Op::Add, r3(T1, T0, T2)).run(NO_FWD);
-    assert_eq!(cycles(&t), vec![[1, 2, 3, 4, 5], [2, 5, 6, 7, 8]]);
-    assert_eq!(stalls(&t.entries[1], true), vec![(3, Stage::Id), (4, Stage::Id)]);
+    assert_eq!(cycles(&t), vec![[1, 2, 3, 4, 5], [2, 3, 6, 7, 8]]);
+    assert_eq!(stalls(&t.entries[1], true), vec![(4, Stage::Ex), (5, Stage::Ex)]);
     assert_eq!(t.entries[1].notes[0].kind, HazardKind::DataStall);
 }
 
@@ -344,6 +373,28 @@ fn store_of_loaded_value_stalls_like_any_operand() {
     let t = Trace::new().op(Op::Lw, ri(T0, SP, 0)).op(Op::Sw, ri(T0, SP, 4)).run(FWD);
     assert_eq!(t.entries[1].cycles, [2, 3, 5, 6, 7]);
     assert_eq!(t.entries[1].notes[0].kind, HazardKind::LoadUse);
+}
+
+#[test]
+fn conditional_move_does_not_wait_for_its_old_destination() {
+    // lw $t0, 0($sp); movn $t0, $t1, $t2; add $t3, $t0, $t0. movn reads only
+    // $t1/$t2 (a false condition just suppresses the write), so it does not
+    // stall for the load; add then depends on movn, the latest writer.
+    let tr = {
+        let mut tr = Trace::new();
+        tr.op(Op::Lw, ri(T0, SP, 0)).op(Op::Movn, r3(T0, T1, T2)).op(Op::Add, r3(T3, T0, T0));
+        tr
+    };
+    let t = tr.run(FWD);
+    assert_eq!(cycles(&t), vec![[1, 2, 3, 4, 5], [2, 3, 4, 5, 6], [3, 4, 5, 6, 7]]);
+    assert!(t.entries[1].stalls.is_empty() && t.entries[1].forwards.is_empty() && t.entries[1].notes.is_empty());
+    assert_eq!(
+        t.entries[2].forwards,
+        vec![Forward { from_seq: 1, from_stage: Stage::Ex, to_stage: Stage::Ex, reg: gpr(T0), cycle: 5 }]
+    );
+    let t = tr.run(NO_FWD);
+    assert_eq!(t.entries[1].cycles, [2, 3, 4, 5, 6]);
+    assert!(t.entries[1].notes.is_empty());
 }
 
 #[test]
@@ -384,8 +435,11 @@ fn branch_in_id_after_alu_stalls_once_and_forwards_to_id() {
         .not_taken(Op::Beq, ri(0, T0, 3)) // beq $t0, $zero, +3
         .op(Op::Addi, ri(T3, 0, 1))
         .run(FWD);
-    assert_eq!(cycles(&t), vec![[1, 2, 3, 4, 5], [2, 4, 5, 6, 7], [4, 5, 6, 7, 8]]);
-    assert_eq!(stalls(&t.entries[1], true), vec![(3, Stage::Id)]);
+    // beq is held in ID for a cycle; it gets $t0 over EX/MEM -> ID in its
+    // last ID cycle (4) and resolves there. addi waits in IF meanwhile.
+    assert_eq!(cycles(&t), vec![[1, 2, 3, 4, 5], [2, 3, 5, 6, 7], [3, 5, 6, 7, 8]]);
+    assert_eq!(stalls(&t.entries[1], true), vec![(4, Stage::Ex)]);
+    assert_eq!(stalls(&t.entries[2], false), vec![(4, Stage::Id)]);
     assert_eq!(
         t.entries[1].forwards,
         vec![Forward { from_seq: 0, from_stage: Stage::Ex, to_stage: Stage::Id, reg: gpr(T0), cycle: 4 }]
@@ -411,8 +465,9 @@ fn branch_in_id_after_alu_stalls_once_and_forwards_to_id() {
 #[test]
 fn branch_in_id_after_load_stalls_twice() {
     let t = Trace::new().op(Op::Lw, ri(T0, SP, 0)).not_taken(Op::Beq, ri(0, T0, 3)).run(FWD);
-    assert_eq!(cycles(&t), vec![[1, 2, 3, 4, 5], [2, 5, 6, 7, 8]]);
-    assert_eq!(stalls(&t.entries[1], true), vec![(3, Stage::Id), (4, Stage::Id)]);
+    assert_eq!(cycles(&t), vec![[1, 2, 3, 4, 5], [2, 3, 6, 7, 8]]);
+    assert_eq!(stalls(&t.entries[1], true), vec![(4, Stage::Ex), (5, Stage::Ex)]);
+    assert_eq!(t.entries[1].control.unwrap().resolve_cycle, 5);
     // Read from the register file in the same cycle lw writes it back.
     assert!(t.entries[1].forwards.is_empty());
     assert!(t.entries[1].notes[0].text.ends_with(
@@ -423,8 +478,8 @@ fn branch_in_id_after_load_stalls_twice() {
 #[test]
 fn branch_in_id_two_after_load_stalls_once() {
     let t = Trace::new().op(Op::Lw, ri(T0, SP, 0)).op(Op::Addi, ri(T3, 0, 1)).not_taken(Op::Bne, ri(0, T0, 3)).run(FWD);
-    assert_eq!(t.entries[2].cycles, [3, 5, 6, 7, 8]);
-    assert_eq!(stalls(&t.entries[2], true), vec![(4, Stage::Id)]);
+    assert_eq!(t.entries[2].cycles, [3, 4, 6, 7, 8]);
+    assert_eq!(stalls(&t.entries[2], true), vec![(5, Stage::Ex)]);
 }
 
 #[test]
@@ -443,7 +498,7 @@ fn branch_in_ex_uses_alu_forwarding() {
 #[test]
 fn branch_without_forwarding_reads_register_file() {
     let t = Trace::new().op(Op::Add, r3(T0, T1, T2)).not_taken(Op::Beq, ri(0, T0, 3)).run(NO_FWD);
-    assert_eq!(t.entries[1].cycles, [2, 5, 6, 7, 8]);
+    assert_eq!(t.entries[1].cycles, [2, 3, 6, 7, 8]);
     assert_eq!(t.entries[1].notes[0].kind, HazardKind::DataStall);
     assert!(t.entries[1].notes[0].text.contains("forwarding is off"));
 }
@@ -457,7 +512,14 @@ fn taken_branch_resolved_in_id_squashes_one() {
     assert_eq!(cycles(&t), vec![[1, 2, 3, 4, 5], [3, 4, 5, 6, 7]]);
     assert_eq!(
         t.entries[0].squashed,
-        vec![SquashedSlot { pc: BASE + 4, fetch_cycle: 2, decode_cycle: None, flush_cycle: 2, cause_seq: 0 }]
+        vec![SquashedSlot {
+            pc: BASE + 4,
+            fetch_cycle: 2,
+            decode_cycle: None,
+            execute_cycle: None,
+            flush_cycle: 2,
+            cause_seq: 0
+        }]
     );
     assert_eq!(
         note_texts(&t.entries[0]),
@@ -479,8 +541,22 @@ fn taken_branch_resolved_in_ex_squashes_two() {
     assert_eq!(
         t.entries[0].squashed,
         vec![
-            SquashedSlot { pc: BASE + 4, fetch_cycle: 2, decode_cycle: Some(3), flush_cycle: 3, cause_seq: 0 },
-            SquashedSlot { pc: BASE + 8, fetch_cycle: 3, decode_cycle: None, flush_cycle: 3, cause_seq: 0 },
+            SquashedSlot {
+                pc: BASE + 4,
+                fetch_cycle: 2,
+                decode_cycle: Some(3),
+                execute_cycle: None,
+                flush_cycle: 3,
+                cause_seq: 0
+            },
+            SquashedSlot {
+                pc: BASE + 8,
+                fetch_cycle: 3,
+                decode_cycle: None,
+                execute_cycle: None,
+                flush_cycle: 3,
+                cause_seq: 0
+            },
         ]
     );
     assert!(t.entries[0].notes[0].text.contains("resolved in EX: the 2 instructions fetched after it are squashed"));
@@ -504,8 +580,22 @@ fn stalled_taken_branch_in_ex_holds_wrong_path_fetch_in_if() {
     assert_eq!(
         t.entries[1].squashed,
         vec![
-            SquashedSlot { pc: BASE + 8, fetch_cycle: 3, decode_cycle: Some(5), flush_cycle: 5, cause_seq: 1 },
-            SquashedSlot { pc: BASE + 12, fetch_cycle: 5, decode_cycle: None, flush_cycle: 5, cause_seq: 1 },
+            SquashedSlot {
+                pc: BASE + 8,
+                fetch_cycle: 3,
+                decode_cycle: Some(5),
+                execute_cycle: None,
+                flush_cycle: 5,
+                cause_seq: 1
+            },
+            SquashedSlot {
+                pc: BASE + 12,
+                fetch_cycle: 5,
+                decode_cycle: None,
+                execute_cycle: None,
+                flush_cycle: 5,
+                cause_seq: 1
+            },
         ]
     );
 }
@@ -542,12 +632,54 @@ fn delay_slot_fills_first_of_two_slots_when_resolved_in_ex() {
     // The wrong-path fetch follows the delay slot.
     assert_eq!(
         t.entries[1].squashed,
-        vec![SquashedSlot { pc: BASE + 8, fetch_cycle: 3, decode_cycle: None, flush_cycle: 3, cause_seq: 0 }]
+        vec![SquashedSlot {
+            pc: BASE + 8,
+            fetch_cycle: 3,
+            decode_cycle: None,
+            execute_cycle: None,
+            flush_cycle: 3,
+            cause_seq: 0
+        }]
     );
     assert!(t.entries[0].notes[0].text.ends_with(
         "resolved in EX: the delay-slot instruction fills the first slot and 1 wrong-path fetch is squashed"
     ));
     assert_eq!(t.totals.squashed, 1);
+}
+
+#[test]
+fn stalled_delay_slot_overlaps_the_wrong_path_fetch() {
+    // Forwarding off, branch in EX, delay slots: add $t0; beq (taken); sub
+    // $t3, $t0, $t1 in the delay slot. sub is held in ID while beq resolves
+    // in EX (cycle 4), so IF has fetched the next sequential instruction,
+    // which is squashed. That fetch overlaps sub's stall: the target is
+    // still fetched in cycle 5 and enters ID in cycle 6.
+    let t = Trace::new()
+        .op(Op::Add, r3(T0, T1, T2))
+        .taken_ds(Op::Beq, ri(0, 0, 3), BASE + 0x40)
+        .op(Op::Sub, r3(T3, T0, T1))
+        .op(Op::Addi, ri(T2, 0, 1))
+        .run(cfg(false, false, true));
+    assert_eq!(cycles(&t), vec![[1, 2, 3, 4, 5], [2, 3, 4, 5, 6], [3, 4, 6, 7, 8], [5, 6, 7, 8, 9]]);
+    assert_eq!(stalls(&t.entries[2], true), vec![(5, Stage::Ex)]);
+    assert_eq!(
+        t.entries[2].squashed,
+        vec![SquashedSlot {
+            pc: BASE + 12,
+            fetch_cycle: 4,
+            decode_cycle: None,
+            execute_cycle: None,
+            flush_cycle: 4,
+            cause_seq: 1
+        }]
+    );
+    assert!(
+        t.entries[1].notes[0]
+            .text
+            .ends_with("the delay-slot instruction fills the first slot and 1 wrong-path fetch is squashed")
+    );
+    assert_eq!((t.totals.stalls, t.totals.squashed, t.totals.cycles), (1, 1, 9));
+    assert_one_occupant_per_stage(&t);
 }
 
 #[test]
@@ -590,11 +722,20 @@ fn jr_needs_its_register_in_id() {
         .taken(Op::Jr, Fields { rs: RA, ..Default::default() }, BASE + 0x100)
         .op(Op::Addi, ri(T0, 0, 1))
         .run(FWD);
-    assert_eq!(cycles(&t), vec![[1, 2, 3, 4, 5], [2, 5, 6, 7, 8], [6, 7, 8, 9, 10]]);
-    assert_eq!(stalls(&t.entries[1], true), vec![(3, Stage::Id), (4, Stage::Id)]);
+    assert_eq!(cycles(&t), vec![[1, 2, 3, 4, 5], [2, 3, 6, 7, 8], [6, 7, 8, 9, 10]]);
+    assert_eq!(stalls(&t.entries[1], true), vec![(4, Stage::Ex), (5, Stage::Ex)]);
+    // The wrong-path fetch waits in IF while jr is held in ID, and is
+    // flushed when jr resolves in its last ID cycle.
     assert_eq!(
         t.entries[1].squashed,
-        vec![SquashedSlot { pc: BASE + 8, fetch_cycle: 5, decode_cycle: None, flush_cycle: 5, cause_seq: 1 }]
+        vec![SquashedSlot {
+            pc: BASE + 8,
+            fetch_cycle: 3,
+            decode_cycle: None,
+            execute_cycle: None,
+            flush_cycle: 5,
+            cause_seq: 1
+        }]
     );
     assert_eq!(t.entries[1].control.unwrap().kind, ControlKind::Jump);
     assert!(t.entries[1].notes[0].text.starts_with("branch hazard on $ra: lw result is available after MEM, jr"));
@@ -606,7 +747,7 @@ fn jr_needs_its_register_in_id() {
         .op(Op::Addiu, ri(RA, RA, 8))
         .taken(Op::Jr, Fields { rs: RA, ..Default::default() }, BASE + 0x100)
         .run(FWD);
-    assert_eq!(t.entries[1].cycles, [2, 4, 5, 6, 7]);
+    assert_eq!(t.entries[1].cycles, [2, 3, 5, 6, 7]);
     assert_eq!(t.entries[1].forwards[0].from_stage, Stage::Ex);
     assert_eq!(t.entries[1].forwards[0].to_stage, Stage::Id);
 }
@@ -663,8 +804,22 @@ fn overflow_flushes_the_pipeline() {
     assert_eq!(
         t.entries[0].squashed,
         vec![
-            SquashedSlot { pc: BASE + 4, fetch_cycle: 2, decode_cycle: Some(3), flush_cycle: 3, cause_seq: 0 },
-            SquashedSlot { pc: BASE + 8, fetch_cycle: 3, decode_cycle: None, flush_cycle: 3, cause_seq: 0 },
+            SquashedSlot {
+                pc: BASE + 4,
+                fetch_cycle: 2,
+                decode_cycle: Some(3),
+                execute_cycle: None,
+                flush_cycle: 3,
+                cause_seq: 0
+            },
+            SquashedSlot {
+                pc: BASE + 8,
+                fetch_cycle: 3,
+                decode_cycle: None,
+                execute_cycle: None,
+                flush_cycle: 3,
+                cause_seq: 0
+            },
         ]
     );
     assert_eq!(
@@ -726,6 +881,109 @@ fn interrupt_redirect_is_noted_without_penalty() {
     assert_eq!(cycles(&t), vec![[1, 2, 3, 4, 5], [2, 3, 4, 5, 6]]);
     assert_eq!(t.entries[1].notes[0].kind, HazardKind::Redirect);
     assert!(t.entries[1].notes[0].text.starts_with("execution continued at 0x80000180 instead of 0x00400004"));
+    assert!(t.entries[1].notes[0].text.contains("an interrupt"));
+}
+
+/// `jr $t5` to `target`, after which the machine continued at the handler
+/// (the fetch at `target` faulted, or an interrupt was taken first).
+fn jr_then_handler(target: u32) -> Vec<ExecRecord> {
+    let mut recs = Trace::new()
+        .op(Op::Addi, ri(T0, 0, 1))
+        .taken(Op::Jr, Fields { rs: 13, ..Default::default() }, HANDLER)
+        .op(Op::Addi, ri(T1, 0, 1))
+        .records();
+    // The jump really went to `target`; nothing was traced there.
+    recs[1].next_pc = target;
+    recs
+}
+
+#[test]
+fn jump_to_unfetchable_address_names_the_fetch_address_error() {
+    // jr to a misaligned address: the jump goes there, the fetch raises AdEL.
+    let t = simulate(&jr_then_handler(BASE + 2), &FWD);
+    assert!(
+        t.entries[1].notes[0].text.starts_with("control hazard: jr jumps to 0x00400002, resolved in ID"),
+        "{:?}",
+        note_texts(&t.entries[1])
+    );
+    let note = &t.entries[2].notes[0];
+    assert_eq!(note.kind, HazardKind::Redirect);
+    assert_eq!(
+        note.text,
+        "execution continued at 0x80000180 instead of 0x00400002: the fetch at 0x00400002 raised an address error \
+         (AdEL: the address is not word-aligned), so fetching restarted at the exception handler; the failed fetch \
+         executes nothing and this model charges no penalty for it"
+    );
+    assert!(!note.text.contains("interrupt"));
+    // Below the text segment.
+    let t = simulate(&jr_then_handler(0), &FWD);
+    assert!(t.entries[1].notes[0].text.starts_with("control hazard: jr jumps to 0x00000000"));
+    assert!(t.entries[2].notes[0].text.contains("(AdEL: the address is below the text segment)"));
+    // An interrupt taken right after a jump: the jump's own destination is
+    // still the one reported.
+    let t = simulate(&jr_then_handler(BASE + 0x100), &FWD);
+    assert!(t.entries[1].notes[0].text.starts_with("control hazard: jr jumps to 0x00400100"));
+    assert!(t.entries[2].notes[0].text.contains("an interrupt"));
+}
+
+/// beq (taken, delay slots on) interrupted before its delay slot; eret; the
+/// beq again with its delay slot; the target.
+fn interrupted_delay_slot() -> Vec<ExecRecord> {
+    let rec = |seq: u64, pc: u32, op: Op, f: Fields, taken: bool, next_pc: u32, in_delay_slot: bool| ExecRecord {
+        seq,
+        pc,
+        word: encode(op, &f),
+        op: Some(op),
+        mem: None,
+        taken,
+        next_pc,
+        in_delay_slot,
+        exception: None,
+    };
+    let beq = ri(0, 0, 3);
+    vec![
+        rec(0, BASE, Op::Beq, beq, true, BASE + 4, false),
+        // The interrupt handler's first instruction is never in a delay slot.
+        rec(1, HANDLER, Op::Addi, ri(T0, 0, 1), false, HANDLER + 4, false),
+        rec(2, HANDLER + 4, Op::Eret, Fields::default(), true, BASE, false),
+        rec(3, BASE, Op::Beq, beq, true, BASE + 4, false),
+        rec(4, BASE + 4, Op::Addi, ri(T1, 0, 1), false, BASE + 0x10, true),
+        rec(5, BASE + 0x10, Op::Addi, ri(T2, 0, 1), false, BASE + 0x14, false),
+    ]
+}
+
+#[test]
+fn infers_delay_slots_past_an_interrupted_delay_slot() {
+    let recs = interrupted_delay_slot();
+    assert_eq!(infer_delay_slots(&recs), Some(true));
+    // Only an interrupted pair: nothing to judge from.
+    assert_eq!(infer_delay_slots(&recs[..3]), None);
+}
+
+#[test]
+fn interrupted_delay_slot_abandons_the_branch() {
+    let t = simulate(&interrupted_delay_slot(), &cfg(true, true, true));
+    // The first beq redirected nothing: the handler's first instruction is
+    // not treated as its delay slot and nothing is squashed after it.
+    assert!(t.entries[0].squashed.is_empty() && t.entries[1].squashed.is_empty());
+    assert_eq!(
+        note_texts(&t.entries[0]),
+        vec![
+            "beq is taken (resolved in ID), but an interrupt was taken before its delay-slot instruction ran: the \
+             transfer is abandoned and the branch executes again after the handler returns"
+        ]
+    );
+    assert_eq!(t.entries[1].notes[0].kind, HazardKind::Redirect);
+    // The re-executed beq behaves normally.
+    assert_eq!(
+        note_texts(&t.entries[3]),
+        vec![
+            "control hazard: beq is taken to 0x00400010, resolved in ID: the delay-slot instruction fills the only \
+             slot - no penalty"
+        ]
+    );
+    let squashed: u32 = t.entries.iter().flat_map(|e| &e.notes).map(|n| n.squashed).sum();
+    assert_eq!(squashed as u64, t.totals.squashed);
 }
 
 // ---------------------------------------------------------------- snapshots & windows
@@ -787,6 +1045,134 @@ fn snapshot_shows_squashed_fetches_and_flush_bubbles() {
 }
 
 #[test]
+fn stall_needed_in_id_holds_the_instruction_in_id_and_bubbles_ex() {
+    // add $t0; sub $t3, $t0, $t1; or (forwarding off): the textbook hazard
+    // unit holds sub in ID, inserts bubbles into EX, and or waits in IF.
+    let t = Trace::new().op(Op::Add, r3(T0, T1, T2)).op(Op::Sub, r3(T3, T0, T1)).op(Op::Or, r3(T2, T1, T1)).run(NO_FWD);
+    use StageSlot::*;
+    assert_eq!(
+        t.snapshot(3),
+        [
+            Instr { index: 2, held: false },
+            Instr { index: 1, held: false },
+            Instr { index: 0, held: false },
+            Empty,
+            Empty
+        ]
+    );
+    assert_eq!(
+        t.snapshot(4),
+        [
+            Instr { index: 2, held: true },
+            Instr { index: 1, held: true },
+            Bubble { from_stall: true },
+            Instr { index: 0, held: false },
+            Empty,
+        ]
+    );
+    assert_eq!(
+        t.snapshot(5),
+        [
+            Instr { index: 2, held: true },
+            Instr { index: 1, held: true },
+            Bubble { from_stall: true },
+            Bubble { from_stall: true },
+            Instr { index: 0, held: false },
+        ]
+    );
+    assert_eq!(t.snapshot(6)[1..3], [Instr { index: 2, held: false }, Instr { index: 1, held: false }]);
+    // The same depiction as a load-use stall: IF ID stall stall EX MEM WB.
+    let kinds: Vec<_> = t.entries[1].cells().into_iter().map(|c| c.kind).collect();
+    let stall = CellKind::Stall { before: Stage::Ex, own: true };
+    assert_eq!(
+        kinds,
+        vec![
+            CellKind::Stage(Stage::If),
+            CellKind::Stage(Stage::Id),
+            stall,
+            stall,
+            CellKind::Stage(Stage::Ex),
+            CellKind::Stage(Stage::Mem),
+            CellKind::Stage(Stage::Wb),
+        ]
+    );
+    // The note still names the cycle sub reads $t0 (its last ID cycle).
+    assert_eq!(t.entries[1].notes[0].cycle, 5);
+    assert_one_occupant_per_stage(&t);
+
+    // A branch resolved in ID that waits for a load: held in ID for 2 cycles,
+    // resolved (and the wrong-path fetch flushed) in its last ID cycle.
+    let t = Trace::new()
+        .op(Op::Lw, ri(T0, SP, 0))
+        .taken(Op::Beq, ri(0, T0, 3), BASE + 0x40)
+        .op(Op::Addi, ri(T1, 0, 1))
+        .run(FWD);
+    assert_eq!(cycles(&t), vec![[1, 2, 3, 4, 5], [2, 3, 6, 7, 8], [6, 7, 8, 9, 10]]);
+    assert_eq!(t.entries[1].control.unwrap().resolve_cycle, 5);
+    assert_eq!(
+        t.snapshot(4)[..3],
+        [Squashed { owner: 1, slot: 0 }, Instr { index: 1, held: true }, Bubble { from_stall: true }]
+    );
+    assert_one_occupant_per_stage(&t);
+}
+
+#[test]
+fn mem_address_error_lets_the_first_wrong_path_instruction_reach_ex() {
+    // addi $t0, $zero, 1; lw $t1, 0($t0) raises AdEL in MEM (cycle 5).
+    let t = Trace::new()
+        .op(Op::Addi, ri(T0, 0, 1))
+        .fault(Op::Lw, ri(T1, T0, 0), ExceptionCause::AddressLoad)
+        .op(Op::Addi, ri(T2, 0, 2)) // handler
+        .run(FWD);
+    assert_eq!(
+        t.entries[1].exception,
+        Some(ExceptionInfo { cause: ExceptionCause::AddressLoad, stage: Stage::Mem, cycle: 5 })
+    );
+    let slot = |pc, fetch, decode, execute| SquashedSlot {
+        pc,
+        fetch_cycle: fetch,
+        decode_cycle: decode,
+        execute_cycle: execute,
+        flush_cycle: 5,
+        cause_seq: 1,
+    };
+    assert_eq!(
+        t.entries[1].squashed,
+        vec![slot(BASE + 8, 3, Some(4), Some(5)), slot(BASE + 12, 4, Some(5), None), slot(BASE + 16, 5, None, None)]
+    );
+    let cells: Vec<_> = t.entries[1].squashed[0].cells().into_iter().map(|c| (c.cycle, c.kind)).collect();
+    assert_eq!(
+        cells,
+        vec![(3, CellKind::Stage(Stage::If)), (4, CellKind::Stage(Stage::Id)), (5, CellKind::Stage(Stage::Ex))]
+    );
+    use StageSlot::*;
+    assert_eq!(
+        t.snapshot(5),
+        [
+            Squashed { owner: 1, slot: 2 },
+            Squashed { owner: 1, slot: 1 },
+            Squashed { owner: 1, slot: 0 },
+            Instr { index: 1, held: false },
+            Instr { index: 0, held: false },
+        ]
+    );
+    // The handler is fetched the cycle after; the flushed slots become bubbles.
+    assert_eq!(t.entries[2].first_cycle(), 6);
+    assert_eq!(
+        t.snapshot(6),
+        [
+            Instr { index: 2, held: false },
+            Bubble { from_stall: false },
+            Bubble { from_stall: false },
+            Bubble { from_stall: false },
+            Flushed { index: 1 },
+        ]
+    );
+    assert_eq!(t.totals.squashed, 3);
+    assert_one_occupant_per_stage(&t);
+}
+
+#[test]
 fn window_statistics() {
     let t = Trace::new()
         .op(Op::Lw, ri(T0, SP, 0))
@@ -806,6 +1192,52 @@ fn window_statistics() {
     assert_eq!(t.tail(100).len(), 4);
     assert_eq!(t.index_of_seq(2), Some(2));
     assert_eq!(t.entry_by_seq(9), None);
+}
+
+#[test]
+fn simulate_from_shifts_every_cycle_number() {
+    // A window of a longer run, numbered from its oldest record (seq 88 is
+    // fetched in cycle 89): the same timeline, 88 cycles later.
+    let mut recs = Trace::new()
+        .op(Op::Add, r3(T0, T1, T2))
+        .op(Op::Sub, r3(T3, T0, T1))
+        .taken(Op::Beq, ri(0, T3, 3), BASE + 0x40)
+        .op(Op::Lw, ri(T1, SP, 0))
+        .op(Op::Add, r3(T2, T1, T1))
+        .records();
+    for r in &mut recs {
+        r.seq += 88;
+    }
+    for config in [FWD, NO_FWD, cfg(true, false, false)] {
+        let base = simulate(&recs, &config);
+        let t = simulate_from(&recs, &config, 89);
+        assert_eq!(t.entries[0].first_cycle(), 89);
+        assert_eq!(t.totals, base.totals, "{config:?}");
+        assert_eq!(t.newest_known_cycle(), base.newest_known_cycle().map(|c| c + 88));
+        for (a, b) in base.entries.iter().zip(&t.entries) {
+            assert_eq!(a.cycles.map(|c| c + 88), b.cycles);
+            assert_eq!(
+                a.stalls.iter().map(|s| s.cycle + 88).collect::<Vec<_>>(),
+                b.stalls.iter().map(|s| s.cycle).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                a.squashed.iter().map(|s| s.flush_cycle + 88).collect::<Vec<_>>(),
+                b.squashed.iter().map(|s| s.flush_cycle).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                a.notes.iter().map(|n| n.cycle + 88).collect::<Vec<_>>(),
+                b.notes.iter().map(|n| n.cycle).collect::<Vec<_>>()
+            );
+        }
+        for c in 1..=base.totals.cycles {
+            assert_eq!(base.snapshot(c), t.snapshot(c + 88));
+        }
+        assert_eq!(t.snapshot(88), [StageSlot::Empty; 5]);
+    }
+    // Cycle numbers inside the explanations move too.
+    let t = simulate_from(&recs, &NO_FWD, 89);
+    assert!(t.entries[1].notes[0].text.contains("writes it back in WB (cycle 93)"), "{}", t.entries[1].notes[0].text);
+    assert_eq!(simulate_from(&recs, &FWD, 0), simulate(&recs, &FWD));
 }
 
 #[test]
@@ -829,7 +1261,9 @@ fn every_simulated_timeline_is_consistent() {
         .op(Op::Sw, ri(T2, SP, 4))
         .op(Op::Lw, ri(T3, SP, 4))
         .taken(Op::Jr, Fields { rs: T3, ..Default::default() }, BASE + 0x80)
-        .op(Op::Addi, ri(T0, T3, 1));
+        .op(Op::Addi, ri(T0, T3, 1))
+        .fault(Op::Sw, ri(T0, SP, 1), ExceptionCause::AddressStore)
+        .op(Op::Addi, ri(T1, 0, 1));
     for bits in 0..4u8 {
         let config = cfg(bits & 1 != 0, bits & 2 != 0, false);
         let t = tr.run(config);
@@ -849,6 +1283,7 @@ fn every_simulated_timeline_is_consistent() {
         assert_eq!(squashed as u64, t.totals.squashed, "{config:?}");
         assert_eq!(t.totals.cycles, t.entries.last().unwrap().last_cycle());
         // Every cycle of every stage holds exactly one thing.
+        assert_one_occupant_per_stage(&t);
         for c in 1..=t.totals.cycles {
             let snap = t.snapshot(c);
             for (i, slot) in snap.iter().enumerate() {

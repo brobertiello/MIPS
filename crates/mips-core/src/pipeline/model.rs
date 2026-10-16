@@ -9,9 +9,10 @@
 //!    moved on to EX). Cycles spent waiting for that are *blocked* stalls.
 //! 3. **Data hazards**: for every source register, the most recent earlier
 //!    instruction that writes it (the producer) determines the earliest cycle
-//!    the consumer may be in the stage where it needs the value (ID or EX).
-//!    The latest such cycle wins; the difference to the structural earliest
-//!    cycle is the number of bubbles inserted.
+//!    the consumer may be in the stage where it needs the value (its last ID
+//!    cycle, or EX). The latest such cycle wins; the instruction is held in
+//!    ID until then, and the difference to the structural earliest cycle is
+//!    the number of bubbles inserted into EX.
 //! 4. **Forwarding**: a value is forwarded when it is not yet in the register
 //!    file at the consumer's last register read; its source is the pipeline
 //!    register holding it in the cycle it is used.
@@ -26,6 +27,7 @@ use super::{
 use crate::exceptions::ExceptionCause;
 use crate::isa::usage::{Reg, reg_usage};
 use crate::isa::{Instr, Op};
+use crate::layout::{EXCEPTION_HANDLER, TEXT_BASE};
 use crate::trace::ExecRecord;
 
 /// The source registers of one instruction that come from the same producer.
@@ -45,19 +47,40 @@ struct Redirect {
     cause: usize,
 }
 
-pub(super) fn simulate(records: &[ExecRecord], config: &PipelineConfig) -> PipelineTimeline {
+/// Replay `records`; the first one is fetched in `first_cycle` (>= 1).
+pub(super) fn simulate(records: &[ExecRecord], config: &PipelineConfig, first_cycle: u64) -> PipelineTimeline {
     let mut entries: Vec<PipeEntry> = Vec::with_capacity(records.len());
     // Index (into `entries`) of the latest instruction writing each register.
     let mut last_writer: [Option<usize>; Reg::COUNT] = [None; Reg::COUNT];
     // Earliest cycle the next instruction may be fetched (raised by redirects).
-    let mut fetch_floor: u64 = 1;
+    let mut fetch_floor: u64 = first_cycle;
     // A taken branch/jump whose redirect applies after its delay slot.
     let mut delayed: Option<Redirect> = None;
 
     for (k, rec) in records.iter().enumerate() {
+        // Execution continued somewhere other than where the previous
+        // instruction pointed: an interrupt was taken, or the fetch at that
+        // address failed. Neither executes an instruction, so neither is traced.
+        let redirected = k > 0 && records[k - 1].next_pc != rec.pc;
+        if redirected && let Some(r) = delayed.take() {
+            // The interrupt came before the delay slot: the transfer never
+            // happened, and the branch runs again after the handler returns.
+            let e = &entries[r.cause];
+            let text = format!(
+                "{} {} (resolved in {}), but an interrupt was taken before its delay-slot instruction ran: the \
+                 transfer is abandoned and the branch executes again after the handler returns",
+                mnemonic(e.op, e.word),
+                transfer_verb(e.control.map(|c| c.kind)),
+                config.branch_stage()
+            );
+            let note =
+                HazardNote { kind: HazardKind::ControlTaken, cycle: r.resolve_cycle, stalls: 0, squashed: 0, text };
+            entries[r.cause].notes.push(note);
+        }
+
         let prev = entries.last();
         // ---- IF: when the instruction ahead moves to ID.
-        let if_cycle = prev.map_or(1, |p| p.cycle(Stage::Id)).max(fetch_floor);
+        let if_cycle = prev.map_or(first_cycle, |p| p.cycle(Stage::Id)).max(fetch_floor);
         // ---- ID is free once the instruction ahead has moved to EX.
         let id_free = (if_cycle + 1).max(prev.map_or(0, |p| p.cycle(Stage::Ex)));
         let mut stalls: Vec<Stall> = match prev {
@@ -95,21 +118,28 @@ pub(super) fn simulate(records: &[ExecRecord], config: &PipelineConfig) -> Pipel
             }
         }
 
-        // ---- Stage cycles.
+        // ---- Stage cycles. The hazard detection unit sits in ID: the
+        // instruction enters ID as soon as it is free and is held there (a
+        // bubble goes into EX each cycle) until it can read its operands in
+        // ID or receive them in EX. `required` is the cycle it uses them: its
+        // last ID cycle (need = ID) or its EX cycle (need = EX).
         let baseline = if need == Stage::Id { id_free } else { id_free + 1 };
         let required = groups.iter().map(|g| g.required).max().unwrap_or(0).max(baseline);
-        let (id_cycle, ex_cycle) = if need == Stage::Id { (required, required + 1) } else { (id_free, required) };
+        let id_cycle = id_free;
+        let ex_cycle = if need == Stage::Id { required + 1 } else { required };
         let cycles = [if_cycle, id_cycle, ex_cycle, ex_cycle + 1, ex_cycle + 2];
         let binding = if required > baseline { groups.iter().position(|g| g.required == required) } else { None };
         if let Some(b) = binding {
             let g = &groups[b];
             let cause = StallCause::Data { reg: g.regs[0], producer_seq: entries[g.producer].seq };
-            let range = if need == Stage::Id { id_free..id_cycle } else { id_cycle + 1..ex_cycle };
-            stalls.extend(range.map(|cycle| Stall { cycle, before: need, cause }));
+            stalls.extend((id_cycle + 1..ex_cycle).map(|cycle| Stall { cycle, before: Stage::Ex, cause }));
         }
+        // The cycle the instruction finishes `stage`. One held in ID resolves
+        // its branch, or raises an exception detected in ID, in its last ID cycle.
+        let done = |stage: Stage| if stage == Stage::Id { ex_cycle - 1 } else { cycles[stage.index()] };
 
         // ---- Forwarding paths.
-        let use_cycle = cycles[need.index()];
+        let use_cycle = required;
         // The last cycle this instruction reads the register file (it re-reads
         // while held in ID).
         let last_read = ex_cycle - 1;
@@ -202,20 +232,24 @@ pub(super) fn simulate(records: &[ExecRecord], config: &PipelineConfig) -> Pipel
             }
         }
 
-        // ---- Execution jumped without an instruction causing it (an interrupt).
-        if k > 0 && records[k - 1].next_pc != rec.pc {
-            notes.push(HazardNote {
-                kind: HazardKind::Redirect,
-                cycle: if_cycle,
-                stalls: 0,
-                squashed: 0,
-                text: format!(
-                    "execution continued at 0x{:08x} instead of 0x{:08x}: an interrupt (or another event outside \
-                     the program) redirected fetching; this model charges no penalty for it",
+        // ---- Execution jumped without an instruction causing it.
+        if redirected {
+            let expected = records[k - 1].next_pc;
+            let text = match fetch_fault_reason(expected).filter(|_| rec.pc == EXCEPTION_HANDLER) {
+                Some(why) => format!(
+                    "execution continued at 0x{:08x} instead of 0x{expected:08x}: the fetch at 0x{expected:08x} \
+                     raised an address error ({}: {why}), so fetching restarted at the exception handler; the \
+                     failed fetch executes nothing and this model charges no penalty for it",
                     rec.pc,
-                    records[k - 1].next_pc
+                    ExceptionCause::AddressLoad.mnemonic()
                 ),
-            });
+                None => format!(
+                    "execution continued at 0x{:08x} instead of 0x{expected:08x}: an interrupt (or another event \
+                     outside the program) redirected fetching; this model charges no penalty for it",
+                    rec.pc
+                ),
+            };
+            notes.push(HazardNote { kind: HazardKind::Redirect, cycle: if_cycle, stalls: 0, squashed: 0, text });
         }
 
         let control = control_kind.map(|kind| {
@@ -224,12 +258,12 @@ pub(super) fn simulate(records: &[ExecRecord], config: &PipelineConfig) -> Pipel
                 kind,
                 taken: kind != ControlKind::Branch || rec.taken,
                 resolve_stage,
-                resolve_cycle: cycles[resolve_stage.index()],
+                resolve_cycle: done(resolve_stage),
             }
         });
         let exception = rec.exception.map(|cause| {
             let stage = exception_stage(cause, rec.op);
-            ExceptionInfo { cause, stage, cycle: cycles[stage.index()] }
+            ExceptionInfo { cause, stage, cycle: done(stage) }
         });
         if let Some(c) = control.filter(|c| !c.taken) {
             notes.push(HazardNote {
@@ -289,9 +323,12 @@ pub(super) fn simulate(records: &[ExecRecord], config: &PipelineConfig) -> Pipel
             fetch_floor = fetch_floor.max(r.resolve_cycle + 1);
             let squashed = slots.len();
             entries[k].squashed = slots;
-            // Where fetching continues: the next executed instruction, or (at
-            // the end of the trace) the address the control transfer chose.
-            let target = records.get(k + 1).map(|n| n.pc).or(exception.is_none().then_some(rec.next_pc));
+            // Where fetching continues: after an exception the next executed
+            // instruction (the handler); otherwise the address the control
+            // transfer chose (`rec` is the delay slot when the branch has
+            // one, and its `next_pc` is the branch target). That address may
+            // never execute: an interrupt can come first, or its fetch can fail.
+            let target = if exception.is_some() { records.get(k + 1).map(|n| n.pc) } else { Some(rec.next_pc) };
             for &ev in &events {
                 let count = if ev == r.cause { squashed } else { 0 };
                 if let Some(note) = event_note(&entries[ev], count, target, ev != k) {
@@ -333,20 +370,26 @@ fn squash_after(last: &PipeEntry, resolve_cycle: u64, cause_seq: u64) -> Vec<Squ
     let mut slots = Vec::new();
     // The first wrong-path fetch happens when `last` moves on to ID.
     let mut fetch = last.cycle(Stage::Id);
-    // ID becomes free when `last` moves to EX.
+    // ID becomes free when `last` moves to EX, and EX when it moves to MEM.
     let mut id_free = last.cycle(Stage::Ex);
+    let mut ex_free = last.cycle(Stage::Mem);
     let mut pc = last.pc;
     while fetch <= resolve_cycle {
         pc = pc.wrapping_add(4);
         let decode = (fetch + 1).max(id_free);
+        // A redirect resolved late (an address error in MEM) lets the first
+        // wrong-path instruction get as far as EX.
+        let execute = (decode + 1).max(ex_free);
         slots.push(SquashedSlot {
             pc,
             fetch_cycle: fetch,
             decode_cycle: (decode <= resolve_cycle).then_some(decode),
+            execute_cycle: (execute <= resolve_cycle).then_some(execute),
             flush_cycle: resolve_cycle,
             cause_seq,
         });
-        id_free = decode + 1;
+        id_free = execute;
+        ex_free = execute + 1;
         fetch = decode;
     }
     slots
@@ -414,12 +457,16 @@ fn transfer_verb(kind: Option<ControlKind>) -> &'static str {
 
 fn totals(entries: &[PipeEntry]) -> Totals {
     let instructions = entries.len() as u64;
-    let cycles = entries
+    let last = entries
         .iter()
         .map(|e| e.last_cycle())
         .chain(entries.iter().flat_map(|e| e.squashed.iter().map(|s| s.flush_cycle)))
-        .max()
-        .unwrap_or(0);
+        .max();
+    // From the first fetch (which need not be cycle 1) to the last cycle.
+    let cycles = match (entries.first(), last) {
+        (Some(first), Some(last)) => last - first.first_cycle() + 1,
+        _ => 0,
+    };
     let stalls = entries.iter().map(|e| e.own_stalls() as u64).sum();
     let squashed = entries.iter().map(|e| e.squashed.len() as u64).sum();
     let forwards = entries.iter().map(|e| e.forwards.len() as u64).sum();
@@ -453,7 +500,21 @@ pub(super) fn result_stage(op: Option<Op>) -> Stage {
     }
 }
 
-/// The stage in which an exception is detected.
+/// Why fetching the instruction at `pc` raises an address error (AdEL), if
+/// it does: like the machine, refuse a misaligned address or one below the
+/// text segment.
+fn fetch_fault_reason(pc: u32) -> Option<&'static str> {
+    if pc & 3 != 0 {
+        Some("the address is not word-aligned")
+    } else if pc < TEXT_BASE {
+        Some("the address is below the text segment")
+    } else {
+        None
+    }
+}
+
+/// The stage in which an exception is detected. (A fetch address error
+/// executes no instruction, so a real trace never reaches the IF arm.)
 pub(super) fn exception_stage(cause: ExceptionCause, op: Option<Op>) -> Stage {
     use ExceptionCause::*;
     let memory_op = op.is_some_and(|op| op.is_load() || op.is_store());

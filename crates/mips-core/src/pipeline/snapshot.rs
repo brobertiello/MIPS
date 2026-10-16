@@ -46,8 +46,9 @@ impl PipelineTimeline {
             }
             return StageSlot::Instr { index, held: e.cycle(stage) != cycle };
         }
-        if stage <= Stage::Id {
-            // Wrong-path fetches belong to the last instruction fetched by `cycle`.
+        if stage <= Stage::Ex {
+            // Wrong-path fetches belong to the last instruction fetched by
+            // `cycle`; they can get as far as EX before the flush.
             let i = self.entries.partition_point(|e| e.cycle(Stage::If) <= cycle);
             if let Some(owner) = i.checked_sub(1) {
                 let found = self.entries[owner].squashed.iter().position(|s| s.stage_at(cycle) == Some(stage));
