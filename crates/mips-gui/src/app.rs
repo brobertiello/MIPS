@@ -33,9 +33,10 @@ use crate::shortcuts::{self, ShellKey};
 use crate::status_bar::{self, NOTE_SECONDS, Note, NoteKind, StatusBarInfo, StatusKind};
 use crate::theme::palette_ctx;
 use crate::toolbar;
-use eframe::egui::{self, Id, LayerId, Rect};
+use eframe::egui::{self, Id, LayerId};
 use egui_dock::{DockArea, DockState, NodeIndex, Style, TabViewer};
-use mips_core::{AsmOptions, Halt, Machine, MachineEvent, RunOutcome, SourceLoc, Status, StepOutcome, assemble};
+use mips_core::assembler::assemble_report;
+use mips_core::{AsmOptions, Halt, Machine, MachineEvent, RunOutcome, SourceLoc, Status, StepOutcome};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -125,21 +126,16 @@ struct Shell {
     discard_draft: bool,
     style_key: Option<StyleKey>,
     title: String,
-    /// Rect and layer of the editor tab, when it was drawn this frame.
-    editor_area: Option<(Rect, LayerId)>,
-    /// Id of the editor's text widget, once it has had keyboard focus.
-    editor_text_id: Option<Id>,
-    /// Key events to inject at the start of the next frame (Edit menu → editor).
-    synthetic: Vec<egui::Event>,
     note: Option<Note>,
     /// A halt was already written to the log.
     halt_reported: bool,
-    /// The machine was waiting for console input last frame.
+    /// The machine was already known to be waiting for input (so it is announced once).
     was_waiting: bool,
     /// Warned that the source changed since the last assemble (until the next assemble).
     stale_warned: bool,
-    /// `(revision, char index)` → `(line, column)` of the editor cursor.
-    cursor_cache: Option<((u64, usize), (u32, u32))>,
+    /// Names of the source files of the last assembly (index = `SourceLoc::file`),
+    /// so locations in `.include`d files can be named even when assembly failed.
+    file_names: Vec<String>,
 }
 
 impl Shell {
@@ -159,14 +155,11 @@ impl Shell {
             discard_draft: false,
             style_key: None,
             title: String::new(),
-            editor_area: None,
-            editor_text_id: None,
-            synthetic: Vec::new(),
             note: None,
             halt_reported: false,
             was_waiting: false,
             stale_warned: false,
-            cursor_cache: None,
+            file_names: Vec::new(),
         }
     }
 }
@@ -264,15 +257,18 @@ impl MipsApp {
     /// File name shown in titles and diagnostics.
     fn display_name(&self) -> String {
         match (&self.doc.path, &self.shell.example_name) {
-            (Some(path), _) => files::display_name(path),
             (None, Some(example)) => example.clone(),
-            (None, None) => UNTITLED.to_string(),
+            _ => self.doc.file_name(),
         }
     }
 
     /// Name plus a `•` when there are unsaved changes.
     fn display_title(&self) -> String {
-        if self.doc.dirty { format!("{} •", self.display_name()) } else { self.display_name() }
+        match (&self.doc.path, &self.shell.example_name) {
+            (None, Some(example)) if self.doc.dirty => format!("{example} •"),
+            (None, Some(example)) => example.clone(),
+            _ => self.doc.title(),
+        }
     }
 
     fn note(&mut self, ctx: &egui::Context, kind: NoteKind, text: impl Into<String>) {
@@ -290,7 +286,7 @@ impl MipsApp {
         self.doc = doc;
         self.shell.example_name = example;
         self.shell.line_ending = line_ending;
-        self.shell.cursor_cache = None;
+        self.shell.file_names.clear();
         self.machine.breakpoints.clear();
         if self.machine.status != Status::Idle {
             self.machine.unload();
@@ -547,9 +543,15 @@ impl MipsApp {
             file_name: name.clone(),
             base_dir: base_dir.clone(),
         };
-        match assemble(&self.doc.text, &opts) {
-            Ok(program) => {
-                let names: Vec<String> = program.files.iter().map(|f| f.name.clone()).collect();
+        let report = assemble_report(&self.doc.text, &opts);
+        // The report names every source file, including `.include`d ones, even on failure.
+        let mut names: Vec<String> = report.files.iter().map(|f| f.name.clone()).collect();
+        if names.is_empty() {
+            names.push(name.clone());
+        }
+        self.shell.file_names = names.clone();
+        match report.program {
+            Some(program) => {
                 let summary = reports::assemble_success(&program, &name);
                 let warnings = program.diagnostics.clone();
                 let mut config = self.settings.machine.clone();
@@ -575,14 +577,8 @@ impl MipsApp {
                 self.note(ctx, NoteKind::Success, "Assembled successfully");
                 true
             }
-            Err(diags) => {
-                let names = if diags.iter().any(|d| d.loc.file != 0) {
-                    files::include_file_names(&name, &self.doc.text, base_dir.as_deref(), &|p: &Path| {
-                        files::read_source(p).ok().map(|s| s.text)
-                    })
-                } else {
-                    vec![name.clone()]
-                };
+            None => {
+                let diags = report.diagnostics;
                 if self.machine.status != Status::Idle {
                     self.machine.unload();
                 }
@@ -726,7 +722,7 @@ impl MipsApp {
             }
             Status::WaitingForInput(req) => {
                 if req.is_console() {
-                    docking::focus(&mut self.dock, Tab::Console);
+                    self.focus_console_input(ctx);
                     self.note(ctx, NoteKind::Warning, reports::input_wait_note(&req));
                 }
                 self.shell.runner.step_pending = true;
@@ -745,7 +741,10 @@ impl MipsApp {
         self.run.last_burst = self.machine.stats.instructions.saturating_sub(before);
         self.shell.runner.paused_at_breakpoint = None;
         match outcome {
-            StepOutcome::NeedsInput => self.shell.runner.step_pending = true,
+            StepOutcome::NeedsInput => {
+                self.shell.runner.step_pending = true;
+                self.announce_input_wait(ctx);
+            }
             StepOutcome::NotRunnable => {
                 self.note(ctx, NoteKind::Warning, "Nothing to execute: assemble (F3) or reset (F12) the program.");
             }
@@ -820,42 +819,53 @@ impl MipsApp {
         }
     }
 
+    /// Toggle a breakpoint on the first instruction of a source line (editor
+    /// gutter, F9 in the editor). Breakpoints live on assembled instructions,
+    /// so a missing or out-of-date program is assembled first when
+    /// auto-assemble is on.
     fn toggle_breakpoint_at_line(&mut self, ctx: &egui::Context, loc: SourceLoc) {
-        if self.machine.program.is_none() {
+        if self.machine.program.is_none() || self.doc.needs_assemble() {
             if self.settings.auto_assemble && !self.run.running {
                 if !self.assemble(ctx, false) {
                     return;
                 }
-            } else {
+            } else if self.machine.program.is_none() {
+                self.log.push(
+                    LogKind::Info,
+                    "Breakpoints go on assembled instructions: assemble the program (F3) first, then set them.",
+                );
                 self.note(ctx, NoteKind::Warning, "Assemble the program (F3) before setting breakpoints.");
                 return;
+            } else if !self.shell.stale_warned {
+                self.shell.stale_warned = true;
+                self.log.push(
+                    LogKind::Warning,
+                    "The source changed since it was assembled, so breakpoints use the old line numbers. \
+                     Press F3 to assemble your changes.",
+                );
             }
         }
         let Some(program) = self.machine.program.clone() else { return };
         match program.first_address_for_line(loc) {
-            Some(addr) => {
-                self.toggle_breakpoint(ctx, addr);
-                if self.doc.needs_assemble() && !self.shell.stale_warned {
-                    self.shell.stale_warned = true;
-                    self.log.push(
-                        LogKind::Warning,
-                        "The source changed since it was assembled, so breakpoints use the old line numbers. \
-                         Press F3 to assemble your changes.",
-                    );
-                }
+            Some(addr) => self.toggle_breakpoint(ctx, addr),
+            None => {
+                let text = reports::no_code_on_line(loc.line);
+                self.log.push_at(LogKind::Info, text.clone(), loc);
+                self.note(ctx, NoteKind::Info, text);
             }
-            None => self.note(ctx, NoteKind::Warning, reports::no_code_on_line(loc.line)),
         }
     }
 
-    /// F9: the editor's cursor line when the editor has focus, else the current instruction.
+    /// F9: the editor's cursor line when the Editor tab is showing and has a
+    /// cursor, else the current instruction.
     fn toggle_breakpoint_here(&mut self, ctx: &egui::Context) {
-        let editor_focused =
-            self.shell.editor_text_id.is_some() && ctx.memory(|m| m.focused()) == self.shell.editor_text_id;
-        if editor_focused && let Some((line, _)) = self.editor_cursor(ctx) {
+        if docking::is_active(&self.dock, Tab::Editor)
+            && let Some((line, _)) = self.editor_cursor()
+        {
             self.toggle_breakpoint_at_line(ctx, SourceLoc::new(0, line));
             return;
         }
+        // The Text Segment panel does not expose its selected row, so use the PC.
         if self.machine.program.is_some() {
             self.toggle_breakpoint(ctx, self.machine.cpu.pc);
         } else {
@@ -863,8 +873,9 @@ impl MipsApp {
         }
     }
 
+    /// Run › Run to cursor: run until the first instruction of the editor's cursor line.
     fn run_to_cursor(&mut self, ctx: &egui::Context) {
-        let Some((line, _)) = self.editor_cursor(ctx) else {
+        let Some((line, _)) = self.editor_cursor() else {
             self.note(ctx, NoteKind::Warning, "Click on a line in the editor first.");
             return;
         };
@@ -873,7 +884,7 @@ impl MipsApp {
         }
         let addr = self.machine.program.as_ref().and_then(|p| p.first_address_for_line(SourceLoc::new(0, line)));
         match addr {
-            Some(addr) => self.start_run(ctx, Some(addr)),
+            Some(addr) => self.actions.push(Action::RunTo(addr)),
             None => self.note(ctx, NoteKind::Warning, format!("Line {line} has no instruction to run to.")),
         }
     }
@@ -895,7 +906,12 @@ impl MipsApp {
             self.note(ctx, NoteKind::Warning, "The program is waiting for an answer in its dialog window.");
             return;
         }
-        self.machine.push_input(&files::input_for_request(request.as_ref(), text));
+        // read_char takes the text exactly as typed; line reads get a newline.
+        let input = files::input_for_request(request.as_ref(), text);
+        if input.is_empty() {
+            return;
+        }
+        self.machine.push_input(&input);
         self.resume_after_input(ctx);
     }
 
@@ -927,7 +943,8 @@ impl MipsApp {
             self.run.last_burst = burst.executed;
         }
         match burst.outcome {
-            RunOutcome::Budget | RunOutcome::Sleep(_) | RunOutcome::NeedsInput => {}
+            RunOutcome::Budget | RunOutcome::Sleep(_) => {}
+            RunOutcome::NeedsInput => self.announce_input_wait(ctx),
             RunOutcome::Breakpoint(addr) => {
                 self.stop_running();
                 let at = self.describe_pc(addr);
@@ -997,74 +1014,49 @@ impl MipsApp {
         }
     }
 
-    /// Focus the Console when the program starts waiting for console input.
+    /// Bring the Console to the front and put the keyboard focus in its input line.
+    fn focus_console_input(&mut self, ctx: &egui::Context) {
+        docking::focus(&mut self.dock, Tab::Console);
+        ctx.memory_mut(|m| m.request_focus(console::ConsolePanel::input_id()));
+    }
+
+    /// The program just blocked on input (a step or run returned `NeedsInput`):
+    /// for a console read, focus the Console's input line and say what is
+    /// expected (once per wait). Dialog requests show their own window.
+    fn announce_input_wait(&mut self, ctx: &egui::Context) {
+        let Some(req) = self.machine.pending_request().cloned() else { return };
+        if req.is_console() {
+            self.focus_console_input(ctx);
+            if !self.shell.was_waiting {
+                self.note(ctx, NoteKind::Warning, reports::input_wait_note(&req));
+            }
+        }
+        self.shell.was_waiting = true;
+    }
+
+    /// Announce a wait that started some other way (once).
     fn track_waiting(&mut self, ctx: &egui::Context) {
-        let request = self.machine.pending_request().cloned();
-        let waiting = request.is_some();
-        if waiting
-            && !self.shell.was_waiting
-            && let Some(req) = request.filter(|r| r.is_console())
-        {
-            docking::focus(&mut self.dock, Tab::Console);
-            self.note(ctx, NoteKind::Warning, reports::input_wait_note(&req));
+        let waiting = self.machine.pending_request().is_some();
+        if waiting && !self.shell.was_waiting {
+            self.announce_input_wait(ctx);
         }
         self.shell.was_waiting = waiting;
     }
 
     // ------------------------------------------------------------ editor integration
 
-    /// Line and column of the editor's text cursor, if known.
-    fn editor_cursor(&mut self, ctx: &egui::Context) -> Option<(u32, u32)> {
-        let id = self.shell.editor_text_id?;
-        let state = egui::TextEdit::load_state(ctx, id)?;
-        let index = state.cursor.char_range()?.primary.index.0;
-        let key = (self.doc.revision, index);
-        if let Some((k, v)) = self.shell.cursor_cache
-            && k == key
-        {
-            return Some(v);
-        }
-        let value = files::line_col_at_char(&self.doc.text, index);
-        self.shell.cursor_cache = Some((key, value));
-        Some(value)
+    /// 1-based line and column of the editor's text cursor, once known.
+    fn editor_cursor(&self) -> Option<(u32, u32)> {
+        let (line, col) = self.panels.editor.cursor_line_col()?;
+        let clamp = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        Some((clamp(line), clamp(col)))
     }
 
-    /// Remember the editor's text widget once it has keyboard focus.
-    fn track_editor_focus(&mut self, ctx: &egui::Context) {
-        let Some(id) = ctx.memory(|m| m.focused()) else { return };
-        if Some(id) == self.shell.editor_text_id || egui::TextEdit::load_state(ctx, id).is_none() {
-            return;
-        }
-        let (Some((rect, layer)), Some(resp)) = (self.shell.editor_area, ctx.read_response(id)) else { return };
-        if resp.layer_id == layer && rect.intersects(resp.rect) {
-            self.shell.editor_text_id = Some(id);
-            self.shell.cursor_cache = None;
-        }
-    }
-
-    /// Forward an Edit-menu command to the editor as its keyboard shortcut.
-    fn editor_command(&mut self, ctx: &egui::Context, cmd: EditorCommand) {
+    /// Forward an Edit-menu command to the editor. The editor carries it out
+    /// the next time it is drawn, so bring its tab to the front.
+    fn editor_command(&mut self, cmd: EditorCommand) {
         docking::focus(&mut self.dock, Tab::Editor);
-        match self.shell.editor_text_id {
-            Some(id) => ctx.memory_mut(|m| m.request_focus(id)),
-            None if cmd.needs_text_focus() => {
-                self.note(ctx, NoteKind::Info, "Click in the editor first, then try again.");
-                return;
-            }
-            None => {}
-        }
-        let sc = cmd.shortcut();
-        let modifiers = shortcuts::command_modifiers(ctx.os() == egui::os::OperatingSystem::Mac);
-        for pressed in [true, false] {
-            self.shell.synthetic.push(egui::Event::Key {
-                key: sc.logical_key,
-                physical_key: Some(sc.logical_key),
-                pressed,
-                repeat: false,
-                modifiers,
-            });
-        }
-        ctx.request_repaint();
+        self.panels.editor.request(cmd.request());
     }
 
     // ------------------------------------------------------------ commands & actions
@@ -1128,6 +1120,7 @@ impl MipsApp {
             .as_ref()
             .and_then(|p| p.files.get(loc.file as usize))
             .map(|f| f.name.clone())
+            .or_else(|| self.shell.file_names.get(loc.file as usize).cloned())
             .unwrap_or_else(|| "an included file".to_string());
         self.note(
             ctx,
@@ -1152,7 +1145,7 @@ impl MipsApp {
                 ShellWindow::Shortcuts => self.shell.show_shortcuts = true,
                 ShellWindow::Welcome => self.shell.show_welcome = true,
             },
-            Command::Editor(cmd) => self.editor_command(ctx, cmd),
+            Command::Editor(cmd) => self.editor_command(cmd),
             Command::ToggleBreakpointHere => self.toggle_breakpoint_here(ctx),
             Command::RunToCursor => self.run_to_cursor(ctx),
             Command::SetTheme(theme) => self.settings.theme = theme,
@@ -1331,7 +1324,7 @@ impl MipsApp {
             delay_slots: self.settings.machine.delay_slots,
             speed: self.settings.run_speed,
             status,
-            cursor_known: self.shell.editor_text_id.is_some(),
+            cursor_known: self.editor_cursor().is_some(),
         }
     }
 
@@ -1344,26 +1337,20 @@ impl MipsApp {
         StatusBarInfo {
             kind: Some(state.status),
             pc: loaded.then_some(self.machine.cpu.pc),
-            instruction: if loaded {
-                status_bar::current_instruction_text(&self.machine, self.settings.reg_names)
-            } else {
-                None
-            },
+            instruction: status_bar::pc_instruction(&self.machine, self.settings.reg_names),
             executed: self.machine.stats.instructions,
             history: self.machine.history.len(),
             history_limit: self.machine.history.limit(),
             file_title: self.display_title(),
-            cursor: self.editor_cursor(ctx),
+            cursor: self.editor_cursor(),
             note: self.shell.note.clone(),
         }
     }
 
     fn show_dock(&mut self, ui: &mut egui::Ui) {
-        self.shell.editor_area = None;
         let style = Style::from_egui(ui.style().as_ref());
         let mut viewer = Viewer {
             panels: &mut self.panels,
-            editor_area: &mut self.shell.editor_area,
             cx: PanelCtx {
                 machine: &mut self.machine,
                 doc: &mut self.doc,
@@ -1444,7 +1431,6 @@ impl MipsApp {
 /// Draws each dock tab with its panel.
 struct Viewer<'a> {
     panels: &'a mut Panels,
-    editor_area: &'a mut Option<(Rect, LayerId)>,
     cx: PanelCtx<'a>,
 }
 
@@ -1463,10 +1449,7 @@ impl TabViewer for Viewer<'_> {
         let cx = &mut self.cx;
         let p = &mut *self.panels;
         match tab {
-            Tab::Editor => {
-                *self.editor_area = Some((ui.max_rect(), ui.layer_id()));
-                p.editor.ui(ui, cx)
-            }
+            Tab::Editor => p.editor.ui(ui, cx),
             Tab::TextSegment => p.text_segment.ui(ui, cx),
             Tab::Inspector => p.inspector.ui(ui, cx),
             Tab::Registers => p.registers.ui(ui, cx),
@@ -1517,7 +1500,6 @@ impl eframe::App for MipsApp {
         self.show_dock(ui);
         self.show_windows(&ctx, frame);
         self.paint_drop_hint(&ctx);
-        self.track_editor_focus(&ctx);
 
         self.process(&ctx, frame);
         self.apply_settings_changes(&ctx, &settings_before);
@@ -1534,16 +1516,13 @@ impl eframe::App for MipsApp {
         );
         persist::save(storage, &self.settings, &self.dock, &session);
     }
-
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        raw_input.events.append(&mut self.shell.synthetic);
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{Pos2, Vec2};
+    use eframe::egui::{Pos2, Rect, Vec2};
+    use mips_core::IoRequest;
 
     /// A headless app plus the context and frame to drive it.
     struct Harness {
@@ -1591,6 +1570,35 @@ mod tests {
 
     struct FrameOut {
         commands: Vec<egui::ViewportCommand>,
+    }
+
+    /// Lines: 1 `.text`, 2 `main: li`, 3 `addi`, 4 comment, 5 `li $v0, 10`, 6 `syscall`.
+    const PROGRAM: &str = "        .text\nmain:   li $t0, 5\n        addi $t0, $t0, 1\n        # nothing to run here\n        \
+                           li $v0, 10\n        syscall\n";
+
+    impl Harness {
+        /// An app editing `src` (not assembled yet), with the welcome window closed.
+        fn with_source(src: &str) -> Self {
+            let mut h = Self::new();
+            h.app.shell.show_welcome = false;
+            h.app.shell.example_name = None;
+            h.app.doc = Document::new(src.to_string(), None);
+            h.frame();
+            h
+        }
+
+        /// Queue an action and run the frame that handles it.
+        fn act(&mut self, action: Action) {
+            self.app.actions.push(action);
+            self.frame();
+        }
+
+        /// Put the editor's text cursor on a line (as clicking a message does).
+        fn put_cursor_on_line(&mut self, line: u32) {
+            self.act(Action::GotoSource(SourceLoc::new(0, line)));
+            self.frames(2);
+            assert_eq!(self.app.editor_cursor().map(|(l, _)| l), Some(line), "editor cursor placed");
+        }
     }
 
     fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
@@ -1705,19 +1713,338 @@ mod tests {
     }
 
     #[test]
-    fn edit_menu_injects_editor_shortcuts() {
-        let mut h = Harness::new();
-        h.app.shell.commands.push(Command::Editor(EditorCommand::Find));
+    fn edit_menu_commands_are_editor_requests() {
+        let mut h = Harness::with_source("nop\nnop\n");
+        // Behind the Text Segment the editor is not drawn: the command brings it to the front.
+        docking::focus(&mut h.app.dock, Tab::TextSegment);
         h.frame();
-        assert_eq!(h.app.shell.synthetic.len(), 2, "press and release queued");
+        h.app.shell.commands.push(Command::Editor(EditorCommand::ToggleComment));
         h.frame();
-        assert!(h.app.shell.synthetic.is_empty(), "delivered at the start of the next frame");
-        // Undo needs a focused editor; without one the user gets a hint instead.
-        h.app.shell.note = None;
+        assert!(docking::is_active(&h.app.dock, Tab::Editor));
+        h.frame();
+        assert_eq!(h.app.doc.text, "# nop\nnop\n", "carried out by the editor, without key injection");
+        assert!(h.app.doc.dirty);
         h.app.shell.commands.push(Command::Editor(EditorCommand::Undo));
+        h.frames(2);
+        assert_eq!(h.app.doc.text, "nop\nnop\n");
+        h.app.shell.commands.push(Command::Editor(EditorCommand::Redo));
+        h.frames(2);
+        assert_eq!(h.app.doc.text, "# nop\nnop\n");
+        // Find / Go to line open the editor's bars, whose field takes the keyboard focus.
+        for cmd in [EditorCommand::Find, EditorCommand::Replace, EditorCommand::GotoLine] {
+            h.ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+            docking::focus(&mut h.app.dock, Tab::TextSegment);
+            h.frame();
+            h.app.shell.commands.push(Command::Editor(cmd));
+            h.frames(3);
+            assert!(docking::is_active(&h.app.dock, Tab::Editor), "{cmd:?}");
+            assert!(h.ctx.memory(|m| m.focused()).is_some(), "{cmd:?} focuses its bar");
+        }
+    }
+
+    #[test]
+    fn editor_shortcuts_are_left_for_the_editor() {
+        let mut h = Harness::with_source(PROGRAM);
+        h.put_cursor_on_line(3);
+        let editor_text = h.ctx.memory(|m| m.focused());
+        assert!(editor_text.is_some(), "the editor has the keyboard focus");
+        // Ctrl+F is not swallowed by the shell: the editor opens its find bar.
+        h.frame_with(vec![key(egui::Key::F, egui::Modifiers::COMMAND)], |_| {});
+        h.frames(2);
+        let focused = h.ctx.memory(|m| m.focused());
+        assert!(focused.is_some() && focused != editor_text, "the find field took the focus");
+        // Ctrl+/ toggles the comment on the cursor line.
+        h.put_cursor_on_line(3);
+        h.frame_with(vec![key(egui::Key::Slash, egui::Modifiers::COMMAND)], |_| {});
+        assert_eq!(h.app.doc.text.lines().nth(2).map(str::trim_start), Some("# addi $t0, $t0, 1"));
+    }
+
+    #[test]
+    fn status_bar_shows_the_editor_cursor() {
+        let mut h = Harness::with_source(PROGRAM);
+        let (ctx, now) = (h.ctx.clone(), Instant::now());
+        let state = h.app.ui_state(now);
+        assert!(!state.cursor_known);
+        assert_eq!(h.app.status_info(&ctx, &state).cursor, None);
+        h.put_cursor_on_line(5);
+        let state = h.app.ui_state(now);
+        assert!(state.cursor_known, "Run to cursor becomes available");
+        let (line, col) = h.app.status_info(&ctx, &state).cursor.expect("cursor shown");
+        assert_eq!(line, 5);
+        assert_eq!(Some((line as usize, col as usize)), h.app.panels.editor.cursor_line_col());
+    }
+
+    #[test]
+    fn f9_toggles_the_editor_line_or_the_pc() {
+        let mut h = Harness::with_source(PROGRAM);
+        h.put_cursor_on_line(3);
+        h.frame_with(vec![key(egui::Key::F9, egui::Modifiers::NONE)], |_| {});
+        // Assembled automatically, then the breakpoint goes on line 3's instruction.
+        let program = h.app.machine.program.clone().expect("assembled for the breakpoint");
+        let line3 = program.first_address_for_line(SourceLoc::new(0, 3)).unwrap();
+        assert_eq!(h.app.machine.breakpoints.iter().copied().collect::<Vec<_>>(), vec![line3]);
+        // Again: removed.
+        h.frame_with(vec![key(egui::Key::F9, egui::Modifiers::NONE)], |_| {});
+        assert!(h.app.machine.breakpoints.is_empty());
+        // With the Text Segment in front, F9 toggles the current instruction.
+        docking::focus(&mut h.app.dock, Tab::TextSegment);
         h.frame();
-        assert!(h.app.shell.synthetic.is_empty());
-        assert!(h.app.shell.note.is_some());
+        h.frame_with(vec![key(egui::Key::F9, egui::Modifiers::NONE)], |_| {});
+        let pc = h.app.machine.cpu.pc;
+        assert_ne!(pc, line3);
+        assert_eq!(h.app.machine.breakpoints.iter().copied().collect::<Vec<_>>(), vec![pc]);
+    }
+
+    #[test]
+    fn run_to_cursor_stops_at_the_cursor_line() {
+        let mut h = Harness::with_source(PROGRAM);
+        h.app.settings.run_speed = 0;
+        h.put_cursor_on_line(5);
+        h.app.shell.commands.push(Command::RunToCursor);
+        h.frames(4);
+        let program = h.app.machine.program.clone().expect("assembled to run");
+        let target = program.first_address_for_line(SourceLoc::new(0, 5)).unwrap();
+        assert!(!h.app.run.running);
+        assert_eq!(h.app.machine.cpu.pc, target);
+        assert_eq!(h.app.machine.status, Status::Ready);
+        assert!(h.app.machine.breakpoints.is_empty(), "the temporary breakpoint is gone");
+        // A line without an instruction is explained instead.
+        h.app.shell.note = None;
+        h.put_cursor_on_line(4);
+        h.app.shell.commands.push(Command::RunToCursor);
+        h.frame();
+        assert!(!h.app.run.running);
+        assert!(h.app.shell.note.as_ref().is_some_and(|n| n.text.contains("Line 4 has no instruction")));
+    }
+
+    #[test]
+    fn line_breakpoints_assemble_first_and_explain_empty_lines() {
+        let mut h = Harness::with_source(PROGRAM);
+        assert!(h.app.machine.program.is_none());
+        h.act(Action::ToggleBreakpointAtLine(SourceLoc::new(0, 3)));
+        let program = h.app.machine.program.clone().expect("assembled automatically");
+        assert_eq!(h.app.doc.assembled_revision, Some(h.app.doc.revision));
+        let line3 = program.first_address_for_line(SourceLoc::new(0, 3)).unwrap();
+        assert!(h.app.machine.breakpoints.contains(&line3));
+        // A comment line has no instruction: a friendly message, no breakpoint.
+        h.act(Action::ToggleBreakpointAtLine(SourceLoc::new(0, 4)));
+        assert_eq!(h.app.machine.breakpoints.len(), 1);
+        let msg = "Line 4 has no instruction - breakpoints go on instructions, not labels, comments or directives.";
+        let entry = h.app.log.entries.iter().find(|e| e.text == msg).expect("explained in Messages");
+        assert_eq!(entry.kind, LogKind::Info);
+        assert_eq!(entry.loc, Some(SourceLoc::new(0, 4)));
+        // After an edit the program is reassembled first, so the new line numbers count.
+        h.app.doc.text.insert_str(0, "# header\n");
+        h.app.doc.mark_edited();
+        h.act(Action::ToggleBreakpointAtLine(SourceLoc::new(0, 6)));
+        assert_eq!(h.app.doc.assembled_revision, Some(h.app.doc.revision));
+        let program = h.app.machine.program.clone().unwrap();
+        let line6 = program.first_address_for_line(SourceLoc::new(0, 6)).unwrap();
+        assert_eq!(program.text_at(line6).map(|e| e.source.as_str()), Some("li $v0, 10"));
+        assert!(h.app.machine.breakpoints.contains(&line6));
+        // Without auto-assemble and without a program, it only explains.
+        let mut h = Harness::with_source(PROGRAM);
+        h.app.settings.auto_assemble = false;
+        h.act(Action::ToggleBreakpointAtLine(SourceLoc::new(0, 3)));
+        assert!(h.app.machine.program.is_none() && h.app.machine.breakpoints.is_empty());
+        assert!(h.app.log.entries.iter().any(|e| e.kind == LogKind::Info && e.text.contains("assemble the program")));
+    }
+
+    #[test]
+    fn loading_resetting_and_unloading_forget_change_highlights() {
+        const SRC: &str = "        .data\nx:      .word 0\n        .text\nmain:   li $t0, 7\n        sw $t0, x\n        \
+                           li $v0, 10\n        syscall\n";
+        let fresh = |h: &Harness| {
+            assert_eq!(h.app.run.prev_cpu, h.app.machine.cpu, "no register shows as changed");
+            assert!(h.app.run.recent_writes.is_empty(), "no memory shows as written");
+        };
+        let mut h = Harness::with_source(SRC);
+        h.act(Action::Assemble);
+        fresh(&h);
+        let step_until_written = |h: &mut Harness| {
+            // li, then the two words of the sw pseudo-instruction.
+            for _ in 0..3 {
+                h.act(Action::Step);
+            }
+            assert!(!h.app.run.recent_writes.is_empty(), "the sw wrote memory");
+            assert_ne!(h.app.run.prev_cpu, h.app.machine.cpu);
+        };
+        step_until_written(&mut h);
+        h.act(Action::Reset);
+        fresh(&h);
+        step_until_written(&mut h);
+        h.act(Action::Assemble);
+        fresh(&h);
+        step_until_written(&mut h);
+        h.app.doc.text = "this is not assembly\n".into();
+        h.app.doc.mark_edited();
+        h.act(Action::Assemble);
+        assert_eq!(h.app.machine.status, Status::Idle, "unloaded after the failed assembly");
+        fresh(&h);
+        h.app.doc = Document::new(SRC.into(), None);
+        h.act(Action::Assemble);
+        step_until_written(&mut h);
+        h.act(Action::NewFile);
+        assert_eq!(h.app.machine.status, Status::Idle);
+        fresh(&h);
+    }
+
+    #[test]
+    fn read_char_input_is_delivered_exactly_as_typed() {
+        const SRC: &str = "main:   li $v0, 12\n        syscall\n        move $t1, $v0\n        li $v0, 12\n        \
+                           syscall\n        move $t2, $v0\n        li $v0, 5\n        syscall\n        move $t3, $v0\n        \
+                           li $v0, 10\n        syscall\n";
+        let mut h = Harness::with_source(SRC);
+        h.app.settings.run_speed = 0;
+        h.act(Action::Run);
+        h.frames(2);
+        assert_eq!(h.app.machine.pending_request(), Some(&IoRequest::ReadChar));
+        // Nothing typed: nothing delivered, still waiting.
+        h.act(Action::SubmitInput(String::new()));
+        assert_eq!(h.app.machine.pending_request(), Some(&IoRequest::ReadChar));
+        assert!(h.app.machine.input.is_empty());
+        h.act(Action::SubmitInput("a".into()));
+        h.frames(2);
+        assert_eq!(h.app.machine.cpu.gpr[9], u32::from(b'a'));
+        // No newline was left behind for the second read_char.
+        assert_eq!(h.app.machine.pending_request(), Some(&IoRequest::ReadChar));
+        assert!(h.app.machine.input.is_empty());
+        h.act(Action::SubmitInput("\n".into()));
+        h.frames(2);
+        assert_eq!(h.app.machine.cpu.gpr[10], u32::from(b'\n'));
+        // Line reads still get their newline.
+        assert_eq!(h.app.machine.pending_request(), Some(&IoRequest::ReadInt));
+        h.act(Action::SubmitInput("42".into()));
+        h.frames(2);
+        assert_eq!(h.app.machine.cpu.gpr[11], 42);
+        assert_eq!(h.app.machine.status, Status::Halted(Halt::Exited { code: 0 }));
+    }
+
+    #[test]
+    fn console_reads_focus_the_console_input() {
+        const SRC: &str = "main:   li $v0, 5\n        syscall\n        li $v0, 10\n        syscall\n";
+        let input_id = console::ConsolePanel::input_id();
+        // Stepping into the read.
+        let mut h = Harness::with_source(SRC);
+        h.act(Action::Assemble);
+        docking::focus(&mut h.app.dock, Tab::Messages);
+        h.frame();
+        h.act(Action::Step);
+        assert!(!docking::is_active(&h.app.dock, Tab::Console));
+        h.act(Action::Step);
+        assert_eq!(h.app.machine.pending_request(), Some(&IoRequest::ReadInt));
+        assert!(docking::is_active(&h.app.dock, Tab::Console));
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(input_id), "focus requested by the shell");
+        h.frame();
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(input_id));
+        assert!(h.app.shell.note.as_ref().is_some_and(|n| n.text.contains("enter an integer")));
+        // Running into the read.
+        let mut h = Harness::with_source(SRC);
+        h.app.settings.run_speed = 0;
+        docking::focus(&mut h.app.dock, Tab::Pipeline);
+        h.act(Action::Run);
+        h.frames(2);
+        assert_eq!(h.app.machine.pending_request(), Some(&IoRequest::ReadInt));
+        assert!(docking::is_active(&h.app.dock, Tab::Console));
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(input_id));
+    }
+
+    #[test]
+    fn assembly_errors_name_included_files() {
+        let dir = std::env::temp_dir().join(format!("mips-gui-include-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("lib.asm"), "# helpers\n        bogus $t0\n").unwrap();
+        let main = dir.join("main.asm");
+        let src = "        .include \"lib.asm\"\n        .text\nmain:   nop\n";
+        std::fs::write(&main, src).unwrap();
+        let mut h = Harness::new();
+        h.app.shell.show_welcome = false;
+        h.app.doc = Document::new(src.into(), Some(main));
+        h.act(Action::Assemble);
+        assert!(h.app.machine.program.is_none());
+        let entry = h
+            .app
+            .log
+            .entries
+            .iter()
+            .find(|e| e.kind == LogKind::Error && e.loc.is_some_and(|l| l.file != 0))
+            .expect("an error in the included file");
+        assert!(entry.text.starts_with("lib.asm:2"), "{}", entry.text);
+        // Jumping to it names the file too.
+        let loc = entry.loc.unwrap();
+        h.act(Action::GotoSource(loc));
+        assert!(h.app.shell.note.as_ref().is_some_and(|n| n.text.contains("lib.asm")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn status_bar_says_when_the_program_has_ended() {
+        let mut h = Harness::with_source(PROGRAM);
+        let ctx = h.ctx.clone();
+        h.app.settings.run_speed = 0;
+        h.act(Action::Assemble);
+        let state = h.app.ui_state(Instant::now());
+        let info = h.app.status_info(&ctx, &state);
+        assert!(matches!(&info.instruction, Some(status_bar::PcInstruction::Code(t)) if t.starts_with("addiu")));
+        h.act(Action::Run);
+        h.frames(2);
+        assert_eq!(h.app.machine.status, Status::Halted(Halt::Exited { code: 0 }));
+        let state = h.app.ui_state(Instant::now());
+        let info = h.app.status_info(&ctx, &state);
+        assert_eq!(info.instruction, Some(status_bar::PcInstruction::EndOfProgram));
+    }
+
+    #[test]
+    fn navigation_actions_focus_the_right_tab_and_fill_nav() {
+        let mut h = Harness::with_source(PROGRAM);
+        let (ctx, frame) = (h.ctx.clone(), eframe::Frame::_new_kittest());
+        let act = |h: &mut Harness, action: Action| h.app.handle_action(&ctx, &frame, action);
+        act(&mut h, Action::Focus(Tab::Inspector));
+        assert!(docking::is_active(&h.app.dock, Tab::Inspector));
+        act(&mut h, Action::ShowInText(0x0040_0004));
+        assert!(docking::is_active(&h.app.dock, Tab::TextSegment));
+        assert_eq!(h.app.nav.text_addr, Some(0x0040_0004));
+        act(&mut h, Action::ShowInMemory(0x1001_0000));
+        assert!(docking::is_active(&h.app.dock, Tab::Memory));
+        assert_eq!(h.app.nav.memory_addr, Some(0x1001_0000));
+        let target = RefTarget::Topic("getting-started".into());
+        act(&mut h, Action::ShowReference(target.clone()));
+        assert!(docking::is_active(&h.app.dock, Tab::Reference));
+        assert_eq!(h.app.nav.reference, Some(target));
+        act(&mut h, Action::GotoSource(SourceLoc::new(0, 3)));
+        assert!(docking::is_active(&h.app.dock, Tab::Editor));
+        assert_eq!(h.app.nav.editor_line, Some(SourceLoc::new(0, 3)));
+        // The shell never pins the Inspector: it keeps following the PC.
+        for action in [Action::Assemble, Action::Step, Action::Step, Action::Reset, Action::StepBack] {
+            act(&mut h, action);
+        }
+        assert!(h.app.machine.program.is_some());
+        assert_eq!(h.app.nav.inspect_addr, None);
+    }
+
+    #[test]
+    fn panels_manage_their_own_scrolling() {
+        let mut h = Harness::new();
+        let app = &mut h.app;
+        let viewer = Viewer {
+            panels: &mut app.panels,
+            cx: PanelCtx {
+                machine: &mut app.machine,
+                doc: &mut app.doc,
+                settings: &mut app.settings,
+                log: &mut app.log,
+                run: &app.run,
+                nav: &mut app.nav,
+                actions: &mut app.actions,
+            },
+        };
+        for tab in Tab::ALL {
+            assert_eq!(viewer.scroll_bars(&tab), [false, false], "{tab:?}");
+        }
     }
 
     #[test]

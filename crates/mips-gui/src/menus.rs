@@ -143,13 +143,7 @@ fn edit_menu(ui: &mut egui::Ui, out: &mut Vec<Command>) {
             if i == 2 || i == 5 {
                 ui.separator();
             }
-            let resp = item(ui, true, cmd.label(), Some(&cmd.shortcut()));
-            let resp = if cmd.needs_text_focus() {
-                resp.on_hover_text("Acts on the editor (click in the editor first if nothing happens).")
-            } else {
-                resp
-            };
-            if resp.clicked() {
+            if item(ui, true, cmd.label(), Some(&cmd.shortcut())).on_hover_text(cmd.tooltip()).clicked() {
                 out.push(Command::Editor(cmd));
             }
         }
@@ -189,8 +183,8 @@ fn run_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
         ui.separator();
         if item(ui, true, "Toggle Breakpoint", Some(&shortcuts::TOGGLE_BREAKPOINT))
             .on_hover_text(
-                "Toggle a breakpoint on the editor's cursor line (when the editor has focus), otherwise on \
-                 the current instruction.",
+                "Toggle a breakpoint on the line with the editor's text cursor (when the Editor tab is \
+                 showing), otherwise on the current instruction (the PC).",
             )
             .clicked()
         {

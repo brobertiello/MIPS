@@ -9,6 +9,12 @@ pub fn is_open(dock: &DockState<Tab>, tab: Tab) -> bool {
     dock.find_tab(&tab).is_some()
 }
 
+/// Whether `tab` is open and the front (active) tab of its tab group, i.e. it
+/// is being drawn.
+pub fn is_active(dock: &DockState<Tab>, tab: Tab) -> bool {
+    dock.find_tab(&tab).is_some_and(|path| dock.leaf(path.node_path()).is_ok_and(|leaf| leaf.active == path.tab))
+}
+
 /// Bring `tab` to the front of its tab group and focus that group,
 /// re-opening it first if it was closed.
 pub fn focus(dock: &mut DockState<Tab>, tab: Tab) {
@@ -108,6 +114,18 @@ mod tests {
         let leaf = dock.leaf(path.node_path()).unwrap();
         assert_eq!(leaf.tabs()[leaf.active.0], Tab::TextSegment);
         assert_eq!(dock.focused_leaf(), Some(path.node_path()));
+    }
+
+    #[test]
+    fn active_tabs() {
+        let mut dock = default_layout();
+        // The first tab of every group is in front by default.
+        assert!(is_active(&dock, Tab::Editor) && is_active(&dock, Tab::Registers));
+        assert!(!is_active(&dock, Tab::TextSegment));
+        focus(&mut dock, Tab::TextSegment);
+        assert!(is_active(&dock, Tab::TextSegment) && !is_active(&dock, Tab::Editor));
+        close(&mut dock, Tab::Editor);
+        assert!(!is_active(&dock, Tab::Editor));
     }
 
     #[test]

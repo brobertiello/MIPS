@@ -3,6 +3,7 @@
 //! are currently available.
 
 use crate::export::ExportKind;
+use crate::panels::editor::EditorRequest;
 use crate::panels::{Action, Tab};
 use crate::settings::ThemePref;
 use crate::shortcuts;
@@ -96,10 +97,30 @@ impl EditorCommand {
         }
     }
 
-    /// Whether the command acts on the text the editor is focused on
-    /// (undo/redo/comment) rather than opening one of the editor's bars.
-    pub fn needs_text_focus(self) -> bool {
-        matches!(self, EditorCommand::Undo | EditorCommand::Redo | EditorCommand::ToggleComment)
+    /// Menu tooltip.
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            EditorCommand::Undo => "Undo the last edit in the editor.",
+            EditorCommand::Redo => "Redo the last edit you undid in the editor.",
+            EditorCommand::Find => "Find text in the source (opens the editor's find bar).",
+            EditorCommand::Replace => "Find and replace text in the source.",
+            EditorCommand::GotoLine => "Jump to a line number in the editor.",
+            EditorCommand::ToggleComment => {
+                "Comment out the selected lines (or the line with the text cursor) with #, or uncomment them."
+            }
+        }
+    }
+
+    /// The request the editor panel carries out for this command.
+    pub fn request(self) -> EditorRequest {
+        match self {
+            EditorCommand::Undo => EditorRequest::Undo,
+            EditorCommand::Redo => EditorRequest::Redo,
+            EditorCommand::Find => EditorRequest::Find,
+            EditorCommand::Replace => EditorRequest::Replace,
+            EditorCommand::GotoLine => EditorRequest::GotoLine,
+            EditorCommand::ToggleComment => EditorRequest::ToggleComment,
+        }
     }
 }
 
@@ -293,13 +314,24 @@ mod tests {
     }
 
     #[test]
-    fn editor_commands_map_to_editor_shortcuts() {
+    fn editor_commands_map_to_editor_shortcuts_and_requests() {
         assert_eq!(EditorCommand::Find.shortcut(), shortcuts::FIND);
         assert_eq!(EditorCommand::ToggleComment.shortcut(), shortcuts::TOGGLE_COMMENT);
-        assert!(EditorCommand::Undo.needs_text_focus());
-        assert!(!EditorCommand::GotoLine.needs_text_focus());
+        let expected = [
+            (EditorCommand::Undo, EditorRequest::Undo),
+            (EditorCommand::Redo, EditorRequest::Redo),
+            (EditorCommand::Find, EditorRequest::Find),
+            (EditorCommand::Replace, EditorRequest::Replace),
+            (EditorCommand::GotoLine, EditorRequest::GotoLine),
+            (EditorCommand::ToggleComment, EditorRequest::ToggleComment),
+        ];
+        assert_eq!(expected.len(), EditorCommand::ALL.len());
+        for (cmd, req) in expected {
+            assert_eq!(cmd.request(), req, "{cmd:?}");
+        }
         for c in EditorCommand::ALL {
             assert!(!c.label().is_empty());
+            assert!(!c.tooltip().is_empty());
         }
     }
 }

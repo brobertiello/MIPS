@@ -134,119 +134,15 @@ pub fn describe_io_error(e: &io::Error) -> String {
     }
 }
 
-/// Best-effort reconstruction of `Program::files` names when assembly fails
-/// (the error list carries only file indices): the main file followed by
-/// every `.include`d file in the order it is first encountered, depth first.
-/// `read` loads an included file's text (relative paths resolve against the
-/// including file's directory, or `base_dir` for the main file).
-pub fn include_file_names(
-    main_name: &str,
-    source: &str,
-    base_dir: Option<&Path>,
-    read: &dyn Fn(&Path) -> Option<String>,
-) -> Vec<String> {
-    fn walk(
-        source: &str,
-        dir: Option<&Path>,
-        read: &dyn Fn(&Path) -> Option<String>,
-        out: &mut Vec<String>,
-        stack: &mut Vec<PathBuf>,
-    ) {
-        for line in source.lines() {
-            let Some(target) = include_target(line) else { continue };
-            let path = match dir {
-                Some(d) if Path::new(&target).is_relative() => d.join(&target),
-                _ => PathBuf::from(&target),
-            };
-            out.push(display_name(Path::new(&target)));
-            if stack.len() >= 16 || stack.contains(&path) || out.len() > 256 {
-                continue;
-            }
-            if let Some(text) = read(&path) {
-                stack.push(path.clone());
-                walk(&text, path.parent(), read, out, stack);
-                stack.pop();
-            }
-        }
-    }
-    let mut out = vec![main_name.to_string()];
-    walk(source, base_dir, read, &mut out, &mut Vec::new());
-    out
-}
-
-/// The quoted file name of an `.include "file"` statement on this line.
-pub fn include_target(line: &str) -> Option<String> {
-    let code = strip_comment(line);
-    let mut rest = code.trim_start();
-    // Skip any labels before the directive.
-    loop {
-        let word_end = rest.find(|c: char| c.is_whitespace() || c == ':' || c == '"').unwrap_or(rest.len());
-        if rest[word_end..].starts_with(':') && word_end > 0 && !rest.starts_with('.') {
-            rest = rest[word_end + 1..].trim_start();
-        } else {
-            break;
-        }
-    }
-    let lower = rest.get(..8)?.to_ascii_lowercase();
-    if lower != ".include" {
-        return None;
-    }
-    let after = rest[8..].trim_start();
-    let inner = after.strip_prefix('"')?;
-    let end = inner.find('"')?;
-    let name = &inner[..end];
-    (!name.is_empty()).then(|| name.to_string())
-}
-
-/// Remove a `#` comment, ignoring `#` inside string and character literals.
-fn strip_comment(line: &str) -> &str {
-    let mut in_str = false;
-    let mut in_char = false;
-    let mut escaped = false;
-    for (i, c) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match c {
-            '\\' if in_str || in_char => escaped = true,
-            '"' if !in_char => in_str = !in_str,
-            '\'' if !in_str => in_char = !in_char,
-            '#' if !in_str && !in_char => return &line[..i],
-            _ => {}
-        }
-    }
-    line
-}
-
-/// 1-based line and column of the character at `char_index` in `text`
-/// (columns count characters). Indices past the end map to the end.
-pub fn line_col_at_char(text: &str, char_index: usize) -> (u32, u32) {
-    let mut line = 1u32;
-    let mut col = 1u32;
-    for (i, c) in text.chars().enumerate() {
-        if i >= char_index {
-            break;
-        }
-        if c == '\n' {
-            line += 1;
-            col = 1;
-        } else {
-            col += 1;
-        }
-    }
-    (line, col)
-}
-
 /// What to append to the input buffer for text submitted in the console.
 ///
 /// A line read gets its newline. When the program is waiting for a single
-/// character (syscall 12) a typed character is delivered on its own, so the
-/// newline is not left behind for the next read; an empty submission means
-/// the user pressed Enter, which delivers `'\n'`.
+/// character (syscall 12) the text is delivered exactly as given: the console
+/// sends each typed key on its own (and `"\n"` for Enter), so no newline is
+/// left behind for the next read.
 pub fn input_for_request(request: Option<&IoRequest>, text: &str) -> String {
     match request {
-        Some(IoRequest::ReadChar) if !text.is_empty() => text.to_string(),
+        Some(IoRequest::ReadChar) => text.to_string(),
         _ => format!("{text}\n"),
     }
 }
@@ -254,7 +150,6 @@ pub fn input_for_request(request: Option<&IoRequest>, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
 
     #[test]
     fn decodes_bom_crlf_and_invalid_utf8() {
@@ -313,54 +208,16 @@ mod tests {
     }
 
     #[test]
-    fn include_targets() {
-        assert_eq!(include_target(".include \"macros.asm\"").as_deref(), Some("macros.asm"));
-        assert_eq!(include_target("   .INCLUDE   \"lib/io.s\"   # helpers").as_deref(), Some("lib/io.s"));
-        assert_eq!(include_target("start: .include \"a.asm\"").as_deref(), Some("a.asm"));
-        assert_eq!(include_target("# .include \"no.asm\""), None);
-        assert_eq!(include_target(".asciiz \"# .include \\\"x\\\"\""), None);
-        assert_eq!(include_target(".include"), None);
-        assert_eq!(include_target(".include \"\""), None);
-        assert_eq!(include_target("li $t0, '#'  # .include \"x\""), None);
-    }
-
-    #[test]
-    fn include_names_depth_first() {
-        let files: HashMap<PathBuf, &str> = [
-            (PathBuf::from("base/a.asm"), ".include \"inner/b.asm\"\nnop\n"),
-            (PathBuf::from("base/inner/b.asm"), "nop\n"),
-            (PathBuf::from("base/c.asm"), ".include \"c.asm\"\n"), // self-include does not loop
-        ]
-        .into_iter()
-        .collect();
-        let read = |p: &Path| files.get(p).map(|s| s.to_string());
-        let src = ".include \"a.asm\"\n.include \"c.asm\"\n.include \"missing.asm\"\n";
-        let names = include_file_names("main.asm", src, Some(Path::new("base")), &read);
-        assert_eq!(names, vec!["main.asm", "a.asm", "b.asm", "c.asm", "c.asm", "missing.asm"]);
-        let names = include_file_names("main.asm", "nop\n", None, &read);
-        assert_eq!(names, vec!["main.asm"]);
-    }
-
-    #[test]
-    fn line_and_column() {
-        let t = "ab\ncde\n\nf";
-        assert_eq!(line_col_at_char(t, 0), (1, 1));
-        assert_eq!(line_col_at_char(t, 2), (1, 3));
-        assert_eq!(line_col_at_char(t, 3), (2, 1));
-        assert_eq!(line_col_at_char(t, 5), (2, 3));
-        assert_eq!(line_col_at_char(t, 7), (3, 1));
-        assert_eq!(line_col_at_char(t, 8), (4, 1));
-        assert_eq!(line_col_at_char(t, 100), (4, 2));
-        assert_eq!(line_col_at_char("é\nx", 2), (2, 1));
-    }
-
-    #[test]
     fn console_input_for_requests() {
         assert_eq!(input_for_request(Some(&IoRequest::ReadInt), "42"), "42\n");
         assert_eq!(input_for_request(None, "typed ahead"), "typed ahead\n");
+        // read_char: exactly what was typed, never an extra newline.
         assert_eq!(input_for_request(Some(&IoRequest::ReadChar), "x"), "x");
-        assert_eq!(input_for_request(Some(&IoRequest::ReadChar), ""), "\n");
+        assert_eq!(input_for_request(Some(&IoRequest::ReadChar), "\n"), "\n");
+        assert_eq!(input_for_request(Some(&IoRequest::ReadChar), "ab"), "ab");
+        assert_eq!(input_for_request(Some(&IoRequest::ReadChar), ""), "");
         assert_eq!(input_for_request(Some(&IoRequest::ReadString { max_len: 8 }), ""), "\n");
+        assert_eq!(input_for_request(Some(&IoRequest::ReadFile), "data"), "data\n");
     }
 
     #[test]
