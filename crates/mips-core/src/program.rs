@@ -92,6 +92,77 @@ pub struct DataChunk {
     pub bytes: Vec<u8>,
 }
 
+/// What a data directive declared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DataKind {
+    Byte,
+    Half,
+    Word,
+    Float,
+    Double,
+    /// `.ascii`: characters, no terminator.
+    Ascii,
+    /// `.asciiz` / `.asciz`: characters followed by a NUL.
+    Asciiz,
+    /// `.space n`: n zero bytes.
+    Space,
+    /// `.extern sym size`.
+    Extern,
+}
+
+impl DataKind {
+    /// Size of one element in bytes (1 for strings and space).
+    pub fn element_size(self) -> u32 {
+        match self {
+            DataKind::Half => 2,
+            DataKind::Word | DataKind::Float => 4,
+            DataKind::Double => 8,
+            _ => 1,
+        }
+    }
+
+    /// The directive that declares this kind, e.g. `.word`.
+    pub fn directive(self) -> &'static str {
+        match self {
+            DataKind::Byte => ".byte",
+            DataKind::Half => ".half",
+            DataKind::Word => ".word",
+            DataKind::Float => ".float",
+            DataKind::Double => ".double",
+            DataKind::Ascii => ".ascii",
+            DataKind::Asciiz => ".asciiz",
+            DataKind::Space => ".space",
+            DataKind::Extern => ".extern",
+        }
+    }
+}
+
+/// One data declaration (a directive statement in a data segment), so views can
+/// show memory "as declared": `.word 1, 2, 3` as three integers, `.asciiz` as a
+/// string, `.double` as doubles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataItem {
+    /// Address of the first byte (after alignment).
+    pub addr: u32,
+    pub kind: DataKind,
+    /// Total size in bytes (for `.asciiz` including every terminating NUL).
+    pub size: u32,
+    /// Labels defined at `addr` for this declaration (may be empty).
+    pub labels: Vec<String>,
+    pub loc: SourceLoc,
+}
+
+impl DataItem {
+    /// Number of elements (`size / element_size`).
+    pub fn count(&self) -> u32 {
+        self.size / self.kind.element_size()
+    }
+
+    pub fn end(&self) -> u32 {
+        self.addr.wrapping_add(self.size)
+    }
+}
+
 /// A label (or `.extern` symbol).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Symbol {
@@ -119,6 +190,9 @@ pub struct Program {
     pub data: Vec<DataChunk>,
     /// Labels, sorted by address then name.
     pub symbols: Vec<Symbol>,
+    /// Every data declaration in `.data`/`.kdata`/`.extern`, sorted by address
+    /// (includes `.space`, which has no bytes in [`Program::data`]).
+    pub data_items: Vec<DataItem>,
     /// Warnings produced by a successful assembly.
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -188,5 +262,32 @@ impl Program {
     /// Total bytes of initialised data.
     pub fn data_size(&self) -> usize {
         self.data.iter().map(|d| d.bytes.len()).sum()
+    }
+
+    /// The declaration containing `addr`, if any.
+    pub fn data_item_at(&self, addr: u32) -> Option<&DataItem> {
+        let i = self.data_items.partition_point(|d| d.addr <= addr);
+        self.data_items[..i].iter().rev().find(|d| addr < d.end())
+    }
+
+    /// Address ranges `[start, end)` covered by data declarations (initialised
+    /// data *and* `.space`/`.extern` areas), merged where they touch, sorted.
+    pub fn data_ranges(&self) -> Vec<(u32, u32)> {
+        let mut spans: Vec<(u32, u32)> = self
+            .data_items
+            .iter()
+            .map(|d| (d.addr, d.end()))
+            .chain(self.data.iter().map(|c| (c.addr, c.addr.wrapping_add(c.bytes.len() as u32))))
+            .filter(|(a, b)| b > a)
+            .collect();
+        spans.sort_unstable();
+        let mut merged: Vec<(u32, u32)> = Vec::new();
+        for (a, b) in spans {
+            match merged.last_mut() {
+                Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                _ => merged.push((a, b)),
+            }
+        }
+        merged
     }
 }

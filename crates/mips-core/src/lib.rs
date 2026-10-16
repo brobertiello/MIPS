@@ -1,4 +1,4 @@
-﻿//! MIPS32 assembler and simulator engine.
+//! MIPS32 assembler and simulator engine.
 //!
 //! The crate has no GUI dependencies; the desktop app (`mips-gui`) and the
 //! command-line runner (`mips-cli`) are thin front ends over it. See
@@ -27,5 +27,5 @@ pub use cpu::CpuState;
 pub use exceptions::{Exception, ExceptionCause, RuntimeError};
 pub use io::{ConfirmChoice, DialogResponse, IoRequest, MessageKind};
 pub use isa::{Instr, Op};
-pub use machine::{Halt, Machine, MachineEvent, RunOutcome, Status, StepOutcome};
+pub use machine::{Goal, Halt, Machine, MachineEvent, RunOutcome, Status, StepOutcome};
 pub use program::{Diagnostic, Program, Severity, SourceLoc};

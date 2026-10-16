@@ -111,6 +111,8 @@ pub fn assemble_report(source: &str, opts: &AsmOptions) -> AsmReport {
         text: out.text,
         data: out.data,
         symbols: out.symbols,
+        // Filled in by the data-declaration tracking in passes.rs.
+        data_items: Vec::new(),
         diagnostics: diags.clone(),
     };
     AsmReport { program: Some(program), diagnostics: diags, files }

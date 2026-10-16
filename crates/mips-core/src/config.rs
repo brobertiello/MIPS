@@ -27,6 +27,10 @@ pub struct MachineConfig {
     pub echo_input: bool,
     /// Seed for the random-number syscalls (40–44); `None` seeds from the clock.
     pub random_seed: Option<u64>,
+    /// Program arguments (MARS "program arguments"): when non-empty, `load`
+    /// stores the strings on the stack and passes `argc` in `$a0` and `argv`
+    /// (an array of string pointers) in `$a1`.
+    pub program_args: Vec<String>,
     /// Directory that relative paths in file syscalls resolve against
     /// (normally the directory of the source file). Not persisted.
     #[serde(skip)]
@@ -50,6 +54,7 @@ impl Default for MachineConfig {
             file_io: true,
             echo_input: true,
             random_seed: None,
+            program_args: Vec::new(),
             working_dir: None,
         }
     }

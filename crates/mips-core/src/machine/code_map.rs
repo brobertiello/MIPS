@@ -94,6 +94,12 @@ impl CodeMap {
         self.get(addr).is_some()
     }
 
+    /// Like [`CodeMap::contains`], without updating the lookup hint (for `&self` queries).
+    pub fn has(&self, addr: u32) -> bool {
+        let Some(r) = self.runs.partition_point(|run| run.start <= addr).checked_sub(1) else { return false };
+        self.runs[r].index(addr).is_some()
+    }
+
     /// Re-read every word from memory and re-decode those that changed.
     pub fn refresh(&mut self, mem: &Memory) {
         for run in &mut self.runs {

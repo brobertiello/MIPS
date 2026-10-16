@@ -10,6 +10,7 @@
 //! GUI, the CLI and the syscall services.
 
 mod code_map;
+mod goals;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
@@ -30,6 +31,7 @@ use crate::program::{Program, SourceLoc};
 use crate::syscalls::{self, FileTable, SysState, SyscallOutcome};
 use crate::trace::{ExecRecord, MemAccess, Stats, Trace};
 use code_map::CodeMap;
+pub use goals::Goal;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
