@@ -1,0 +1,7 @@
+Wrote 47 bytes
+Appended 17 bytes
+Read 64 bytes back:
+Line 1: written by MIPS
+Line 2: syscalls 13-16
+Line 3: appended
+Opening a file that does not exist returned -1

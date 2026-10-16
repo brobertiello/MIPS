@@ -1,0 +1,6 @@
+square(7) = 49
+sum_of_squares(3, 4) = 25
+max3(12, 45, 27) = 45
+before swap: x = 1, y = 2
+after swap:  x = 2, y = 1
+$s0 survived all the calls: 2024

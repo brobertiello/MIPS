@@ -1,0 +1,21 @@
+Integer arithmetic with a = 17 and b = 5
+a + b        = 22
+a - b        = 12
+a + (-20)    = -3
+a * b        = 85
+a / b        = 3
+a % b        = 2
+-a / b       = -3
+-a % b       = -2
+(a+b)*(a-b)  = 264
+
+100000 * 100000 = 10000000000 needs more than 32 bits.
+mult puts the 64-bit product in HI (upper half) and LO (lower half):
+HI = 0x00000002
+LO = 0x540be400
+mul keeps only LO: 1410065408
+
+The bit pattern 0xffffffff read three ways:
+signed   (service 1):  -1
+unsigned (service 36): 4294967295
+hex      (service 34): 0xffffffff

@@ -1,0 +1,14 @@
+1) addi 0x7fffffff + 1 overflows a signed 32-bit integer
+   [kernel] exception 12 (Ov: arithmetic overflow) at EPC = 0x0040001c
+   back in main: $t2 = 99 (the failed addi did not change it)
+2) lw from an address that is not a multiple of 4
+   [kernel] exception 4 (AdEL: address error on load) at EPC = 0x00400064
+   [kernel] bad address (BadVAddr) = 0x10010001
+3) sw to address 0 (reserved memory)
+   [kernel] exception 5 (AdES: address error on store) at EPC = 0x00400078
+   [kernel] bad address (BadVAddr) = 0x00000000
+4) teq $zero, $zero: a trap whose condition is true
+   [kernel] exception 13 (Tr: trap) at EPC = 0x0040008c
+5) break 7
+   [kernel] exception 9 (Bp: break instruction) at EPC = 0x004000a0
+All five exceptions were handled and the program kept running.

@@ -1,0 +1,17 @@
+42 is positive and even
+-7 is negative and odd
+0 is zero and even
+15 is positive and odd
+Score 95 -> grade A
+Score 83 -> grade B
+Score 71 -> grade C
+Score 65 -> grade D
+Score 42 -> grade F
+max(17, 42) with a branch = 42
+max(-3, -8) without a branch = -3
+switch: 0 -> zero
+switch: 1 -> one
+switch: 2 -> two
+switch: 3 -> three
+switch: 7 -> something else (default case)
+switch: -1 -> something else (default case)
