@@ -79,7 +79,7 @@ A few short forms are just alternative spellings of a real instruction and work 
 
 ## Practising with real instructions only
 
-Settings can turn pseudo-instructions off. The assembler then reports "pseudo-instruction ... not allowed" for each one, which is a good exercise: rewriting `li`, `la`, `move` and `blt` by hand teaches exactly how the processor works. Remember to turn it back on for normal work.
+**Settings > Pseudo-instructions** turns pseudo-instructions off. The assembler then reports "pseudo-instruction ... not allowed (enable in settings)" for each one, which is a good exercise: rewriting `li`, `la`, `move` and `blt` by hand teaches exactly how the processor works. Remember to turn it back on for normal work.
 
 ## Things to watch out for
 
@@ -480,7 +480,7 @@ fact_done:
         jr   $ra
 ```
 
-Put a breakpoint on `fact_done` (F9) and run (F5) a few times. In the Memory panel's stack view you can see one frame per active call, each holding a saved n and a return address, and `$sp` moving down by 8 bytes per level. Stepping back (F8) through the returns shows the frames being popped again.
+Put a breakpoint on `fact_done` (F9) and run (F5) a few times. In the Memory panel's Stack view you can see one frame per active call, each holding a saved n and a return address, and `$sp` moving down by 8 bytes per level. Stepping back (F8) through the returns shows the frames being popped again.
 
 ## The frame pointer
 
@@ -492,5 +492,5 @@ Because `$sp` can move while a function runs (for example when it pushes argumen
 - Popping a different amount than was pushed, so `$sp` is wrong after the return and the caller's saved values are lost.
 - Expecting a `$t` register to survive a call. Keep such values in `$s` registers or save them on the stack.
 - Changing an `$s` register without saving it, which breaks the caller in ways that are hard to trace.
-- Storing above `$sp` after freeing the frame: that memory belongs to nobody and will be overwritten by the next call.
+- Using memory below `$sp` (for example the frame you just freed): that memory belongs to nobody and will be overwritten by the next call.
 "##;

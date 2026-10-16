@@ -659,7 +659,7 @@ pub(super) static INSTR_DOCS: &[InstrDoc] = &[
         op: Op::Sc,
         summary: "Store conditional",
         description: "Stores $rt to memory only if the load-linked flag set by an earlier ll is still set, then writes 1 (success) or 0 (failure) into $rt. Used together with ll for atomic updates.",
-        operation: "if (LLbit == 1) MEM32[{rs} + {imm}] = {rt}; {rt} = LLbit",
+        operation: "if (LLbit == 1) MEM32[{rs} + {imm}] = {rt}; {rt} = LLbit; LLbit = 0",
         example: "retry:  ll   $t0, 0($a0)       # load the counter and set LLbit\n        addi $t0, $t0, 1       # increment it\n        sc   $t0, 0($a0)       # store; $t0 = 1 on success, 0 on failure\n        beq  $t0, $zero, retry # try again if the store failed",
         notes: "The address must be a multiple of 4 (else AdES). LLbit is cleared by exceptions, interrupts and eret, and a successful sc consumes it, so a second sc without a new ll fails. Unlike MARS, where sc always succeeds, the store here needs a preceding ll.",
     },
@@ -783,7 +783,7 @@ pub(super) static INSTR_DOCS: &[InstrDoc] = &[
         description: "Returns from an exception or interrupt handler: jumps to the address in EPC and clears the EXL bit in Status so that new exceptions and interrupts can be taken. To continue after the faulting instruction instead of re-executing it, add 4 to EPC before eret.",
         operation: "PC = EPC; Status.EXL = 0; LLbit = 0",
         example: "mfc0  $k0, $14         # $k0 = EPC (address of the faulting instruction)\naddiu $k0, $k0, 4      # skip that instruction\nmtc0  $k0, $14         # EPC = $k0\neret                   # resume the program",
-        notes: "eret has no delay slot, even when delay slots are enabled. It belongs at the end of the kernel exception handler (.ktext). For interrupts do not add 4: EPC already points at the instruction that has not run yet.",
+        notes: "eret has no delay slot, even when delay slots are enabled. It belongs at the end of the kernel exception handler (.ktext). For interrupts do not add 4: EPC already points at the instruction that has not run yet. With delay slots on, check Cause bit 31 (BD) before you add 4 to skip a faulting instruction: when it is 1 the fault was in a delay slot and EPC points at the branch, so EPC + 4 would re-execute the faulting instruction and then ignore the branch; resume at the branch target instead (or at EPC + 8 if the branch is not taken).",
     },
     InstrDoc {
         op: Op::Mfc0,
@@ -799,7 +799,7 @@ pub(super) static INSTR_DOCS: &[InstrDoc] = &[
         description: "Copies $rt into a coprocessor-0 register. Used to enable or mask interrupts (Status), set the address an exception handler returns to (EPC) or request a software interrupt (Cause bits 8 and 9).",
         operation: "CP0 {rd} = {rt}",
         example: "li   $t0, 0x0000ff11   # interrupts enabled, all lines unmasked\nmtc0 $t0, $12          # Status = $t0",
-        notes: "Status ($12) and EPC ($14) are fully writable; only bits 8 and 9 of Cause ($13) can be written; BadVAddr ($8) is read-only; writes to other numbers are ignored.",
+        notes: "Status ($12) and EPC ($14) are fully writable; only bits 8 and 9 of Cause ($13) can be written (setting one requests a software interrupt, but writing back a bit that a device is driving at that moment does not); BadVAddr ($8) is read-only; writes to other numbers are ignored.",
     },
     // ---------------------------------------------------------------- coprocessor 1: moves, loads, stores, branches
     InstrDoc {
@@ -832,7 +832,7 @@ pub(super) static INSTR_DOCS: &[InstrDoc] = &[
         description: "Loads a 64-bit double from memory into the register pair $ft/$ft+1; $ft must be even. The word at the lower address (the low half of the double) goes into the even register.",
         operation: "{ft} = MEM64[{rs} + {imm}]",
         example: "ldc1 $f2, 0($a0)       # $f2/$f3 = the double at address $a0",
-        notes: "The address must be a multiple of 8 (else AdEL). l.d is an alias that also accepts labels.",
+        notes: "The address must be a multiple of 8 (else AdEL). The initial $sp (0x7fffeffc) is not, so a double saved on the stack is reloaded with two lwc1. l.d is an alias that also accepts labels.",
     },
     InstrDoc {
         op: Op::Swc1,
@@ -847,8 +847,8 @@ pub(super) static INSTR_DOCS: &[InstrDoc] = &[
         summary: "Store doubleword from FPU register pair",
         description: "Stores the 64-bit double held in the register pair $ft/$ft+1 into memory; $ft must be even. The even register goes to the lower address.",
         operation: "MEM64[{rs} + {imm}] = {ft}",
-        example: "sdc1 $f2, 0($sp)       # store the double in $f2/$f3",
-        notes: "The address must be a multiple of 8 (else AdES). s.d is an alias that also accepts labels.",
+        example: "sdc1 $f2, 0($a0)       # store $f2/$f3 at address $a0 (a multiple of 8)",
+        notes: "The address must be a multiple of 8 (else AdES). The initial $sp (0x7fffeffc) is not, so to save a double on the stack use two swc1, one per register of the pair. s.d is an alias that also accepts labels.",
     },
     InstrDoc {
         op: Op::Bc1f,

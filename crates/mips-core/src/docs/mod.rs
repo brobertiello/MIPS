@@ -152,9 +152,12 @@ pub fn directive_docs() -> &'static [DirectiveDoc] {
 }
 
 /// Look up a directive by name, with or without the leading dot (case-insensitive).
+/// Alternative spellings documented on another directive's page (`.asciz`
+/// on the `.asciiz` page) find that page.
 pub fn directive_doc(name: &str) -> Option<&'static DirectiveDoc> {
     let name = name.trim();
     let bare = name.strip_prefix('.').unwrap_or(name);
+    let bare = if bare.eq_ignore_ascii_case("asciz") { "asciiz" } else { bare };
     directives::DIRECTIVE_DOCS.iter().find(|d| d.name[1..].eq_ignore_ascii_case(bare))
 }
 

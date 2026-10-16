@@ -151,7 +151,7 @@ macro_rules! ftemp {
 /// Usage text shared by the callee-saved FPU registers.
 macro_rules! fsaved {
     () => {
-        "Saved floating-point register: a function that uses it must save and restore the caller's value (save the even/odd pair with sdc1/ldc1)."
+        "Saved floating-point register: a function that uses it must save and restore the caller's value. The initial $sp (0x7fffeffc) is not a multiple of 8, so save each register of an even/odd pair with swc1 and restore it with lwc1, or use sdc1/ldc1 only with an address that is a multiple of 8."
     };
 }
 
@@ -246,19 +246,19 @@ pub(super) static CP0_DOCS: &[RegisterDoc] = &[
     reg(
         "$12 (Status)",
         12,
-        "Processor status and interrupt control. Bit 0 IE: interrupt enable (1 = interrupts allowed). Bit 1 EXL: exception level, set to 1 when an exception or interrupt is taken; while it is 1 no further interrupts are taken; eret clears it. Bit 4 UM: user mode. Bits 15..8 IM7..IM0: interrupt mask, one bit per interrupt line (1 = that line may interrupt); bit 8 is the keyboard and bit 9 the display (these two are also the software interrupt lines), bits 10..15 the other hardware lines. The other bits have no effect. Value at reset: 0x0000ff11 (all lines unmasked, user mode, interrupts enabled). Fully writable with mtc0 $rt, $12.",
+        "Processor status and interrupt control. Bit 0 IE: interrupt enable (1 = interrupts allowed). Bit 1 EXL: exception level, set to 1 when an exception or interrupt is taken; while it is 1 no further interrupts are taken; eret clears it. Bit 4 UM: user mode. Bits 15..8 IM7..IM0: interrupt mask, one bit per interrupt line (1 = that line may interrupt); bit 8 is the keyboard and bit 9 the display (these two are also the software interrupt lines), bits 10..15 the other hardware lines. The other bits have no effect in this simulator, but they are stored and read back as written (0 after reset). Value at reset: 0x0000ff11 (all lines unmasked, user mode, interrupts enabled). Fully writable with mtc0 $rt, $12.",
         false,
     ),
     reg(
         "$13 (Cause)",
         13,
-        "Cause of the most recent exception. Bit 31 BD: 1 if the exception happened in a branch delay slot (EPC then points at the branch). Bits 15..8 IP7..IP0: pending interrupt lines; bit 8 keyboard, bit 9 display, bits 10..15 other hardware lines. Bits 6..2 ExcCode: 0 Int (interrupt), 4 AdEL (address error on load or fetch), 5 AdES (address error on store), 6 IBE, 7 DBE (bus errors), 8 Sys (syscall), 9 Bp (break), 10 RI (reserved instruction), 11 CpU (coprocessor unusable), 12 Ov (arithmetic overflow), 13 Tr (trap), 15 FPE (floating point). Extract ExcCode with srl $k0, $k0, 2 then andi $k0, $k0, 0x1f. Only bits 8 and 9 are writable (mtc0 sets software interrupts).",
+        "Cause of the most recent exception. Bit 31 BD: 1 if the exception happened in a branch delay slot (EPC then points at the branch). Bits 15..8 IP7..IP0: pending interrupt lines; bit 8 keyboard, bit 9 display, bits 10..15 other hardware lines. Bits 6..2 ExcCode: 0 Int (interrupt), 4 AdEL (address error on load or fetch), 5 AdES (address error on store), 6 IBE, 7 DBE (bus errors), 8 Sys (syscall), 9 Bp (break), 10 RI (reserved instruction), 11 CpU (coprocessor unusable), 12 Ov (arithmetic overflow), 13 Tr (trap), 15 FPE (floating point). Extract ExcCode with srl $k0, $k0, 2 then andi $k0, $k0, 0x1f. Only bits 8 and 9 are writable (mtc0 sets software interrupts; writing back a bit that a device is driving at that moment does not request one).",
         false,
     ),
     reg(
         "$14 (EPC)",
         14,
-        "Exception program counter. Bits 31..0: the address of the instruction that caused the exception (or of the branch, when the faulting instruction was in a delay slot); for an interrupt, the address of the instruction that has not run yet. eret jumps to this address. To skip a faulting instruction, add 4 to EPC with mfc0/addiu/mtc0 before eret. Fully writable.",
+        "Exception program counter. Bits 31..0: the address of the instruction that caused the exception (or of the branch, when the faulting instruction was in a delay slot); for an interrupt, the address of the instruction that has not run yet. eret jumps to this address. To skip a faulting instruction, add 4 to EPC with mfc0/addiu/mtc0 before eret. With delay slots on, check Cause.BD first: when it is 1, EPC points at the branch, and EPC + 4 would re-execute the faulting delay-slot instruction and then ignore the branch; resume at the branch target instead (or at EPC + 8 if the branch is not taken). Fully writable.",
         false,
     ),
 ];

@@ -243,7 +243,7 @@ pub(super) const REFERENCE_NOTATION: &str = r##"The Reference panel has a page f
 
 ## Operation notation
 
-- `=` stores a value: `$rd = $rs + $rt`. Statements are separated by `;` and happen in order.
+- `=` stores a value: `$rd = $rs + $rt`. Statements happen in order: the Reference page puts each one on its own line, and the Instruction Inspector separates them with `;`.
 - Register values are signed 32-bit integers unless written `unsigned(...)`, so `<` is a signed comparison and `unsigned($rs) < unsigned($rt)` an unsigned one.
 - `+ - * / %` are arithmetic (`/` truncates toward zero, `%` is the remainder); `& | ^ ~` are bitwise AND, OR, XOR and NOT; `<<` and `>>` are shifts. A right shift of a signed value copies the sign bit; `unsigned(x) >> n` shifts in zeros.
 - `MEM8[a]`, `MEM16[a]`, `MEM32[a]` and `MEM64[a]` are the 1, 2, 4 or 8 bytes of memory at address `a`.
@@ -258,15 +258,17 @@ pub(super) const REFERENCE_NOTATION: &str = r##"The Reference panel has a page f
 The Instruction Inspector shows the operation of the selected instruction with its actual registers and constants filled in, and the current register values next to it. Branch targets appear as addresses, negative offsets as subtractions, and zero-extended constants in hex:
 
 ```
-Reference:  lw $rt, offset($rs)        $rt = MEM32[$rs + offset]
-Inspector:  lw $t0, -8($fp)            $t0 = MEM32[$fp - 8]
+Reference:  lw $rt, offset($rs)          $rt = MEM32[$rs + imm]
+Inspector:  lw $t0, -8($fp)              $t0 = MEM32[$fp - 8]
 
-Reference:  beq $rs, $rt, label        if ($rs == $rt) PC = label
-Inspector:  beq $t0, $zero, 0x00400020 if ($t0 == $zero) PC = 0x00400020
+Reference:  beq $rs, $rt, label          if ($rs == $rt) PC = label
+Inspector:  beq $t0, $zero, 0x00400020   if ($t0 == $zero) PC = 0x00400020
 
-Reference:  ori $rt, $rs, imm          $rt = $rs | imm
-Inspector:  ori $t0, $t0, 255          $t0 = $t0 | 0x00ff
+Reference:  ori $rt, $rs, imm            $rt = $rs | imm
+Inspector:  ori $t0, $t0, 255            $t0 = $t0 | 0x00ff
 ```
+
+In the operation, `imm` stands for the 16-bit constant of the instruction, which is the offset in a memory operand.
 
 ## Pseudo-instruction pages
 

@@ -33,7 +33,7 @@ Nothing adds a newline automatically: print one yourself with service 11, or end
 - Service 8 reads a line of text into the buffer at `$a0` with size `$a1` (it stores at most size - 1 characters including the newline, then a zero byte).
 - Service 12 reads a single character into `$v0`.
 
-When the program reaches an input syscall it waits, and the status bar says Waiting for input. Type into the input line of the **Console** panel and press Enter; for service 12 a single key press is enough. The text you type is echoed in the console so the transcript stays readable. Input you type before the program asks for it is kept and used by the next read. If an integer read gets something that is not a number, the program stops with "invalid integer input".
+When the program reaches an input syscall it waits, and the status bar says Waiting for input. Type into the input line of the **Console** panel and press Enter; for service 12 a single key press is enough. The text you type is echoed in the console so the transcript stays readable (Echo console input in the Settings window turns this off). Input you type before the program asks for it is kept and used by the next read. While the program waits for a number, the Console checks what you type and explains the problem instead of sending something that is not a number; a line typed ahead that is not a valid integer stops the program with "invalid integer input" when service 5 reads it.
 
 ## A complete interactive program
 
@@ -174,6 +174,7 @@ A single-precision number has 1 sign bit, an 8-bit exponent stored with a bias o
 - Load a constant directly with the pseudo-instructions `li.s $f0, 2.5` and `li.d $f2, 2.5`.
 - Read one from the user with service 6 (float into `$f0`) or 7 (double into `$f0`/`$f1`).
 - Store results with `s.s`/`swc1` and `s.d`/`sdc1`.
+- A double in memory needs an address that is a multiple of 8 (`.double` aligns its values automatically); otherwise `ldc1`/`sdc1` raise an address error. The initial `$sp`, 0x7fffeffc, is only a multiple of 4, so save a double on the stack as two words, one `swc1` per register of the pair (for example `swc1 $f20, 0($sp)` and `swc1 $f21, 4($sp)`), rather than with `sdc1`.
 
 ## Arithmetic
 
@@ -337,7 +338,7 @@ main:   count_to($t0, 5)
         done
 ```
 
-Assemble it and look at the Text Segment: each use of a macro has been replaced by its lines, with parameters substituted, and each of those instructions carries the line number of the macro call it came from. The label `again` became a different label in each expansion (such as `again_M0` and `again_M1`), so the two loops do not get mixed up. If an error occurs inside a macro, the message says which macro expansion it came from.
+Assemble it and look at the Text Segment: each use of a macro has been replaced by its lines, with parameters substituted, and each of those instructions carries the line number of the macro call it came from. The label `again` became a different label in each expansion (here `again_M0` and `again_M3`: the number counts every macro expansion in the program, including the `print_str` and `print_int` uses in between), so the two loops do not get mixed up. If an error occurs inside a macro, the message says which macro expansion it came from.
 
 ## Macros calling macros, and overloading
 

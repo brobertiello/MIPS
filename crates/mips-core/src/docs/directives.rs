@@ -102,9 +102,9 @@ pub(super) static DIRECTIVE_DOCS: &[DirectiveDoc] = &[
     },
     DirectiveDoc {
         name: ".asciiz",
-        syntax: ".asciiz \"text\" [, \"text\" ...]",
+        syntax: ".asciiz \"text\" [, \"text\" ...]   # also spelled .asciz",
         summary: "Store NUL-terminated strings",
-        description: "Stores the characters of each string followed by a zero byte (NUL), the format expected by print_string (syscall 4) and by C. Each string in the list gets its own terminator. The same escapes as .ascii are understood.",
+        description: "Stores the characters of each string followed by a zero byte (NUL), the format expected by print_string (syscall 4) and by C. Each string in the list gets its own terminator. The same escapes as .ascii are understood. .asciz, the spelling used by the GNU assembler, means the same.",
         example: "        .data\nprompt: .asciiz \"Enter a number: \"\nnewline: .asciiz \"\\n\"",
     },
     DirectiveDoc {
