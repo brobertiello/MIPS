@@ -1,21 +1,40 @@
 //! `mips-cli run`: assemble a program and execute it with its console on the
 //! terminal, dialogs on stdin/stderr, and optional trace and reports.
+//!
+//! The runner steps the machine itself rather than calling `Machine::run`,
+//! so that after every instruction it can move new console text and new
+//! Keyboard & Display MMIO text to standard output, and print notes about
+//! events (handled exceptions, file operations) exactly where they happened
+//! in the program's output. Notes that repeat are coalesced.
 
 use crate::args::{InputArg, RunArgs};
 use crate::input::{self, LineSource};
 use crate::{EXIT_IO, EXIT_NO_INPUT, EXIT_RUNTIME, EXIT_STEP_LIMIT, listing, report, source};
 use mips_core::isa::registers::CP0_EPC;
-use mips_core::layout::EXCEPTION_HANDLER;
+use mips_core::layout::{EXCEPTION_HANDLER, KTEXT_BASE, RECEIVER_CONTROL, TRANSMITTER_CONTROL, TRANSMITTER_DATA};
+use mips_core::mmio::{FORM_FEED, TRANSMIT_DELAY};
+use mips_core::syscalls::text_to_bytes;
 use mips_core::{
     ConfirmChoice, DialogResponse, ExceptionCause, Halt, IoRequest, Machine, MachineConfig, MachineEvent, MessageKind,
-    Program, RunOutcome, Status, StepOutcome,
+    Program, Status, StepOutcome,
 };
 use std::io::{IsTerminal, Write as _};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Instructions per `Machine::run` call when not tracing.
+/// Instructions between two writes of the buffered output to standard output
+/// (unless the buffer fills up, a note is printed or the program waits).
 const BURST: u64 = 1_000_000;
+
+/// Buffered program output is written once it reaches this size.
+const OUTPUT_CHUNK: usize = 64 * 1024;
+
+/// How many times a repeated note is printed before the repeats are only counted.
+const FULL_REPEATS: u64 = 3;
+
+/// After this many immediate repeats of the same exception (the handler
+/// returned straight to the faulting instruction), explain why.
+const HINT_AFTER: u64 = 100;
 
 /// What a dialog prompt shows so people know how to press Cancel.
 const CANCEL_WORD: &str = "!cancel";
@@ -98,16 +117,201 @@ pub fn describe_address(program: &Program, pc: u32) -> String {
     }
 }
 
+/// The machine configuration for `mips-cli run` with `args`; `interactive`:
+/// a person types the input at a terminal.
+pub fn machine_config(args: &RunArgs, interactive: bool) -> MachineConfig {
+    MachineConfig {
+        delay_slots: args.delay_slots,
+        start_at_main: args.start_at_main,
+        self_modifying_code: args.self_modifying,
+        // Undo is a GUI feature; recording it would only slow the CLI down.
+        // (It also lets the runner take the console text it has written.)
+        history_limit: 0,
+        // A terminal already shows what the user types; otherwise echo it so
+        // the transcript on standard output is complete (unless --no-echo).
+        echo_input: args.echo && !interactive,
+        random_seed: args.seed,
+        program_args: args.program_args.clone(),
+        working_dir: std::env::current_dir().ok(),
+        ..MachineConfig::default()
+    }
+}
+
+/// The program's standard output (console text and MMIO display text),
+/// buffered and written in the order the program produced it.
+#[derive(Debug, Default)]
+struct ProgramOutput {
+    buf: Vec<u8>,
+    /// `Console::len()` once the runner took the console's text.
+    console_seen: usize,
+    /// The last byte of program output was a newline (or there was none),
+    /// or a line was printed on standard error since: on a terminal that
+    /// shows both, the cursor is at the start of a line.
+    fresh_line: bool,
+    /// Bytes the console dropped before the runner could take them.
+    lost: usize,
+    /// The first failure to write standard output.
+    error: Option<String>,
+}
+
+impl ProgramOutput {
+    fn new() -> Self {
+        Self { fresh_line: true, ..Self::default() }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        if let Some(&last) = bytes.last() {
+            self.buf.extend_from_slice(bytes);
+            self.fresh_line = last == b'\n';
+        }
+    }
+
+    /// Take the text `console` gained since the last call, and empty it: the
+    /// CLI keeps no undo history, so the text need not stay in memory
+    /// however much the program prints. `Console::len` may count text the
+    /// console no longer keeps (it keeps a bounded amount); only text the
+    /// console dropped before it could be taken is lost (counted in `lost`).
+    fn take_console(&mut self, console: &mut mips_core::io::Console) {
+        let len = console.len();
+        if len == self.console_seen {
+            return;
+        }
+        if len > self.console_seen {
+            let text = console.text();
+            let start = len - text.len();
+            if self.console_seen < start {
+                self.lost += start - self.console_seen;
+            }
+            let from = self.console_seen.saturating_sub(start);
+            self.push(&text.as_bytes()[from..]);
+        }
+        console.clear();
+        self.console_seen = console.len();
+    }
+
+    /// Take the text `devices` showed on the MMIO display in the step that
+    /// ended with `outcome`, and clear the display. A form feed (which
+    /// clears the display) is passed on as the byte the program wrote.
+    fn take_display(&mut self, devices: &mut mips_core::mmio::Devices, outcome: &StepOutcome) {
+        if !devices.display_text().is_empty() {
+            self.push(devices.display_text().as_bytes());
+            devices.clear_display();
+        } else if *outcome == StepOutcome::Executed
+            && devices.transmitter_busy_ticks() == TRANSMIT_DELAY
+            && devices.peek(TRANSMITTER_DATA) as u8 == FORM_FEED
+        {
+            // The transmitter is busy for exactly TRANSMIT_DELAY ticks right
+            // after the step that wrote to it.
+            self.push(&[FORM_FEED]);
+        }
+    }
+
+    /// Write the buffered output to standard output.
+    fn flush(&mut self) -> Result<(), Finish> {
+        if let Some(e) = &self.error {
+            return Err(Finish::Failed(e.clone()));
+        }
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        let mut out = std::io::stdout().lock();
+        let result = out.write_all(&self.buf).and_then(|_| out.flush());
+        self.buf.clear();
+        result.map_err(|e| {
+            let message = format!("cannot write to standard output: {e}");
+            self.error = Some(message.clone());
+            Finish::Failed(message)
+        })
+    }
+}
+
+/// A note about a runtime event, compared to coalesce repeats.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Note {
+    /// A handled exception or interrupt (`MachineEvent::ExceptionVectored`).
+    Exception { cause: ExceptionCause, pc: u32, message: String },
+    /// `MachineEvent::Info`, e.g. about a file operation.
+    Info(String),
+}
+
+impl Note {
+    /// The note as printed.
+    fn text(&self) -> String {
+        match self {
+            Note::Exception { cause, pc, message } => format!(
+                "[{}] {} at 0x{pc:08x}: {message} (handled by the kernel handler at 0x{EXCEPTION_HANDLER:08x})",
+                Self::tag(*cause),
+                cause.mnemonic()
+            ),
+            Note::Info(text) => format!("[info] {text}"),
+        }
+    }
+
+    /// The line that sums up `hidden` repeats that were not printed.
+    fn summary(&self, hidden: u64) -> String {
+        let times = format!("{hidden} more time{}", if hidden == 1 { "" } else { "s" });
+        match self {
+            Note::Exception { cause, pc, .. } => {
+                format!("[{}] {} at 0x{pc:08x} happened {times} (not shown)", Self::tag(*cause), cause.mnemonic())
+            }
+            Note::Info(_) => format!("[info] the note above was repeated {times} (not shown)"),
+        }
+    }
+
+    fn tag(cause: ExceptionCause) -> &'static str {
+        if cause == ExceptionCause::Interrupt { "interrupt" } else { "exception" }
+    }
+}
+
+/// Notes about runtime events on standard error. Consecutive identical notes
+/// are printed [`FULL_REPEATS`] times; further repeats are counted and summed
+/// up in one line when a different note arrives or the run ends.
+#[derive(Debug, Default)]
+struct Notes {
+    /// The last note printed.
+    last: Option<Note>,
+    /// Occurrences of `last` so far.
+    count: u64,
+    /// Occurrences of `last` that were not printed.
+    hidden: u64,
+    /// Consecutive occurrences of `last` (an exception) with at most one
+    /// step outside the kernel in between: the handler returned to the
+    /// instruction that raised it, which raised it again.
+    immediate: u64,
+    /// The explanation for `immediate` repeats has been printed.
+    hinted: bool,
+}
+
+/// The explanation for an exception that the handler keeps returning to.
+fn repeat_hint(cause: ExceptionCause, pc: u32) -> String {
+    if cause == ExceptionCause::Interrupt {
+        "note: this interrupt is taken again as soon as the handler returns, because nothing acknowledges it: \
+         the handler must read the key from the receiver data register (0xffff0004) for a keyboard interrupt, \
+         or write the transmitter data or control register for a display interrupt"
+            .to_string()
+    } else {
+        format!(
+            "note: the handler returns to the instruction that caused the exception (EPC = 0x{pc:08x}), so it \
+             happens again at once; add 4 to EPC before eret to continue with the next instruction \
+             (mfc0 $k0, $14 / addiu $k0, $k0, 4 / mtc0 $k0, $14)"
+        )
+    }
+}
+
 struct Runner<'a> {
     machine: Machine,
     program: Arc<Program>,
     args: &'a RunArgs,
     input: LineSource,
-    /// Bytes of the console already written to standard output.
-    printed: usize,
+    out: ProgramOutput,
+    notes: Notes,
     /// Steps counted against `--max-steps`.
     steps: u64,
-    stdout_is_terminal: bool,
+    /// Steps begun outside the kernel since the last exception note.
+    user_steps: u64,
+    /// Standard output and standard error are both terminals (presumably
+    /// the same one), so a note must not start in the middle of a line.
+    shared_terminal: bool,
 }
 
 impl Runner<'_> {
@@ -116,11 +320,10 @@ impl Runner<'_> {
             if self.steps >= self.args.max_steps {
                 return Finish::StepLimit;
             }
-            let progress = if self.args.trace { self.traced_step() } else { self.burst() };
-            if let Err(f) = self.flush_console() {
+            let progress = self.burst();
+            if let Err(f) = self.out.flush() {
                 return f;
             }
-            self.report_events();
             match progress {
                 Progress::Continue => {}
                 Progress::Sleep(ms) => std::thread::sleep(Duration::from_millis(ms as u64)),
@@ -146,108 +349,174 @@ impl Runner<'_> {
         }
     }
 
+    /// Run up to [`BURST`] steps (within `--max-steps`), handling the output
+    /// and events of each step before the next one.
     fn burst(&mut self) -> Progress {
         let budget = (self.args.max_steps - self.steps).min(BURST);
-        let before = self.machine.stats.instructions;
-        let outcome = self.machine.run(budget);
-        self.steps += match outcome {
-            RunOutcome::Budget => budget,
-            _ => self.machine.stats.instructions - before,
-        };
-        match outcome {
-            RunOutcome::Budget | RunOutcome::Breakpoint(_) => Progress::Continue,
-            RunOutcome::Sleep(ms) => Progress::Sleep(ms),
-            RunOutcome::NeedsInput => Progress::NeedsInput,
-            RunOutcome::Halted => Progress::Halted,
-            RunOutcome::NotRunnable => Progress::Stuck(self.machine.status.clone()),
-        }
-    }
-
-    fn traced_step(&mut self) -> Progress {
-        let pc = self.machine.cpu.pc;
-        let word = self.machine.mem.peek_u32(pc);
-        let before = self.machine.stats.instructions;
-        let outcome = self.machine.step();
-        let executed = self.machine.stats.instructions > before;
-        if executed || matches!(outcome, StepOutcome::ExceptionTaken(_)) {
-            self.steps += 1;
-            // Earlier output first, so the trace interleaves correctly.
-            let _ = std::io::stdout().flush();
-            match outcome {
-                // Nothing ran: the step took an interrupt instead, or the
-                // fetch at `pc` itself failed (a misaligned or reserved PC),
-                // so the word there is no instruction worth showing.
-                StepOutcome::ExceptionTaken(cause) if !executed => {
-                    let handler = format!("jumping to the handler at 0x{EXCEPTION_HANDLER:08x}");
-                    if cause == ExceptionCause::Interrupt {
-                        let epc = self.machine.cpu.cp0[CP0_EPC];
-                        eprintln!("[trace] interrupt: {handler} (EPC = 0x{epc:08x})");
-                    } else {
-                        eprintln!(
-                            "[trace] fetch error ({}) at 0x{pc:08x}: nothing executed; {handler}",
-                            cause.mnemonic()
-                        );
-                    }
+        let mut ran = 0;
+        while ran < budget {
+            let pc = self.machine.cpu.pc;
+            let word = if self.args.trace { self.machine.mem.peek_u32(pc) } else { 0 };
+            let before = self.machine.stats.instructions;
+            let outcome = self.machine.step();
+            let executed = self.machine.stats.instructions > before;
+            if executed || matches!(outcome, StepOutcome::ExceptionTaken(_)) {
+                ran += 1;
+                self.steps += 1;
+                if pc < KTEXT_BASE {
+                    self.user_steps += 1;
                 }
-                _ => eprintln!("{}", listing::trace_line(&self.program, pc, word)),
+                if self.args.trace {
+                    self.trace_step(&outcome, executed, pc, word);
+                }
+            }
+            // Cheap checks first: most steps print nothing.
+            if self.machine.console.len() != self.out.console_seen {
+                self.out.take_console(&mut self.machine.console);
+                if self.out.lost > 0 {
+                    let lost = std::mem::take(&mut self.out.lost);
+                    self.stderr_line(&format!(
+                        "warning: {lost} bytes of the program's output were lost (a single syscall printed \
+                         more than the console keeps)"
+                    ));
+                }
+            }
+            // Writing the display makes the transmitter busy for exactly
+            // TRANSMIT_DELAY ticks; the display is empty otherwise, since
+            // the runner takes its text after every step.
+            if self.machine.mem.devices.transmitter_busy_ticks() == TRANSMIT_DELAY {
+                self.out.take_display(&mut self.machine.mem.devices, &outcome);
+            }
+            if !self.machine.events.is_empty() {
+                self.report_events();
+            }
+            if (self.out.buf.len() >= OUTPUT_CHUNK || self.out.error.is_some()) && self.out.flush().is_err() {
+                // `execute` reports the failure.
+                return Progress::Continue;
+            }
+            match outcome {
+                StepOutcome::Executed | StepOutcome::ExceptionTaken(_) => {}
+                StepOutcome::Sleep(ms) => return Progress::Sleep(ms),
+                StepOutcome::NeedsInput => return Progress::NeedsInput,
+                StepOutcome::Halted => return Progress::Halted,
+                StepOutcome::NotRunnable => return Progress::Stuck(self.machine.status.clone()),
             }
         }
-        match outcome {
-            StepOutcome::Executed | StepOutcome::ExceptionTaken(_) => Progress::Continue,
-            StepOutcome::Sleep(ms) => Progress::Sleep(ms),
-            StepOutcome::NeedsInput => Progress::NeedsInput,
-            StepOutcome::Halted => Progress::Halted,
-            StepOutcome::NotRunnable => Progress::Stuck(self.machine.status.clone()),
+        Progress::Continue
+    }
+
+    /// The `--trace` line for the step at `pc` that ended with `outcome`.
+    fn trace_step(&mut self, outcome: &StepOutcome, executed: bool, pc: u32, word: u32) {
+        let line = match *outcome {
+            // Nothing ran: the step took an interrupt instead, or the fetch at
+            // `pc` itself failed (a misaligned or reserved PC), so the word
+            // there is no instruction worth showing.
+            StepOutcome::ExceptionTaken(cause) if !executed => {
+                let handler = format!("jumping to the handler at 0x{EXCEPTION_HANDLER:08x}");
+                if cause == ExceptionCause::Interrupt {
+                    let epc = self.machine.cpu.cp0[CP0_EPC];
+                    format!("[trace] interrupt: {handler} (EPC = 0x{epc:08x})")
+                } else {
+                    format!("[trace] fetch error ({}) at 0x{pc:08x}: nothing executed; {handler}", cause.mnemonic())
+                }
+            }
+            _ => listing::trace_line(&self.program, pc, word),
+        };
+        // Earlier output first, so the trace interleaves correctly.
+        self.stderr_line(&line);
+    }
+
+    /// Prepare to print on standard error: write the program's output so far
+    /// (so a terminal shows both in order) and, on a shared terminal, end
+    /// the program's unfinished line.
+    fn begin_stderr(&mut self) {
+        // A failure is reported when the run stops.
+        let _ = self.out.flush();
+        if self.shared_terminal && !self.out.fresh_line {
+            eprintln!();
         }
     }
 
-    /// Write any new console text to standard output.
-    fn flush_console(&mut self) -> Result<(), Finish> {
-        let text = self.machine.console.text();
-        if text.len() <= self.printed {
-            return Ok(());
-        }
-        let mut out = std::io::stdout().lock();
-        out.write_all(&text.as_bytes()[self.printed..])
-            .and_then(|_| out.flush())
-            .map_err(|e| Finish::Failed(format!("cannot write to standard output: {e}")))?;
-        self.printed = text.len();
-        Ok(())
+    /// Print one line on standard error, in order with the program's output.
+    fn stderr_line(&mut self, text: &str) {
+        self.begin_stderr();
+        eprintln!("{text}");
+        self.out.fresh_line = true;
     }
 
     fn report_events(&mut self) {
         for event in self.machine.drain_events() {
-            if self.args.quiet {
-                continue;
-            }
-            match event {
+            let (note, immediate) = match event {
                 MachineEvent::ExceptionVectored { cause, pc, message } => {
-                    let what = if cause == ExceptionCause::Interrupt { "interrupt" } else { "exception" };
-                    eprintln!(
-                        "[{what}] {} at 0x{pc:08x}: {message} (handled by the kernel handler at 0x{EXCEPTION_HANDLER:08x})",
-                        cause.mnemonic()
-                    );
+                    // At most the faulting instruction itself ran outside the
+                    // kernel since the last exception.
+                    let immediate = std::mem::take(&mut self.user_steps) <= 1;
+                    (Note::Exception { cause, pc, message }, immediate)
                 }
-                MachineEvent::Info(text) => eprintln!("[info] {text}"),
+                MachineEvent::Info(text) => (Note::Info(text), false),
                 // The final status is reported once, after the run.
-                MachineEvent::Halted(_) => {}
+                MachineEvent::Halted(_) => continue,
+            };
+            if !self.args.quiet {
+                self.note(note, immediate);
             }
         }
     }
 
+    /// Print (or count) one note; see [`Notes`].
+    fn note(&mut self, note: Note, immediate: bool) {
+        if self.notes.last.as_ref() != Some(&note) {
+            self.finish_repeats();
+            self.stderr_line(&note.text());
+            self.notes = Notes { last: Some(note), count: 1, ..Notes::default() };
+            return;
+        }
+        self.notes.count += 1;
+        if self.notes.count <= FULL_REPEATS {
+            self.stderr_line(&note.text());
+        } else {
+            self.notes.hidden += 1;
+        }
+        if let Note::Exception { cause, pc, .. } = note {
+            self.notes.immediate = if immediate { self.notes.immediate + 1 } else { 0 };
+            if self.notes.immediate >= HINT_AFTER && !self.notes.hinted {
+                self.notes.hinted = true;
+                self.stderr_line(&repeat_hint(cause, pc));
+            }
+        }
+    }
+
+    /// Print the summary of the repeats of the last note that were not shown.
+    fn finish_repeats(&mut self) {
+        let hidden = std::mem::take(&mut self.notes.hidden);
+        if let Some(note) = &self.notes.last
+            && hidden > 0
+        {
+            let line = note.summary(hidden);
+            self.stderr_line(&line);
+        }
+    }
+
     fn next_line(&mut self) -> Result<Option<String>, Finish> {
-        let _ = std::io::stdout().flush();
-        self.input.next_line().map_err(|e| Finish::Failed(format!("cannot read {}: {e}", self.input.origin())))
+        self.out.flush()?;
+        let line =
+            self.input.next_line().map_err(|e| Finish::Failed(format!("cannot read {}: {e}", self.input.origin())))?;
+        if self.input.is_interactive() {
+            // The person pressed Enter.
+            self.out.fresh_line = true;
+        }
+        Ok(line)
     }
 
     /// Show the scripted answer after its prompt (a typed one is already visible).
-    fn echo_answer(&self, line: Option<&str>) {
+    fn echo_answer(&mut self, line: Option<&str>) {
         if !self.input.is_interactive() {
             match line {
                 Some(l) => eprint!("{l}"),
                 None => eprintln!("(end of input: Cancel)"),
             }
         }
+        self.out.fresh_line = true;
     }
 
     fn answer_request(&mut self) -> Result<(), Finish> {
@@ -283,6 +552,7 @@ impl Runner<'_> {
         let hint = if self.input.is_interactive() { format!(" ({CANCEL_WORD} = Cancel)") } else { String::new() };
         match request {
             IoRequest::Confirm { message } => loop {
+                self.begin_stderr();
                 eprint!("[dialog] {message} [y]es / [n]o / [c]ancel: ");
                 let line = self.next_line()?;
                 self.echo_answer(line.as_deref());
@@ -302,17 +572,18 @@ impl Runner<'_> {
             | IoRequest::InputFloat { message }
             | IoRequest::InputDouble { message }
             | IoRequest::InputString { message, .. } => {
+                self.begin_stderr();
                 eprint!("[dialog] {message}{hint} ");
                 let line = self.next_line()?;
                 self.echo_answer(line.as_deref());
                 Ok(input_response(line.as_deref()))
             }
             IoRequest::Message { message, kind } => {
-                eprintln!("[{}] {message}", message_label(*kind));
+                self.stderr_line(&format!("[{}] {message}", message_label(*kind)));
                 Ok(DialogResponse::Ack)
             }
             IoRequest::MessageValue { message, value } => {
-                eprintln!("[message] {message}{value}");
+                self.stderr_line(&format!("[message] {message}{value}"));
                 Ok(DialogResponse::Ack)
             }
             console => Err(Finish::Failed(format!("unexpected console request {console:?} in a dialog"))),
@@ -321,15 +592,33 @@ impl Runner<'_> {
 
     /// Print a line on standard error, starting on a fresh line if the
     /// program's output (on the same terminal) did not end with a newline.
-    fn status_line(&self, text: &str) {
-        let console = self.machine.console.text();
-        if self.stdout_is_terminal && !console.is_empty() && !console.ends_with('\n') {
-            eprintln!();
-        }
-        eprintln!("{text}");
+    fn status_line(&mut self, text: &str) {
+        self.stderr_line(text);
     }
 
-    fn report(&self, finish: &Finish, elapsed: Duration) {
+    /// Why a program that hit the step limit may be waiting forever: it keeps
+    /// polling the MMIO keyboard and no key is left to give it.
+    fn keyboard_note(&self) -> Option<String> {
+        let polls = self
+            .machine
+            .trace
+            .iter()
+            .any(|r| r.mem.is_some_and(|a| !a.store && (RECEIVER_CONTROL..TRANSMITTER_CONTROL).contains(&a.addr)));
+        if !polls || self.machine.mem.devices.pending_keys() > 0 {
+            return None;
+        }
+        Some(if self.args.keys.is_some() {
+            "note: the program keeps reading the MMIO keyboard (0xffff0000) for another key, and it has read \
+             every key given with --keys; give it more keys with --keys TEXT"
+                .to_string()
+        } else {
+            "note: the program keeps reading the MMIO keyboard (0xffff0000) for a key; give it keys with \
+             --keys TEXT, e.g. --keys \"hello\\n\" (\\n is Enter)"
+                .to_string()
+        })
+    }
+
+    fn report(&mut self, finish: &Finish, elapsed: Duration) {
         let pc = self.machine.cpu.pc;
         match finish {
             Finish::Halted(Halt::Exited { code }) => {
@@ -359,13 +648,17 @@ impl Runner<'_> {
                     self.args.max_steps
                 ));
                 eprintln!("{}", describe_address(&self.program, pc));
+                if let Some(note) = self.keyboard_note() {
+                    eprintln!("{note}");
+                }
             }
             Finish::InputEnded(request) => {
-                self.status_line(&format!(
+                let text = format!(
                     "error: the program is waiting for input ({}), but {} has no more",
                     request.prompt().to_lowercase(),
                     self.input.origin()
-                ));
+                );
+                self.status_line(&text);
             }
             Finish::Failed(message) => self.status_line(&format!("error: {message}")),
         }
@@ -386,7 +679,7 @@ pub fn run(args: &RunArgs) -> i32 {
     };
     let input = match &args.input {
         Some(InputArg::Text(text)) => LineSource::from_text(&input::unescape(text), "--input"),
-        Some(InputArg::File(path)) => match source::read_text_file(path) {
+        Some(InputArg::File(path)) => match input::read_input_file(path) {
             Ok(text) => LineSource::from_text(&input::file_text(&text), "the input file"),
             Err(msg) => {
                 eprintln!("error: {msg}");
@@ -395,30 +688,26 @@ pub fn run(args: &RunArgs) -> i32 {
         },
         None => LineSource::stdin(),
     };
-    let config = MachineConfig {
-        delay_slots: args.delay_slots,
-        start_at_main: args.start_at_main,
-        self_modifying_code: args.self_modifying,
-        // Undo is a GUI feature; recording it would only slow the CLI down.
-        history_limit: 0,
-        // A terminal already shows what the user types; otherwise echo it so
-        // the transcript on standard output is complete (unless --no-echo).
-        echo_input: args.echo && !input.is_interactive(),
-        random_seed: args.seed,
-        working_dir: std::env::current_dir().ok(),
-        ..MachineConfig::default()
-    };
-    let mut machine = Machine::new(config);
+    let mut machine = Machine::new(machine_config(args, input.is_interactive()));
     machine.load(Arc::clone(&program));
+    // Keys for the MMIO keyboard, one Latin-1 byte per character; they
+    // reach the receiver one at a time as the program reads them.
+    if let Some(keys) = &args.keys {
+        for key in text_to_bytes(&input::unescape(keys)) {
+            machine.mem.devices.push_key(key);
+        }
+    }
 
     let mut runner = Runner {
         machine,
         program,
         args,
         input,
-        printed: 0,
+        out: ProgramOutput::new(),
+        notes: Notes::default(),
         steps: 0,
-        stdout_is_terminal: std::io::stdout().is_terminal(),
+        user_steps: 0,
+        shared_terminal: std::io::stdout().is_terminal() && std::io::stderr().is_terminal(),
     };
     let started = Instant::now();
     let finish = runner.execute();
@@ -427,9 +716,12 @@ pub fn run(args: &RunArgs) -> i32 {
     // net. After a failure (typically a failed write to standard output,
     // which `report` prints) another attempt would only add a second error.
     if !matches!(finish, Finish::Failed(_))
-        && let Err(Finish::Failed(msg)) = runner.flush_console()
+        && let Err(Finish::Failed(msg)) = runner.out.flush()
     {
         eprintln!("error: {msg}");
+    }
+    if !matches!(finish, Finish::Failed(_)) {
+        runner.finish_repeats();
     }
     runner.report(&finish, elapsed);
     exit_code(&finish)
@@ -440,7 +732,10 @@ mod tests {
     use super::*;
     use mips_core::RuntimeError;
     use mips_core::SourceLoc;
+    use mips_core::io::Console;
+    use mips_core::mmio::Devices;
     use mips_core::program::TextEntry;
+    use std::path::PathBuf;
 
     #[test]
     fn exit_codes_follow_the_documented_table() {
@@ -495,5 +790,86 @@ mod tests {
     fn message_labels() {
         assert_eq!(message_label(MessageKind::Warning), "warning");
         assert_eq!(message_label(MessageKind::Plain), "message");
+    }
+
+    #[test]
+    fn the_configuration_carries_the_program_arguments() {
+        let mut args = match crate::args::parse(&["run".to_string(), "p.asm".to_string()]) {
+            Ok(crate::args::Command::Run(r)) => r,
+            other => panic!("{other:?}"),
+        };
+        args.program_args = vec!["one".into(), "two words".into()];
+        let config = machine_config(&args, false);
+        assert_eq!(config.program_args, ["one", "two words"]);
+        assert_eq!(config.history_limit, 0, "the runner relies on having no undo history");
+        assert!(config.echo_input);
+        assert!(!machine_config(&args, true).echo_input, "a terminal already shows the typing");
+        assert_eq!(args.file, PathBuf::from("p.asm"));
+    }
+
+    #[test]
+    fn console_text_is_taken_once_and_not_kept() {
+        let mut out = ProgramOutput::new();
+        let mut console = Console::default();
+        console.print("Hello");
+        out.take_console(&mut console);
+        assert_eq!(out.buf, b"Hello");
+        assert!(!out.fresh_line);
+        assert!(console.is_empty(), "the console does not keep text that was written out");
+        out.take_console(&mut console);
+        assert_eq!(out.buf, b"Hello", "nothing new");
+        console.print(", world\n");
+        out.take_console(&mut console);
+        assert_eq!(out.buf, b"Hello, world\n");
+        assert!(out.fresh_line);
+        assert_eq!(out.lost, 0);
+    }
+
+    #[test]
+    fn display_text_is_taken_with_form_feeds() {
+        let mut out = ProgramOutput::new();
+        let mut devices = Devices::default();
+        devices.write(TRANSMITTER_DATA, u32::from(b'H'));
+        out.take_display(&mut devices, &StepOutcome::Executed);
+        assert_eq!(out.buf, b"H");
+        assert_eq!(devices.display_text(), "", "taken text is cleared from the display");
+        // A form feed clears the display; the stream gets the byte itself.
+        devices.tick();
+        devices.write(TRANSMITTER_DATA, u32::from(FORM_FEED));
+        out.take_display(&mut devices, &StepOutcome::Executed);
+        assert_eq!(out.buf, b"H\x0c");
+        // The next step did not write: the busy transmitter alone is no new form feed.
+        devices.tick();
+        out.take_display(&mut devices, &StepOutcome::Executed);
+        assert_eq!(out.buf, b"H\x0c");
+        // A step that was rolled back (waiting for input) restores the state
+        // of the step before it, which must not count again.
+        devices.write(TRANSMITTER_DATA, u32::from(FORM_FEED));
+        out.take_display(&mut devices, &StepOutcome::Executed);
+        out.take_display(&mut devices, &StepOutcome::NeedsInput);
+        assert_eq!(out.buf, b"H\x0c\x0c");
+        // Latin-1 bytes show as their characters (UTF-8 on standard output).
+        devices.write(TRANSMITTER_DATA, 0xE9);
+        out.take_display(&mut devices, &StepOutcome::Executed);
+        assert!(out.buf.ends_with("é".as_bytes()));
+    }
+
+    #[test]
+    fn notes_and_their_repeat_summaries() {
+        let ov = Note::Exception { cause: ExceptionCause::Overflow, pc: 0x0040_0008, message: "overflow".into() };
+        assert_eq!(ov.text(), "[exception] Ov at 0x00400008: overflow (handled by the kernel handler at 0x80000180)");
+        assert_eq!(ov.summary(1), "[exception] Ov at 0x00400008 happened 1 more time (not shown)");
+        let int = Note::Exception { cause: ExceptionCause::Interrupt, pc: 0x0040_0010, message: "key".into() };
+        assert!(int.text().starts_with("[interrupt] "), "{}", int.text());
+        let info = Note::Info("open: opened \"x\"".into());
+        assert_eq!(info.text(), "[info] open: opened \"x\"");
+        assert_eq!(info.summary(12), "[info] the note above was repeated 12 more times (not shown)");
+        assert_ne!(
+            ov,
+            Note::Exception { cause: ExceptionCause::Overflow, pc: 0x0040_000c, message: "overflow".into() }
+        );
+        assert!(repeat_hint(ExceptionCause::Overflow, 0x0040_0008).contains("add 4 to EPC"));
+        assert!(repeat_hint(ExceptionCause::Overflow, 0x0040_0008).contains("0x00400008"));
+        assert!(repeat_hint(ExceptionCause::Interrupt, 0).contains("0xffff0004"));
     }
 }

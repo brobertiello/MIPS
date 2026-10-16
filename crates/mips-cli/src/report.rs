@@ -2,6 +2,7 @@
 
 use mips_core::CpuState;
 use mips_core::isa::registers::{CP0_BADVADDR, CP0_CAUSE, CP0_EPC, CP0_STATUS, gpr_name};
+use mips_core::syscalls::{java_double_string, java_float_string};
 use mips_core::trace::Stats;
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -39,9 +40,11 @@ pub fn registers(cpu: &CpuState) -> String {
         if cpu.fpr[i] == 0 && !pair_used {
             continue;
         }
-        let mut line = format!("  {:>5} = 0x{:08x}  float {:?}", format!("$f{i}"), cpu.fpr[i], cpu.f32(i));
+        // Java notation, as print_float/print_double and MARS show values (1.0E20).
+        let mut line =
+            format!("  {:>5} = 0x{:08x}  float {}", format!("$f{i}"), cpu.fpr[i], java_float_string(cpu.f32(i)));
         if pair_used {
-            let _ = write!(line, "   double ($f{i}/$f{}) {:?}", i + 1, cpu.f64(i));
+            let _ = write!(line, "   double ($f{i}/$f{}) {}", i + 1, java_double_string(cpu.f64(i)));
         }
         let _ = writeln!(out, "{line}");
     }
@@ -115,6 +118,22 @@ mod tests {
         assert!(text.contains("double ($f12/$f13) -0.75"), "{text}");
         assert!(text.contains("condition flags set: 3"), "{text}");
         assert!(!text.contains("$f2 ="), "zero registers are left out:\n{text}");
+    }
+
+    #[test]
+    fn floating_point_values_use_java_notation() {
+        // As print_float / print_double (and MARS) show them, not Rust's 1e20.
+        let mut cpu = CpuState::reset(0x0040_0000);
+        cpu.set_f32(2, 1.0e20);
+        cpu.set_f32(12, 1.0e-5);
+        cpu.set_f64(4, 1.0e-7);
+        cpu.set_f32(7, f32::NAN);
+        let text = registers(&cpu);
+        assert!(text.contains("$f2 = 0x60ad78ec  float 1.0E20"), "{text}");
+        assert!(text.contains("float 1.0E-5"), "{text}");
+        assert!(text.contains("double ($f4/$f5) 1.0E-7"), "{text}");
+        assert!(text.contains("$f7 = 0x7fc00000  float NaN"), "{text}");
+        assert!(!text.contains("e20") && !text.contains("e-7"), "{text}");
     }
 
     #[test]

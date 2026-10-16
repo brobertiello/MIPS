@@ -191,9 +191,20 @@ fn print_string_values() {
     m.cpu.set_reg(A0, BUF);
     let rec = ok(&mut m, 4);
     assert_eq!(rec.console_len, None, "nothing printed, nothing to undo");
-    put_str(&mut m, BUF, "naïve ✓");
+    // One Latin-1 character per byte, as the assembler stores "naïve".
+    m.mem.load_image(BUF, b"na\xefve\0");
     ok(&mut m, 4);
-    assert_eq!(m.console.text(), "Hello, world!\nworld!\nnaïve ✓");
+    assert_eq!(m.console.text(), "Hello, world!\nworld!\nnaïve");
+}
+
+#[test]
+fn print_string_shows_each_byte_as_one_character() {
+    let mut m = machine();
+    // The UTF-8 bytes of "é" are two characters in MARS too.
+    m.mem.load_image(STR, &[0xC3, 0xA9, b' ', 0x80, 0xFF, 0]);
+    m.cpu.set_reg(A0, STR);
+    ok(&mut m, 4);
+    assert_eq!(m.console.text(), "Ã© \u{80}ÿ");
 }
 
 #[test]
@@ -384,25 +395,25 @@ fn read_string_empty_line_and_crlf() {
 }
 
 #[test]
-fn read_string_multibyte_characters_are_not_split() {
+fn read_string_stores_one_latin1_byte_per_character() {
     let mut m = machine();
     m.mem.load_image(BUF, &[0xAA; 8]);
-    m.input.push("héé\nhé\nhé\n");
+    m.input.push("héé\nhéé\n5€✓x\n");
     set_args(&mut m, BUF, 5, 0);
     ok(&mut m, 8);
-    // Room for 4 bytes: "hé" (3 bytes) fits, the next "é" does not. The line
-    // was cut short, so no '\n' follows (MARS stores it only when the whole
-    // line fits).
-    assert_eq!(bytes_at(&m, BUF, 5), [b'h', 0xC3, 0xA9, 0, 0xAA]);
-    // "hé" fills the 3 bytes of room exactly: no room for the '\n'.
+    // "héé" is 3 bytes in memory: room for all of it and the '\n'.
+    assert_eq!(bytes_at(&m, BUF, 6), [b'h', 0xE9, 0xE9, b'\n', 0, 0xAA]);
+    // 3 bytes of room: the line fills it exactly, so no '\n' (MARS stores it
+    // only when the whole line fits).
     m.mem.load_image(BUF, &[0xAA; 8]);
     set_args(&mut m, BUF, 4, 0);
     ok(&mut m, 8);
-    assert_eq!(bytes_at(&m, BUF, 5), [b'h', 0xC3, 0xA9, 0, 0xAA]);
-    // With 4 bytes of room the whole line and its '\n' fit.
-    set_args(&mut m, BUF, 5, 0);
+    assert_eq!(bytes_at(&m, BUF, 5), [b'h', 0xE9, 0xE9, 0, 0xAA]);
+    // Characters above U+00FF have no byte: each becomes '?'.
+    set_args(&mut m, BUF, 8, 0);
     ok(&mut m, 8);
-    assert_eq!(bytes_at(&m, BUF, 5), [b'h', 0xC3, 0xA9, b'\n', 0]);
+    assert_eq!(bytes_at(&m, BUF, 6), b"5??x\n\0");
+    assert_eq!(m.console.text(), "héé\nhéé\n5€✓x\n", "the echo shows what was typed");
 }
 
 #[test]
@@ -441,15 +452,18 @@ fn read_string_is_undoable() {
 fn read_char_values() {
     let mut m = machine();
     assert_needs_input(&mut m, 12, IoRequest::ReadChar);
-    m.input.push("aé\n");
+    m.input.push("aé€\n");
     let rec = ok(&mut m, 12);
     assert_eq!(m.cpu.reg(V0), 'a' as u32);
     assert_eq!(rec.input_consumed, "a");
     ok(&mut m, 12);
-    assert_eq!(m.cpu.reg(V0), 0xE9);
+    assert_eq!(m.cpu.reg(V0), 0xE9, "the Latin-1 byte of é");
+    let rec = ok(&mut m, 12);
+    assert_eq!(m.cpu.reg(V0), u32::from(b'?'), "no byte for €");
+    assert_eq!(rec.input_consumed, "€");
     ok(&mut m, 12);
     assert_eq!(m.cpu.reg(V0), 10);
-    assert_eq!(m.console.text(), "aé\n");
+    assert_eq!(m.console.text(), "aé€\n");
     assert_needs_input(&mut m, 12, IoRequest::ReadChar);
 }
 
@@ -885,6 +899,36 @@ fn write_to_console_descriptors() {
     // Exactly `len` bytes are written, NULs included.
     assert_eq!(write(&mut m, 1, b"a\0b"), 3);
     assert_eq!(m.console.text(), "out erra\0b");
+    // One Latin-1 character per byte.
+    m.console.clear();
+    assert_eq!(write(&mut m, 1, b"caf\xe9 \xc3\xa9"), 7);
+    assert_eq!(m.console.text(), "café Ã©");
+}
+
+#[test]
+fn a_successful_open_names_the_absolute_path() {
+    let dir = TempDir::new("opened");
+    let mut m = file_machine(&dir);
+    let fd = open(&mut m, "made.txt", 1);
+    assert_eq!(fd, 3);
+    let expected = std::path::absolute(dir.path().join("made.txt")).unwrap();
+    assert_eq!(last_info(&m), format!("open: opened \"{}\" for writing (file descriptor 3)", expected.display()));
+    assert!(expected.is_absolute());
+    close(&mut m, fd);
+    open(&mut m, "made.txt", 9);
+    assert!(last_info(&m).ends_with("for appending (file descriptor 3)"), "{}", last_info(&m));
+    // Without a working directory an absolute name is shown as it is.
+    let mut m = machine();
+    let name = dir.path().join("abs.txt");
+    open(&mut m, name.to_str().unwrap(), 1);
+    assert!(last_info(&m).contains(&format!("\"{}\"", name.display())), "{}", last_info(&m));
+    // A file name is one Latin-1 character per byte.
+    let mut m = file_machine(&dir);
+    m.mem.load_image(NAME, b"caf\xe9.txt\0");
+    set_args(&mut m, NAME, 1, 0);
+    ok(&mut m, 13);
+    assert_eq!(m.cpu.reg(V0), 3);
+    assert!(dir.path().join("café.txt").exists());
 }
 
 #[test]
@@ -931,6 +975,31 @@ fn read_from_console_descriptor() {
     assert_eq!(read(&mut m, 0, 10), 0);
 }
 
+#[test]
+fn reading_the_console_one_byte_at_a_time_loses_nothing() {
+    // The usual getc loop: read(0, buf, 1) until it returns 0. Every
+    // character arrives, as one Latin-1 byte ('?' when it has none).
+    let mut m = machine();
+    m.input.push("café €\n");
+    m.files.set_stdin_eof(true);
+    let mut got = Vec::new();
+    loop {
+        match read(&mut m, 0, 1) {
+            0 => break,
+            1 => got.push(m.mem.peek_u8(BUF)),
+            n => panic!("read returned {n}"),
+        }
+    }
+    assert_eq!(got, b"caf\xe9 ?\n");
+    assert!(m.input.is_empty());
+    // A larger buffer stores the same bytes.
+    let mut m = machine();
+    m.input.push("é€\n");
+    assert_eq!(read(&mut m, 0, 10), 3);
+    assert_eq!(bytes_at(&m, BUF, 3), b"\xe9?\n");
+    assert_eq!(m.console.text(), "é€\n", "the echo shows what was typed");
+}
+
 // ------------------------------------------------------------------ dialogs
 
 fn respond(m: &mut Machine, number: u32, response: DialogResponse) -> StepRecord {
@@ -962,10 +1031,15 @@ fn input_int_dialog() {
     put_str(&mut m, STR, "Age?");
     let cases: &[(Option<&str>, i32, i32)] = &[
         (Some("42"), 42, 0),
-        (Some(" -8 "), -8, 0),
-        (Some("0x10"), 16, 0),
+        (Some("-8"), -8, 0),
+        (Some("+5"), 5, 0),
         (Some("abc"), 0, -1),
         (Some("4.5"), 0, -1),
+        // Java's Integer.parseInt (MARS) takes no blanks and no hex.
+        (Some(" -8 "), 0, -1),
+        (Some("42 "), 0, -1),
+        (Some("0x10"), 0, -1),
+        (Some("2147483648"), 0, -1),
         (None, 0, -2),
         (Some(""), 0, -3),
         // MARS: only a zero-length answer is "empty"; blanks do not parse.
@@ -1024,6 +1098,10 @@ fn input_string_dialog() {
         (Some("Al"), i32::MIN, b"\xAA", -4),
         (Some(""), 10, b"\xAA", -3),
         (None, 10, b"\xAA", -2),
+        // One Latin-1 byte per character; '?' for characters above U+00FF.
+        (Some("José"), 5, b"Jos\xe9\0\xAA", 0),
+        (Some("José"), 4, b"Jos\0\xAA", -4),
+        (Some("5€"), 8, b"5?\0\xAA", 0),
     ];
     for &(text, size, expected, status) in cases {
         m.mem.load_image(BUF, &[0xAA; 16]);

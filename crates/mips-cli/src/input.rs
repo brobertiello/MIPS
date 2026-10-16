@@ -1,16 +1,26 @@
 //! Where the program's input lines come from: a script (`--input`,
 //! `--input-file`) or standard input.
+//!
+//! Input is text; the simulator stores each character as one Latin-1 byte
+//! (DESIGN §6). Input that is UTF-8 is read as UTF-8. A line that is not
+//! valid UTF-8 (a file saved in a legacy code page such as Windows-1252) is
+//! read as Latin-1, one character per byte, so the program receives exactly
+//! the bytes of that line instead of replacement characters. Input that
+//! starts with a UTF-16 byte-order mark (Windows PowerShell 5.1's `>`) is
+//! converted from UTF-16.
 
+use mips_core::syscalls::{TextEncoding, bytes_to_text, decode_text};
 use std::collections::VecDeque;
-use std::io::{BufRead, IsTerminal};
+use std::io::{BufRead, IsTerminal, Read as _};
+use std::path::Path;
 
 /// A source of input lines. Every line handed out ends with `'\n'`.
 pub enum LineSource {
     /// Pre-supplied text, consumed one line at a time.
     Script { lines: VecDeque<String>, origin: &'static str },
     /// Standard input, read lazily. `started`: a line has been read (only
-    /// the first can carry a byte-order mark); `warned`: the "not valid
-    /// UTF-8" warning has been shown.
+    /// the first can carry a byte-order mark); `warned`: the note about
+    /// input that is not UTF-8 has been shown.
     Stdin { terminal: bool, started: bool, warned: bool },
 }
 
@@ -18,28 +28,94 @@ pub enum LineSource {
 #[derive(Debug, PartialEq)]
 struct RawLine {
     text: String,
-    /// Some bytes were not UTF-8 and were replaced by U+FFFD.
-    replaced: bool,
+    /// The bytes were not UTF-8 and were read as Latin-1.
+    latin1: bool,
+}
+
+/// Decode one line of input: UTF-8 when it is valid UTF-8, else Latin-1
+/// (each byte is the character with that code), which keeps the bytes.
+fn decode_line(bytes: Vec<u8>) -> RawLine {
+    match String::from_utf8(bytes) {
+        Ok(text) => RawLine { text, latin1: false },
+        Err(e) => RawLine { text: bytes_to_text(e.as_bytes()), latin1: true },
+    }
+}
+
+/// How [`decode_input`] read some input, for a note to the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputDecoding {
+    /// UTF-8 (a byte-order mark, if any, was dropped).
+    Utf8,
+    /// Some lines were not UTF-8 and were read as Latin-1.
+    Latin1Lines,
+    /// UTF-16 with a byte-order mark, converted.
+    Utf16(TextEncoding),
+}
+
+impl InputDecoding {
+    /// The note to show for input from `origin`, if any.
+    pub fn note(self, origin: &str) -> Option<String> {
+        match self {
+            InputDecoding::Utf8 => None,
+            InputDecoding::Latin1Lines => Some(format!(
+                "note: {origin} is not valid UTF-8; lines that are not were read as Latin-1 (one character per byte)"
+            )),
+            InputDecoding::Utf16(encoding) => {
+                Some(format!("note: {origin} is saved as {}; it was converted", encoding.describe()))
+            }
+        }
+    }
+}
+
+/// Decode a whole input (an `--input-file`, or standard input that starts
+/// with a UTF-16 byte-order mark): see the module documentation.
+pub fn decode_input(bytes: &[u8]) -> (String, InputDecoding) {
+    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+        let decoded = decode_text(bytes);
+        return (decoded.text, InputDecoding::Utf16(decoded.encoding));
+    }
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let mut text = String::with_capacity(bytes.len());
+    let mut decoding = InputDecoding::Utf8;
+    for line in bytes.split_inclusive(|&b| b == b'\n') {
+        let line = decode_line(line.to_vec());
+        if line.latin1 {
+            decoding = InputDecoding::Latin1Lines;
+        }
+        text.push_str(&line.text);
+    }
+    (text, decoding)
+}
+
+/// Read an `--input-file`, printing a note when it is not plain UTF-8.
+pub fn read_input_file(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+    let (text, decoding) = decode_input(&bytes);
+    if let Some(note) = decoding.note(&format!("`{}`", path.display())) {
+        eprintln!("{note}");
+    }
+    Ok(text)
 }
 
 /// Read the next line (up to and including `'\n'`) from `reader`, or `None`
-/// at the end. Like `--input-file` (see `source::read_text_file`), bytes that
-/// are not UTF-8 (text in a legacy code page) are replaced rather than
-/// failing, and a UTF-8 byte-order mark at the start (Windows PowerShell
-/// sends one before piped text) is dropped when `first`.
+/// at the end. A line that is not UTF-8 is read as Latin-1 (see the module
+/// documentation), and a UTF-8 byte-order mark at the start (Windows
+/// PowerShell sends one before piped text) is dropped when `first`.
 fn read_raw_line(reader: &mut impl BufRead, first: bool) -> std::io::Result<Option<RawLine>> {
     let mut bytes = Vec::new();
     if reader.read_until(b'\n', &mut bytes)? == 0 {
         return Ok(None);
     }
-    let (mut text, replaced) = match String::from_utf8(bytes) {
-        Ok(text) => (text, false),
-        Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), true),
-    };
-    if first && text.starts_with('\u{feff}') {
-        text.drain(..'\u{feff}'.len_utf8());
+    if first && bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        bytes.drain(..3);
     }
-    Ok(Some(RawLine { text, replaced }))
+    Ok(Some(decode_line(bytes)))
+}
+
+/// Whether `reader` starts with a UTF-16 byte-order mark (without consuming it).
+fn starts_with_utf16_bom(reader: &mut impl BufRead) -> std::io::Result<bool> {
+    let start = reader.fill_buf()?;
+    Ok(start.starts_with(&[0xFF, 0xFE]) || start.starts_with(&[0xFE, 0xFF]))
 }
 
 impl LineSource {
@@ -77,14 +153,29 @@ impl LineSource {
     pub fn next_line(&mut self) -> std::io::Result<Option<String>> {
         match self {
             LineSource::Script { lines, .. } => Ok(lines.pop_front()),
-            LineSource::Stdin { started, warned, .. } => {
-                let Some(line) = read_raw_line(&mut std::io::stdin().lock(), !*started)? else {
+            LineSource::Stdin { terminal, started, warned } => {
+                let mut stdin = std::io::stdin().lock();
+                if !*started && !*terminal && starts_with_utf16_bom(&mut stdin)? {
+                    // UTF-16 cannot be split at '\n' bytes: convert all of it
+                    // (piped or redirected input, so it has an end).
+                    let mut bytes = Vec::new();
+                    stdin.read_to_end(&mut bytes)?;
+                    let (text, decoding) = decode_input(&bytes);
+                    if let Some(note) = decoding.note("standard input") {
+                        eprintln!("{note}");
+                    }
+                    *self = LineSource::from_text(&file_text(&text), "standard input");
+                    return self.next_line();
+                }
+                let Some(line) = read_raw_line(&mut stdin, !*started)? else {
                     return Ok(None);
                 };
                 *started = true;
-                if line.replaced && !*warned {
+                if line.latin1 && !*warned {
                     *warned = true;
-                    eprintln!("warning: standard input is not valid UTF-8; unreadable bytes were replaced");
+                    if let Some(note) = InputDecoding::Latin1Lines.note("standard input") {
+                        eprintln!("{note}");
+                    }
                 }
                 Ok(Some(normalize_line(line.text)))
             }
@@ -176,7 +267,7 @@ mod tests {
     fn raw_lines_drop_a_leading_byte_order_mark() {
         let mut reader = std::io::Cursor::new("\u{feff}12\n\u{feff}34\n".as_bytes());
         let line = read_raw_line(&mut reader, true).unwrap().unwrap();
-        assert_eq!(line, RawLine { text: "12\n".into(), replaced: false });
+        assert_eq!(line, RawLine { text: "12\n".into(), latin1: false });
         // Only the very first line can start with a byte-order mark.
         let line = read_raw_line(&mut reader, false).unwrap().unwrap();
         assert_eq!(line.text, "\u{feff}34\n");
@@ -184,14 +275,35 @@ mod tests {
     }
 
     #[test]
-    fn raw_lines_replace_bytes_that_are_not_utf8() {
-        let mut reader = std::io::Cursor::new(&b"caf\xe9\nok\nlast"[..]);
+    fn raw_lines_that_are_not_utf8_are_read_as_latin1() {
+        let mut reader = std::io::Cursor::new(&b"caf\xe9\nok \xc3\xa9\nlast"[..]);
         let line = read_raw_line(&mut reader, true).unwrap().unwrap();
-        assert_eq!(line, RawLine { text: "caf\u{fffd}\n".into(), replaced: true });
+        assert_eq!(line, RawLine { text: "café\n".into(), latin1: true });
         let line = read_raw_line(&mut reader, false).unwrap().unwrap();
-        assert_eq!(line, RawLine { text: "ok\n".into(), replaced: false });
+        assert_eq!(line, RawLine { text: "ok é\n".into(), latin1: false }, "a UTF-8 line stays UTF-8");
         assert_eq!(read_raw_line(&mut reader, false).unwrap().unwrap().text, "last");
         assert_eq!(read_raw_line(&mut reader, false).unwrap(), None);
+    }
+
+    #[test]
+    fn whole_inputs_are_decoded_line_by_line() {
+        assert_eq!(decode_input(b"12\n34\n"), ("12\n34\n".to_string(), InputDecoding::Utf8));
+        assert_eq!(decode_input("\u{feff}x\n".as_bytes()), ("x\n".to_string(), InputDecoding::Utf8));
+        assert_eq!(decode_input(b"Jos\xe9\nZo\xc3\xab"), ("José\nZoë".to_string(), InputDecoding::Latin1Lines));
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend("5\r\nAda\r\n".encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(decode_input(&utf16), ("5\r\nAda\r\n".to_string(), InputDecoding::Utf16(TextEncoding::Utf16Le)));
+        assert_eq!(InputDecoding::Utf8.note("x"), None);
+        assert!(InputDecoding::Latin1Lines.note("standard input").unwrap().contains("read as Latin-1"));
+        assert!(InputDecoding::Utf16(TextEncoding::Utf16Be).note("`in.txt`").unwrap().contains("UTF-16 (big-endian)"));
+    }
+
+    #[test]
+    fn a_utf16_byte_order_mark_is_seen_without_consuming_it() {
+        let mut reader = std::io::Cursor::new(&[0xFF, 0xFE, b'1', 0][..]);
+        assert!(starts_with_utf16_bom(&mut reader).unwrap());
+        assert_eq!(reader.position(), 0);
+        assert!(!starts_with_utf16_bom(&mut std::io::Cursor::new(&b"12\n"[..])).unwrap());
     }
 
     #[test]

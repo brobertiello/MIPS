@@ -7,7 +7,9 @@
 //! `config.echo_input`, copied to the console so the transcript shows it.
 
 use super::memio::{self, check_store, store_error};
-use super::text::{bytes_to_text, java_double_string, java_float_string, parse_f32, parse_f64, parse_int, utf8_prefix};
+use super::text::{
+    bytes_to_text, char_to_byte, java_double_string, java_float_string, parse_f32, parse_f64, parse_int, text_to_bytes,
+};
 use super::{A0, A1, SysResult, SyscallOutcome, V0, emit};
 use crate::exceptions::{Exception, ExceptionCause};
 use crate::history::StepRecord;
@@ -86,7 +88,8 @@ pub fn print_double(m: &mut Machine, rec: &mut StepRecord) -> SysResult {
     Ok(SyscallOutcome::Continue)
 }
 
-/// Syscall 4: print the NUL-terminated string at `$a0`.
+/// Syscall 4: print the NUL-terminated string at `$a0` (one Latin-1
+/// character per byte, as MARS).
 pub fn print_string(m: &mut Machine, rec: &mut StepRecord) -> SysResult {
     let addr = m.cpu.reg(A0);
     let bytes =
@@ -188,6 +191,7 @@ pub fn read_double(m: &mut Machine, rec: &mut StepRecord) -> SysResult {
 /// MARS semantics: one whole line is consumed; at most n−1 bytes are stored,
 /// including the `'\n'` if it fits, followed by a NUL. n = 1 stores only the
 /// NUL; n < 1 stores nothing. (A `"\r\n"` line ending counts as `'\n'`.)
+/// Each character is stored as one Latin-1 byte (`'?'` above U+00FF).
 pub fn read_string(m: &mut Machine, rec: &mut StepRecord) -> SysResult {
     let buf = m.cpu.reg(A0);
     let n = m.cpu.reg(A1) as i32;
@@ -212,19 +216,21 @@ pub fn read_string(m: &mut Machine, rec: &mut StepRecord) -> SysResult {
     let content = line.strip_suffix('\n').unwrap_or(&line);
     let content = content.strip_suffix('\r').unwrap_or(content);
     let room = (n - 1) as usize;
-    let mut bytes = utf8_prefix(content, room).to_vec();
-    // The '\n' follows only a line that was stored whole (MARS). Comparing
-    // `bytes` instead would mistake the room left when a multi-byte character
-    // did not fit for room for the newline.
-    if content.len() < room {
+    let mut bytes = text_to_bytes(content);
+    // The '\n' follows only a line that was stored whole (MARS).
+    if bytes.len() < room {
         bytes.push(b'\n');
+    } else {
+        bytes.truncate(room);
     }
     bytes.push(0);
     memio::write_bytes(m, "read_string", buf, &bytes)?;
     Ok(SyscallOutcome::Continue)
 }
 
-/// Syscall 12: read one character into `$v0`.
+/// Syscall 12: read one character into `$v0`: its Latin-1 code (0–255), or
+/// `'?'` for a character above U+00FF, so the value is the byte that
+/// print_char and `sb` handle.
 pub fn read_char(m: &mut Machine, rec: &mut StepRecord) -> SysResult {
     let Some(c) = m.input.take_char() else {
         return if m.files.stdin_eof() {
@@ -236,7 +242,8 @@ pub fn read_char(m: &mut Machine, rec: &mut StepRecord) -> SysResult {
     let mut buf = [0u8; 4];
     let text: &str = c.encode_utf8(&mut buf);
     rec.note_input(text);
+    // The echo shows what was typed; the program gets its byte.
     echo(m, rec, text);
-    m.cpu.set_reg(V0, c as u32);
+    m.cpu.set_reg(V0, u32::from(char_to_byte(c)));
     Ok(SyscallOutcome::Continue)
 }

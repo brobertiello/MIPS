@@ -45,6 +45,49 @@ fn cli(args: &[&str]) -> Output {
     cli_with_stdin(args, "")
 }
 
+/// A fresh, empty temporary folder for one test.
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("mips-cli-tests-{}", std::process::id())).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Run the binary with standard output and standard error going to the same
+/// file, as `2>&1` does: the result shows the order in which everything was
+/// written. Returns the exit code and the text.
+fn cli_combined(args: &[&str]) -> (i32, String) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = temp_dir(&format!("combined-{}", N.fetch_add(1, Ordering::Relaxed)));
+    let path = dir.join("out.txt");
+    let file = std::fs::File::create(&path).unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_mips-cli"))
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(file.try_clone().unwrap())
+        .stderr(file)
+        .status()
+        .expect("run mips-cli");
+    let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).replace("\r\n", "\n");
+    (status.code().expect("exit code"), text)
+}
+
+/// Run the binary in the folder `dir` (for file syscalls with relative names).
+fn cli_in(dir: &Path, args: &[&str]) -> Output {
+    let out = Command::new(env!("CARGO_BIN_EXE_mips-cli"))
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run mips-cli");
+    Output {
+        code: out.status.code().expect("exit code"),
+        stdout: String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+        stderr: String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n"),
+    }
+}
+
 fn examples() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples")
 }
@@ -233,26 +276,68 @@ fn a_byte_order_mark_on_piped_input_is_ignored() {
     let out = cli_with_stdin(&["run", &path, "-q"], "\u{feff}8\nAda\n");
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(out.stdout, "8\nAda\nAda\n", "{out:?}");
-    // Only at the very start: later lines are passed on as they are.
+    // Only at the very start: later lines are passed on as they are. U+FEFF
+    // has no Latin-1 byte, so the program stores '?' for it (the echo shows
+    // what was typed).
     let out = cli_with_stdin(&["run", &path, "-q"], "8\n\u{feff}Ada\n");
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(out.stdout, "8\n\u{feff}Ada\n\u{feff}Ada\n", "{out:?}");
+    assert_eq!(out.stdout, "8\n\u{feff}Ada\n?Ada\n", "{out:?}");
 }
 
 #[test]
-fn piped_input_that_is_not_utf8_is_read_with_replacements() {
+fn piped_input_that_is_not_utf8_is_read_as_latin1() {
     let path = temp_program("read_n_then_string", READ_N_THEN_STRING);
-    // "café" in Latin-1, as a legacy code page sends it.
+    // "café" in Latin-1, as a legacy code page sends it: the program gets
+    // exactly those bytes, and prints them as the same characters.
     let out = cli_with_stdin_bytes(&["run", &path, "-q"], b"16\ncaf\xe9\n");
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(out.stdout, "16\ncaf\u{fffd}\ncaf\u{fffd}\n", "{out:?}");
-    assert_eq!(out.stderr, "warning: standard input is not valid UTF-8; unreadable bytes were replaced\n", "{out:?}");
-    // The warning is given once, however many lines are affected.
+    assert_eq!(out.stdout, "16\ncafé\ncafé\n", "{out:?}");
+    assert_eq!(
+        out.stderr,
+        "note: standard input is not valid UTF-8; lines that are not were read as Latin-1 (one character per byte)\n",
+        "{out:?}"
+    );
+    // The note is given once, however many lines are affected.
     let cat = temp_program("cat", CAT);
     let out = cli_with_stdin_bytes(&["run", &cat, "-q", "--no-echo"], b"caf\xe9\nna\xefve\n");
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(out.stdout, "caf\u{fffd}\nna\u{fffd}ve\n", "{out:?}");
+    assert_eq!(out.stdout, "café\nnaïve\n", "{out:?}");
     assert_eq!(out.stderr.matches("not valid UTF-8").count(), 1, "{out:?}");
+}
+
+#[test]
+fn utf8_input_is_stored_one_latin1_byte_per_character() {
+    // The getc loop: read(0, buf, 1), then write(1, buf, 1). Every character
+    // arrives, as one byte; '€' has no Latin-1 byte and becomes '?'.
+    let getc = temp_program(
+        "getc",
+        "        .data\nc:      .space 4\n        .text\nmain:   li $v0, 14\n        li $a0, 0\n        la $a1, c\n\
+         \x20       li $a2, 1\n        syscall\n        blez $v0, done\n        li $v0, 15\n        li $a0, 1\n\
+         \x20       la $a1, c\n        li $a2, 1\n        syscall\n        j main\ndone:   li $v0, 10\n        syscall\n",
+    );
+    let out = cli_with_stdin_bytes(&["run", &getc, "-q", "--no-echo"], "café €\n".as_bytes());
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(out.stdout, "café ?\n", "{out:?}");
+    assert_eq!(out.stderr, "", "{out:?}");
+}
+
+#[test]
+fn piped_utf16_input_is_converted() {
+    // `cmd /c "mips-cli run p.asm < in.txt"` with in.txt made by PowerShell 5.1's `>`.
+    let path = temp_program("read_n_then_string", READ_N_THEN_STRING);
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend("8\r\nAda\r\n".encode_utf16().flat_map(u16::to_le_bytes));
+    let out = cli_with_stdin_bytes(&["run", &path, "-q"], &bytes);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(out.stdout, "8\nAda\nAda\n", "{out:?}");
+    assert!(out.stderr.contains("standard input is saved as UTF-16 (little-endian)"), "{out:?}");
+    // The same for --input-file.
+    let file = temp_program("utf16_input", "");
+    std::fs::write(&file, &bytes).unwrap();
+    let out = cli(&["run", &path, "-q", "--input-file", &file]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(out.stdout, "8\nAda\nAda\n", "{out:?}");
+    assert!(out.stderr.contains("is saved as UTF-16 (little-endian); it was converted"), "{out:?}");
 }
 
 #[test]
@@ -445,6 +530,219 @@ fn handled_exceptions_are_noted_on_stderr() {
 }
 
 #[test]
+fn notes_appear_where_they_happen_in_the_output() {
+    // Each exception note comes right after the instruction that raised it,
+    // before the handler's own output about it.
+    let (code, text) = cli_combined(&["run", &example("exception_handler")]);
+    assert_eq!(code, 0, "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    let note = lines.iter().position(|l| l.starts_with("[exception] Ov at 0x0040001c")).expect(&text);
+    assert!(lines[note - 1].starts_with("1) addi"), "{text}");
+    assert!(lines[note + 1].contains("[kernel] exception 12"), "{text}");
+    let last_note = lines.iter().rposition(|l| l.starts_with("[exception]")).unwrap();
+    let summary = lines.iter().position(|l| l.starts_with("All five exceptions")).unwrap();
+    assert!(last_note < summary, "{text}");
+
+    // A failed open is explained before the -1 that the program prints.
+    let path = temp_program(
+        "openfail",
+        "        .data\nname:   .asciiz \"no_such_dir/missing.txt\"\nmsg:    .asciiz \"result: \"\n        .text\n\
+         main:   la $a0, name\n        li $a1, 0\n        li $v0, 13\n        syscall\n        move $s0, $v0\n\
+         \x20       la $a0, msg\n        li $v0, 4\n        syscall\n        move $a0, $s0\n        li $v0, 1\n\
+         \x20       syscall\n        li $v0, 10\n        syscall\n",
+    );
+    let (code, text) = cli_combined(&["run", &path]);
+    assert_eq!(code, 0, "{text}");
+    let info = text.find("[info] open: could not open").expect(&text);
+    let result = text.find("result: -1").expect(&text);
+    assert!(info < result, "{text}");
+}
+
+#[test]
+fn a_handler_that_never_skips_the_faulting_instruction_is_summed_up() {
+    // The classic mistake: eret without adding 4 to EPC, so the addi
+    // overflows again and again until the step limit.
+    let path = temp_program(
+        "eret_no_epc",
+        "        .text\nmain:   li   $t0, 0x7fffffff\nloop:   addi $t1, $t0, 1\n        j    loop\n\
+         \x20       .ktext 0x80000180\n        eret\n",
+    );
+    let started = std::time::Instant::now();
+    let out = cli(&["run", &path, "--max-steps", "200000"]);
+    assert_eq!(out.code, 4, "{out:?}");
+    let full = "[exception] Ov at 0x00400008: ";
+    assert_eq!(out.stderr.matches(full).count(), 3, "the first few are shown: {out:?}");
+    // 2 steps for li, then 99,999 times addi + eret.
+    assert!(out.stderr.contains("[exception] Ov at 0x00400008 happened 99996 more times (not shown)\n"), "{out:?}");
+    assert_eq!(out.stderr.matches("add 4 to EPC before eret").count(), 1, "the hint is given once: {out:?}");
+    assert!(out.stderr.lines().count() < 12, "{out:?}");
+    // The summary comes before the final error.
+    let summary = out.stderr.find("happened 99996").unwrap();
+    assert!(summary < out.stderr.find("error: stopped after 200000").unwrap(), "{out:?}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+
+    // A loop that legitimately overflows each time round gets no hint.
+    let path = temp_program(
+        "handled_in_a_loop",
+        "        .text\nmain:   li   $t0, 0x7fffffff\n        li   $s0, 200\nloop:   addi $t1, $t0, 1\n\
+         \x20       addiu $s0, $s0, -1\n        bnez $s0, loop\n        li   $v0, 10\n        syscall\n\
+         \x20       .ktext 0x80000180\n        mfc0 $k0, $14\n        addiu $k0, $k0, 4\n        mtc0 $k0, $14\n\
+         \x20       eret\n",
+    );
+    let out = cli(&["run", &path]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(out.stderr.contains("happened 197 more times (not shown)"), "{out:?}");
+    assert!(!out.stderr.contains("add 4 to EPC"), "{out:?}");
+    // -q hides the notes and the summary.
+    let out = cli(&["run", &path, "-q"]);
+    assert_eq!(out.stderr, "", "{out:?}");
+}
+
+#[test]
+fn mmio_display_output_goes_to_standard_output_in_order() {
+    let path = temp_program(
+        "mmio_display",
+        "main:   li   $t0, 0xffff0000\n        li   $t1, 'A'\n        sw   $t1, 12($t0)\n        li   $v0, 11\n\
+         \x20       li   $a0, '-'\n        syscall\n        li   $t1, 'B'\n        sw   $t1, 12($t0)\n\
+         \x20       li   $t1, 0xe9\n        sw   $t1, 12($t0)\n        li   $v0, 10\n        syscall\n",
+    );
+    let out = cli(&["run", &path, "-q"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(out.stdout, "A-Bé", "{out:?}");
+}
+
+#[test]
+fn keys_feed_the_mmio_keyboard() {
+    let out = cli(&["run", &example("keyboard_echo"), "--keys", "hi\\nyo\\n\\n", "-q"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(out.stdout.ends_with("\nhi\nyo\n\nYou typed 4 characters on 2 lines.\n"), "{out:?}");
+    assert!(out.stdout.starts_with("Keyboard echo: "), "{out:?}");
+
+    // Without keys the program polls forever; the error says what to do.
+    let out = cli(&["run", &example("keyboard_echo"), "--max-steps", "20000"]);
+    assert_eq!(out.code, 4, "{out:?}");
+    assert!(out.stderr.contains("keeps reading the MMIO keyboard (0xffff0000)"), "{out:?}");
+    assert!(out.stderr.contains("give it keys with --keys TEXT"), "{out:?}");
+    // Keys that run out before the program is done.
+    let out = cli(&["run", &example("keyboard_echo"), "--max-steps", "20000", "--keys", "ab"]);
+    assert_eq!(out.code, 4, "{out:?}");
+    assert!(out.stdout.ends_with("ab"), "{out:?}");
+    assert!(out.stderr.contains("it has read every key given with --keys"), "{out:?}");
+    // A loop that does not poll the keyboard gets no such note.
+    let out = cli(&["run", &temp_program("forever", "main:   j main\n"), "--max-steps", "1000"]);
+    assert!(!out.stderr.contains("MMIO"), "{out:?}");
+}
+
+#[test]
+fn keyboard_interrupts_work_with_keys() {
+    let out = cli(&["run", &example("interrupts"), "--keys", "ok\\n", "-q"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(out.stdout.contains("ok\n"), "the handler echoes the keys: {out:?}");
+    assert!(out.stdout.contains("The handler received 3 keys"), "{out:?}");
+}
+
+/// Prints argc, then each argument in brackets.
+const PRINT_ARGS: &str = "\
+main:   move $s0, $a0
+        move $s1, $a1
+        li   $v0, 1
+        syscall
+loop:   beqz $s0, done
+        li   $v0, 11
+        li   $a0, '['
+        syscall
+        lw   $a0, 0($s1)
+        li   $v0, 4
+        syscall
+        li   $v0, 11
+        li   $a0, ']'
+        syscall
+        addiu $s1, $s1, 4
+        addiu $s0, $s0, -1
+        j    loop
+done:   li   $v0, 10
+        syscall
+";
+
+#[test]
+#[ignore = "needs the core side of program arguments (Machine::load placing MachineConfig::program_args, D6)"]
+fn arguments_after_double_dash_reach_the_program() {
+    let path = temp_program("print_args", PRINT_ARGS);
+    let out = cli(&["run", &path, "-q", "--", "one", "two words", "-q"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(out.stdout, "3[one][two words][-q]", "{out:?}");
+    let out = cli(&["run", &path, "-q"]);
+    assert_eq!(out.stdout, "0", "no arguments: argc = 0: {out:?}");
+}
+
+#[test]
+fn dialog_integers_are_parsed_as_mars_does() {
+    // InputDialogInt uses Java's Integer.parseInt: no blanks, no hex (-1).
+    let path = temp_program(
+        "dialog_int",
+        "        .data\nmsg:    .asciiz \"Int?\"\n        .text\nmain:   la $a0, msg\n        li $v0, 51\n\
+         \x20       syscall\n        move $s0, $a1\n        li $v0, 1\n        syscall\n        li $v0, 11\n\
+         \x20       li $a0, ' '\n        syscall\n        move $a0, $s0\n        li $v0, 1\n        syscall\n",
+    );
+    for (answer, expected) in [(" 42 ", "0 -1"), ("0x1F", "0 -1"), ("42", "42 0"), ("-7", "-7 0")] {
+        let out = cli(&["run", &path, "-q", "--input", answer]);
+        assert_eq!(out.code, 0, "{out:?}");
+        assert_eq!(out.stdout, expected, "answer {answer:?}: {out:?}");
+    }
+}
+
+#[test]
+fn opening_a_file_says_where_it_is() {
+    let dir = temp_dir("open_notes");
+    let path = temp_program(
+        "open_write",
+        "        .data\nname:   .asciiz \"made_by_mips.txt\"\n        .text\nmain:   la $a0, name\n        li $a1, 1\n\
+         \x20       li $v0, 13\n        syscall\n        move $a0, $v0\n        li $v0, 16\n        syscall\n",
+    );
+    let out = cli_in(&dir, &["run", &path]);
+    assert_eq!(out.code, 0, "{out:?}");
+    let file = std::path::absolute(dir.join("made_by_mips.txt")).unwrap();
+    assert!(file.exists());
+    let expected = format!("[info] open: opened \"{}\" for writing (file descriptor 3)\n", file.display());
+    assert!(out.stderr.starts_with(&expected), "{out:?}");
+    // -q keeps standard error quiet.
+    let out = cli_in(&dir, &["run", &path, "-q"]);
+    assert_eq!(out.stderr, "", "{out:?}");
+}
+
+#[test]
+fn utf16_source_files_are_converted() {
+    // What `echo ... > prog.asm` writes in Windows PowerShell 5.1.
+    let path = temp_program("utf16", "");
+    let source =
+        "main:   li $v0, 1\r\n        li $a0, 42\r\n        syscall\r\n        li $v0, 10\r\n        syscall\r\n";
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+    std::fs::write(&path, bytes).unwrap();
+    let out = cli(&["run", &path, "-q"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(out.stdout, "42", "{out:?}");
+    assert!(out.stderr.contains("is saved as UTF-16 (little-endian); it was converted (save it as UTF-8"), "{out:?}");
+    assert!(!out.stderr.contains("error"), "{out:?}");
+}
+
+#[test]
+fn included_files_with_the_same_name_are_told_apart() {
+    let dir = temp_dir("same_name_includes");
+    std::fs::create_dir_all(dir.join("a")).unwrap();
+    std::fs::create_dir_all(dir.join("b")).unwrap();
+    std::fs::write(dir.join("main.asm"), ".include \"a/util.asm\"\n.include \"b/util.asm\"\nmain: li $v0, 10\n")
+        .unwrap();
+    std::fs::write(dir.join("a/util.asm"), "# a\n  addd $t0, $t1, $t2\n").unwrap();
+    std::fs::write(dir.join("b/util.asm"), "# b\n\n  addd $t0, $t1, $t2\n").unwrap();
+    let main = dir.join("main.asm").to_string_lossy().into_owned();
+    let out = cli(&["asm", &main]);
+    assert_eq!(out.code, 2, "{out:?}");
+    assert!(out.stderr.contains("a/util.asm:2:3: error:"), "{out:?}");
+    assert!(out.stderr.contains("b/util.asm:3:3: error:"), "{out:?}");
+}
+
+#[test]
 fn dialogs_are_answered_from_the_input() {
     let out = cli(&["run", &example("dialogs"), "--input", "Ada\\n36\\ny\\n100\\n2\\n"]);
     assert_eq!(out.code, 0, "{out:?}");
@@ -573,4 +871,35 @@ fn asm_fills_gaps_in_the_text_segment() {
     assert_eq!(bin.stdout.lines().nth(2), Some("0".repeat(32).as_str()), "{bin:?}");
     assert_eq!(bin.stdout.lines().count(), 6, "{bin:?}");
     assert!(cli(&["asm", &example("hello")]).stderr.is_empty(), "no note without a gap");
+}
+
+#[test]
+fn asm_images_start_at_the_text_segment_base() {
+    let path = temp_program("late_start", "        .text 0x00400100\nmain:   li $v0, 10\n        syscall\n");
+    let hex = cli(&["asm", &path]);
+    assert_eq!(hex.code, 0, "{hex:?}");
+    let lines: Vec<&str> = hex.stdout.lines().collect();
+    assert_eq!(lines.len(), 66, "{hex:?}");
+    assert!(lines[..64].iter().all(|l| *l == "00000000"), "{hex:?}");
+    assert_eq!(&lines[64..], ["2402000a", "0000000c"]);
+    assert!(
+        hex.stderr.contains("note: the code starts at 0x00400100; zero words fill 0x00400000-0x004000ff"),
+        "{hex:?}"
+    );
+}
+
+#[test]
+fn asm_warns_about_an_image_that_is_mostly_padding() {
+    // Just over 1 MiB of zero fill: the image is streamed, with a warning.
+    let path = temp_program(
+        "big_gap",
+        "        .text\nmain:   j far\n        nop\n        .text 0x00500010\nfar:    li $v0, 10\n        syscall\n",
+    );
+    let hex = cli(&["asm", &path]);
+    assert_eq!(hex.code, 0, "{hex:?}");
+    assert_eq!(hex.stdout.lines().count(), 2 + 262_146 + 2);
+    assert!(hex.stderr.contains("warning: the image is mostly padding: 262146 zero words (1.0 MiB"), "{}", hex.stderr);
+    assert!(hex.stderr.contains("--format listing"), "{}", hex.stderr);
+    let small = temp_program("small_gap", "main:   nop\n        .text 0x00400100\n        nop\n");
+    assert!(!cli(&["asm", &small]).stderr.contains("padding"));
 }

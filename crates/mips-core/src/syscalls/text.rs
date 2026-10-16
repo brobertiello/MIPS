@@ -4,9 +4,15 @@
 //!   [`java_double_string`]) so that `print_float`/`print_double` print exactly
 //!   what MARS (which uses `Float.toString` / `Double.toString`) prints;
 //! * guest byte strings → host text ([`bytes_to_text`]) and host text → guest
-//!   bytes ([`utf8_prefix`]);
+//!   bytes ([`text_to_bytes`]). Characters are bytes in Latin-1, as in MARS
+//!   (Java's `(char) byte`): one byte per character, so every byte value
+//!   0–255 has a character and every character up to U+00FF has a byte;
+//!   characters above U+00FF have no byte and become `'?'`;
 //! * lenient parsing of numbers typed by the user ([`parse_int`],
-//!   [`parse_f32`], [`parse_f64`]).
+//!   [`parse_f32`], [`parse_f64`]) and the strict `Integer.parseInt` rules
+//!   of InputDialogInt ([`parse_dialog_int`]);
+//! * decoding host text files (source files, input files) whatever the
+//!   editor saved them as ([`decode_text`]).
 
 /// Formats `x` exactly like Java's `Float.toString` (JDK 19 and later), which
 /// is what MARS prints for syscalls 2 (`print_float`) and 57.
@@ -133,44 +139,106 @@ fn layout(negative: bool, digits: &str, exp: i32) -> String {
     s
 }
 
-/// Converts bytes from simulated memory to display text.
-///
-/// Valid UTF-8 sequences (what the assembler produces for non-ASCII string
-/// literals) are decoded as UTF-8; any other byte is taken as a Latin-1
-/// character, which is how MARS (Java `(char) byte`) shows it.
+/// Converts bytes from simulated memory to text: each byte is the Latin-1
+/// character with that code (`0xE9` is `é`), which is how MARS (Java
+/// `(char) byte`) prints strings, characters and console writes. The
+/// assembler stores string literals the same way (one byte per character),
+/// so `.asciiz "café"` prints as `café`.
 pub fn bytes_to_text(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len());
-    let mut rest = bytes;
-    while !rest.is_empty() {
-        match std::str::from_utf8(rest) {
-            Ok(s) => {
-                out.push_str(s);
-                break;
-            }
-            Err(e) => {
-                let (valid, after) = rest.split_at(e.valid_up_to());
-                // `valid_up_to` guarantees this prefix is valid UTF-8.
-                out.push_str(std::str::from_utf8(valid).unwrap_or_default());
-                let bad = e.error_len().unwrap_or(after.len()).max(1);
-                out.extend(after[..bad].iter().map(|&b| char::from(b)));
-                rest = &after[bad..];
-            }
-        }
-    }
-    out
+    bytes.iter().map(|&b| char::from(b)).collect()
 }
 
-/// The UTF-8 bytes of the longest prefix of `s` made of whole characters that
-/// fits in `max` bytes.
-pub fn utf8_prefix(s: &str, max: usize) -> &[u8] {
-    if s.len() <= max {
-        return s.as_bytes();
+/// The byte that stands for `c` in simulated memory: its Latin-1 code, or
+/// `'?'` for a character above U+00FF, which has none.
+pub fn char_to_byte(c: char) -> u8 {
+    u8::try_from(u32::from(c)).unwrap_or(b'?')
+}
+
+/// Converts text (console input, dialog answers) to bytes for simulated
+/// memory: one Latin-1 byte per character (see [`char_to_byte`]), the
+/// reverse of [`bytes_to_text`].
+pub fn text_to_bytes(text: &str) -> Vec<u8> {
+    text.chars().map(char_to_byte).collect()
+}
+
+/// How a host text file was stored (see [`decode_text`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextEncoding {
+    /// UTF-8, with or without a byte-order mark.
+    Utf8,
+    /// UTF-16, little-endian, with a byte-order mark (what Windows PowerShell
+    /// 5.1's `>` and Notepad's "Unicode" write).
+    Utf16Le,
+    /// UTF-16, big-endian, with a byte-order mark.
+    Utf16Be,
+}
+
+impl TextEncoding {
+    /// A name for messages, e.g. "UTF-16 (little-endian)".
+    pub fn describe(self) -> &'static str {
+        match self {
+            TextEncoding::Utf8 => "UTF-8",
+            TextEncoding::Utf16Le => "UTF-16 (little-endian)",
+            TextEncoding::Utf16Be => "UTF-16 (big-endian)",
+        }
     }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
+}
+
+/// The text of a host file, decoded by [`decode_text`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodedText {
+    /// The text, without a byte-order mark.
+    pub text: String,
+    /// How the file was stored.
+    pub encoding: TextEncoding,
+    /// Some bytes did not form valid characters in that encoding and were
+    /// replaced by U+FFFD (for UTF-8: text saved in a legacy code page).
+    pub replaced: bool,
+}
+
+/// Decodes the bytes of a text file (a source file, an `.include`d file or an
+/// input file) the way editors save them, so a student never gets dozens of
+/// "unexpected character" errors because of how a file was saved:
+///
+/// * a UTF-16 byte-order mark (`FF FE` little-endian, `FE FF` big-endian)
+///   selects UTF-16; an unpaired surrogate or a final odd byte is replaced;
+/// * otherwise the bytes are UTF-8 (a UTF-8 byte-order mark is dropped), and
+///   bytes that are not valid UTF-8 are replaced by U+FFFD.
+///
+/// Line ends are left as they are. Callers should tell the user when the
+/// result is not plain UTF-8 ([`DecodedText::encoding`], [`DecodedText::replaced`]).
+pub fn decode_text(bytes: &[u8]) -> DecodedText {
+    let utf16 = match bytes {
+        [0xFF, 0xFE, rest @ ..] => Some((TextEncoding::Utf16Le, rest, u16::from_le_bytes as fn([u8; 2]) -> u16)),
+        [0xFE, 0xFF, rest @ ..] => Some((TextEncoding::Utf16Be, rest, u16::from_be_bytes as fn([u8; 2]) -> u16)),
+        _ => None,
+    };
+    if let Some((encoding, rest, unit)) = utf16 {
+        let pairs = rest.chunks_exact(2);
+        let odd = !pairs.remainder().is_empty();
+        let mut replaced = odd;
+        let mut text: String = char::decode_utf16(pairs.map(|p| unit([p[0], p[1]])))
+            .map(|c| {
+                c.unwrap_or_else(|_| {
+                    replaced = true;
+                    char::REPLACEMENT_CHARACTER
+                })
+            })
+            .collect();
+        if odd {
+            text.push(char::REPLACEMENT_CHARACTER);
+        }
+        return DecodedText { text, encoding, replaced };
     }
-    &s.as_bytes()[..end]
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    match std::str::from_utf8(bytes) {
+        Ok(text) => DecodedText { text: text.to_string(), encoding: TextEncoding::Utf8, replaced: false },
+        Err(_) => DecodedText {
+            text: String::from_utf8_lossy(bytes).into_owned(),
+            encoding: TextEncoding::Utf8,
+            replaced: true,
+        },
+    }
 }
 
 /// Parses an integer typed by the user: surrounding whitespace is ignored; a
@@ -202,6 +270,20 @@ pub fn parse_int(text: &str) -> Option<i32> {
         }
     };
     Some(value)
+}
+
+/// Parses the answer to InputDialogInt (syscall 51) exactly like Java's
+/// `Integer.parseInt`, which MARS uses: an optional `+` or `-`, then one or
+/// more decimal digits, in the range of a 32-bit signed integer. Nothing else
+/// is accepted, not even surrounding blanks or `0x` (MARS returns status -1
+/// for `" 42 "` and `"0x1F"`), unlike the console's read_int ([`parse_int`]).
+pub fn parse_dialog_int(text: &str) -> Option<i32> {
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // `i32::from_str` takes the same syntax (sign, ASCII digits) and checks the range.
+    text.parse().ok()
 }
 
 /// Strips Java's optional float/double type suffix (`1.5f`, `2d`) when what
@@ -354,6 +436,10 @@ mod tests {
     use super::*;
 
     #[test]
+    // The ties below are written as their exact values (1234567.25 is a float
+    // exactly halfway between 1234567.2 and 1234567.3), not as the shorter
+    // literals that happen to round to the same float.
+    #[allow(clippy::excessive_precision)]
     fn java_float_table() {
         let cases: &[(f32, &str)] = &[
             (0.0, "0.0"),
@@ -420,6 +506,8 @@ mod tests {
     }
 
     #[test]
+    // Exact tie values, as in `java_float_table`.
+    #[allow(clippy::excessive_precision)]
     fn java_double_table() {
         let cases: &[(f64, &str)] = &[
             (0.0, "0.0"),
@@ -476,24 +564,72 @@ mod tests {
     }
 
     #[test]
-    fn text_from_bytes() {
+    fn text_from_bytes_is_latin1() {
         assert_eq!(bytes_to_text(b"Hello\n"), "Hello\n");
-        assert_eq!(bytes_to_text("héllo".as_bytes()), "héllo");
-        // Lone non-UTF-8 bytes are Latin-1, like MARS.
+        // One character per byte, like MARS's `(char) byte`.
         assert_eq!(bytes_to_text(&[b'a', 0xE9, b'b']), "aéb");
-        assert_eq!(bytes_to_text(&[0xFF]), "ÿ");
-        // Truncated multi-byte sequence at the end.
-        assert_eq!(bytes_to_text(&[b'x', 0xC3]), "xÃ");
+        assert_eq!(bytes_to_text(&[0xFF, 0x80, 0x00]), "ÿ\u{80}\0");
+        // The UTF-8 bytes of "é" are two characters, as in MARS.
+        assert_eq!(bytes_to_text(&[0xC3, 0xA9]), "Ã©");
         assert_eq!(bytes_to_text(&[]), "");
+        // Every byte survives a round trip.
+        let all: Vec<u8> = (0..=255).collect();
+        assert_eq!(text_to_bytes(&bytes_to_text(&all)), all);
     }
 
     #[test]
-    fn utf8_prefixes() {
-        assert_eq!(utf8_prefix("hello", 10), b"hello");
-        assert_eq!(utf8_prefix("hello", 3), b"hel");
-        assert_eq!(utf8_prefix("héllo", 2), b"h");
-        assert_eq!(utf8_prefix("héllo", 3), "hé".as_bytes());
-        assert_eq!(utf8_prefix("abc", 0), b"");
+    fn text_to_latin1_bytes() {
+        assert_eq!(text_to_bytes("hello"), b"hello");
+        assert_eq!(text_to_bytes("café"), b"caf\xe9");
+        assert_eq!(text_to_bytes("ÿ"), [0xFF]);
+        // No byte above U+00FF: one '?' per character.
+        assert_eq!(text_to_bytes("5€ ✓"), b"5? ?");
+        assert_eq!(text_to_bytes("😀"), b"?");
+        assert_eq!(char_to_byte('\n'), b'\n');
+        assert_eq!(char_to_byte('\u{100}'), b'?');
+    }
+
+    #[test]
+    fn decoding_text_files() {
+        let plain = decode_text(b"main: nop\r\n");
+        assert_eq!(plain, DecodedText { text: "main: nop\r\n".into(), encoding: TextEncoding::Utf8, replaced: false });
+        assert_eq!(decode_text("\u{feff}caf\u{e9}".as_bytes()).text, "café", "the UTF-8 BOM is dropped");
+        let latin1 = decode_text(b"# caf\xe9\nnop\n");
+        assert_eq!((latin1.text.as_str(), latin1.replaced), ("# caf\u{fffd}\nnop\n", true));
+
+        // PowerShell 5.1 `>` writes UTF-16 LE with a byte-order mark.
+        let mut le = vec![0xFF, 0xFE];
+        le.extend("li $v0, 10 # é\n".encode_utf16().flat_map(u16::to_le_bytes));
+        let d = decode_text(&le);
+        assert_eq!(
+            d,
+            DecodedText { text: "li $v0, 10 # é\n".into(), encoding: TextEncoding::Utf16Le, replaced: false }
+        );
+        let mut be = vec![0xFE, 0xFF];
+        be.extend("nop 😀".encode_utf16().flat_map(u16::to_be_bytes));
+        assert_eq!(decode_text(&be).text, "nop 😀");
+        assert_eq!(decode_text(&be).encoding, TextEncoding::Utf16Be);
+        // A lone surrogate and a final odd byte are replaced.
+        let broken = decode_text(&[0xFF, 0xFE, b'a', 0, 0x00, 0xD8, b'b']);
+        assert_eq!((broken.text.as_str(), broken.replaced), ("a\u{fffd}\u{fffd}", true));
+        assert_eq!(decode_text(&[0xFF, 0xFE]).text, "");
+        assert_eq!(TextEncoding::Utf16Le.describe(), "UTF-16 (little-endian)");
+    }
+
+    #[test]
+    fn dialog_integers_follow_java_parse_int() {
+        assert_eq!(parse_dialog_int("42"), Some(42));
+        assert_eq!(parse_dialog_int("-8"), Some(-8));
+        assert_eq!(parse_dialog_int("+3"), Some(3));
+        assert_eq!(parse_dialog_int("007"), Some(7));
+        assert_eq!(parse_dialog_int("2147483647"), Some(i32::MAX));
+        assert_eq!(parse_dialog_int("-2147483648"), Some(i32::MIN));
+        // Integer.parseInt throws NumberFormatException for all of these.
+        for bad in
+            [" 42 ", "42 ", " 42", "0x1F", "0X10", "2147483648", "-2147483649", "", "+", "-", "+-5", "1.5", "1e3"]
+        {
+            assert_eq!(parse_dialog_int(bad), None, "{bad:?}");
+        }
     }
 
     #[test]
@@ -566,7 +702,7 @@ mod tests {
         assert_eq!(parse_f32("0x1.000001000000001p0"), Some(f32::from_bits(0x3f80_0001)));
         assert_eq!(
             parse_f32("0x123456789abcdef0123456p-88"),
-            Some(0x1234_5678_9abc_def0_1234_56u128 as f32 / 2f32.powi(88))
+            Some(0x0012_3456_789a_bcde_f012_3456_u128 as f32 / 2f32.powi(88))
         );
         assert_eq!(parse_f64("0x1.8p1"), Some(3.0));
         assert_eq!(parse_f64("0x1.999999999999ap-4"), Some(0.1));

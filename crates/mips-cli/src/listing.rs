@@ -2,7 +2,7 @@
 //! instructions for `--trace`, and of assembler diagnostics.
 
 use mips_core::isa::{DisasmOptions, decode, disassemble};
-use mips_core::layout::Segment;
+use mips_core::layout::{Segment, TEXT_BASE};
 use mips_core::program::TextEntry;
 use mips_core::{Diagnostic, Program, Severity};
 use std::fmt::Write as _;
@@ -28,48 +28,52 @@ pub fn has_kernel_text(program: &Program) -> bool {
     program.text.iter().any(|e| Segment::of(e.addr) == Segment::KText)
 }
 
-/// The holes in the user `.text` segment (left by `.text <address>`), as
-/// `(first, last)` byte addresses.
+/// The holes in the user `.text` image (see [`text_image`]) as `(first,
+/// last)` byte addresses: before the first instruction when the code does
+/// not start at `0x00400000`, and between parts placed with `.text <address>`.
 pub fn text_gaps(program: &Program) -> Vec<(u32, u32)> {
     let mut gaps = Vec::new();
-    let mut next = None;
+    let mut next = TEXT_BASE;
     for e in user_text(program) {
-        if let Some(n) = next
-            && e.addr > n
-        {
-            gaps.push((n, e.addr - 1));
+        if e.addr > next {
+            gaps.push((next, e.addr - 1));
         }
-        next = Some(e.addr.wrapping_add(4));
+        next = e.addr.wrapping_add(4);
     }
     gaps
 }
 
-/// The user `.text` segment as a memory image, from its first word to its
-/// last: word i is the one at the first address + 4i, with zero words in the
-/// gaps, so that loading it at consecutive addresses keeps every jump target.
-fn text_image(program: &Program) -> Vec<u32> {
-    let mut words = Vec::new();
-    let mut next = None;
-    for e in user_text(program) {
-        if let Some(n) = next
-            && e.addr > n
-        {
-            words.extend(std::iter::repeat_n(0, ((e.addr - n) / 4) as usize));
+/// How many zero words [`text_image`] adds to fill the gaps.
+pub fn fill_words(program: &Program) -> u64 {
+    text_gaps(program).iter().map(|&(first, last)| u64::from(last - first + 1) / 4).sum()
+}
+
+/// The user `.text` segment as a memory image, from `0x00400000` (the
+/// segment base, where MARS dumps start) to its last word: word i is the one
+/// at `0x00400000 + 4i`, with zero words in the gaps, so that loading it at
+/// the segment base keeps every jump target. Produced lazily: a far `.text`
+/// address makes a long image, but never a big allocation.
+pub fn text_image(program: &Program) -> impl Iterator<Item = u32> + '_ {
+    user_text(program)
+        .scan(TEXT_BASE, |next, e| {
+            let fill = e.addr.saturating_sub(*next) / 4;
+            *next = e.addr.wrapping_add(4);
+            Some(std::iter::repeat_n(0, fill as usize).chain(std::iter::once(e.word)))
+        })
+        .flatten()
+}
+
+/// Writes the user `.text` image (see [`text_image`]) to `out`, one word per
+/// line: 8 hex digits, or 32 binary digits when `binary`.
+pub fn write_image(out: &mut impl std::io::Write, program: &Program, binary: bool) -> std::io::Result<()> {
+    for word in text_image(program) {
+        if binary {
+            writeln!(out, "{word:032b}")?;
+        } else {
+            writeln!(out, "{word:08x}")?;
         }
-        words.push(e.word);
-        next = Some(e.addr.wrapping_add(4));
     }
-    words
-}
-
-/// The user `.text` image (see [`text_image`]), one 8-digit hex word per line.
-pub fn hex_lines(program: &Program) -> Vec<String> {
-    text_image(program).iter().map(|w| format!("{w:08x}")).collect()
-}
-
-/// The user `.text` image (see [`text_image`]), one 32-digit binary word per line.
-pub fn bin_lines(program: &Program) -> Vec<String> {
-    text_image(program).iter().map(|w| format!("{w:032b}")).collect()
+    Ok(())
 }
 
 fn file_name(program: &Program, file: u16) -> &str {
@@ -219,8 +223,22 @@ mod tests {
                 Symbol { name: "main".into(), addr: 0x0040_0000, global: true, loc: SourceLoc::new(0, 3) },
                 Symbol { name: "msg".into(), addr: 0x1001_0000, global: false, loc: SourceLoc::new(0, 1) },
             ],
-            diagnostics: vec![],
+            ..Program::default()
         }
+    }
+
+    fn hex_lines(p: &Program) -> Vec<String> {
+        image_lines(p, false)
+    }
+
+    fn bin_lines(p: &Program) -> Vec<String> {
+        image_lines(p, true)
+    }
+
+    fn image_lines(p: &Program, binary: bool) -> Vec<String> {
+        let mut out = Vec::new();
+        write_image(&mut out, p, binary).unwrap();
+        String::from_utf8(out).unwrap().lines().map(str::to_string).collect()
     }
 
     #[test]
@@ -232,6 +250,7 @@ mod tests {
         assert_eq!(bin[0], "00100100000000100000000000000100");
         assert!(has_kernel_text(&p));
         assert!(text_gaps(&p).is_empty());
+        assert_eq!(fill_words(&p), 0);
     }
 
     #[test]
@@ -245,6 +264,34 @@ mod tests {
         );
         assert_eq!(bin_lines(&p)[5], "0".repeat(32));
         assert_eq!(text_gaps(&p), vec![(0x0040_0010, 0x0040_0017)]);
+        assert_eq!(fill_words(&p), 2);
+    }
+
+    #[test]
+    fn an_image_starts_at_the_segment_base() {
+        // `.text 0x00400008` before the first instruction: line i is still
+        // the word at 0x00400000 + 4i, as in a MARS dump.
+        let mut p = sample();
+        p.text.retain(|e| e.addr >= 0x0040_0008);
+        assert_eq!(hex_lines(&p), vec!["00000000", "00000000", "34240000", "08100000"]);
+        assert_eq!(text_gaps(&p), vec![(0x0040_0000, 0x0040_0007)]);
+        // A program without user code has an empty image and no gaps.
+        p.text.clear();
+        assert!(hex_lines(&p).is_empty() && text_gaps(&p).is_empty());
+    }
+
+    #[test]
+    fn a_far_text_address_streams_without_building_the_image() {
+        // 0x0ff00000 is ~63 million words past the base: the image is
+        // produced word by word, never built in memory.
+        let mut p = sample();
+        p.text.insert(4, entry(0x0ff0_0000, 0x0000_000c, 7, "syscall", 0, 1));
+        assert_eq!(fill_words(&p), u64::from((0x0ff0_0000 - 0x0040_0010) / 4u32));
+        assert_eq!(text_image(&p).take(5).collect::<Vec<_>>(), [0x2402_0004, 0x3c01_1001, 0x3424_0000, 0x0810_0000, 0]);
+        let mut p = sample();
+        p.text.insert(4, entry(0x0050_0000, 0x0000_000c, 7, "syscall", 0, 1));
+        assert_eq!(text_image(&p).count(), 0x4_0001);
+        assert_eq!(text_image(&p).last(), Some(0x0000_000c));
     }
 
     #[test]
