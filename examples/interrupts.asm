@@ -57,7 +57,8 @@ main:
         # ---- 3. do "useful work" until the handler says we are done -------------
         li      $s0, 0
 spin:
-        addi    $s0, $s0, 1         # count (the interrupts happen in between)
+        addiu   $s0, $s0, 1         # count (the interrupts happen in between);
+                                    # addiu wraps around instead of trapping
         lw      $t1, done_flag
         beqz    $t1, spin
 

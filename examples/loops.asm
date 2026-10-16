@@ -8,15 +8,17 @@
 #    * do-while loop: body first, then test (powers of two below 1000).
 #    * Nested loops: an inner loop whose length depends on the outer counter.
 #    * Counting down with bgtz.
-#    * Pseudo branches such as "bgt $t0, 10, done" expand into slt + beq/bne
-#      using the assembler temporary $at.
+#    * Pseudo branches such as "bgt $t0, $t1, done" expand into slt + beq/bne
+#      using the assembler temporary $at; with a constant, as in
+#      "bgt $t0, 10, done", a "li $at, 10" comes first.
 #
 #  Try this in the simulator
 #    * Set a breakpoint (F9 or click the gutter) on the "add $s1, $s1, $t0"
 #      line of the while loop and press F5 repeatedly: each press runs one
 #      iteration, and you can watch $t0 and $s1 in the Registers tab.
-#    * Compare the source line "bgt $t0, 10, for_done" with the two real
-#      instructions it became in the Text Segment.
+#    * Compare the source line "bgt $t0, 10, for_done" with the three real
+#      instructions it became in the Text Segment (addiu, slt, bne): the
+#      addiu is the "li $at, 10".
 #    * Slow the run speed down (toolbar) to watch the loops execute.
 #
 #  Settings: defaults.

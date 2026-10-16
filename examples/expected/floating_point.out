@@ -10,6 +10,7 @@ Double precision (64-bit double):
   37 C in F     = 98.6
 Conversions:
   int 7 -> float  = 7.0
+  0.1f -> double  = 0.10000000149011612
   trunc(7.9)      = 7
   round(2.5)      = 2
   round(3.5)      = 4

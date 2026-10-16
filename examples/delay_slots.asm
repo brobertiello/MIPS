@@ -14,8 +14,9 @@
 #      OFF; this program checks the setting first.
 #
 #  Required settings
-#    * Turn ON Settings > Machine > "Delay slots" (or the toolbar delay-slot
-#      toggle), then assemble (F3) and run. From the command line:
+#    * Turn ON delay slots: Settings > Delay slots in the menu bar, or the
+#      "Delay slots" checkbox in the toolbar (changing it reassembles the
+#      program), then run (F5). From the command line:
 #        mips-cli run examples/delay_slots.asm --delay-slots
 #    * With delay slots off the program explains this and exits with code 1.
 #
@@ -30,7 +31,8 @@
 # =============================================================================
 
         .data
-s_off:   .asciiz "Delay slots are OFF. Turn on Settings > Machine > Delay slots, assemble and run again.\n"
+s_off:   .ascii  "Delay slots are OFF. Turn on Settings > Delay slots (or the Delay slots checkbox\n"
+         .asciiz "in the toolbar) and run again. From the command line, add --delay-slots.\n"
 s_on:    .asciiz "Delay slots are ON: the instruction after a branch or jump always executes.\n"
 s_1:     .asciiz "1) Taken branch: $t0 = "
 s_1b:    .asciiz " (the delay-slot addi ran, the one after it was skipped)\n"

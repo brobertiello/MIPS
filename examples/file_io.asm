@@ -14,13 +14,19 @@
 #    * close (16): $a0 = descriptor. Close every file you open.
 #
 #  Try this in the simulator
-#    * Run it, then look for "mips_file_demo.txt" next to this program (the
-#      folder of the source file; mips-cli uses the current directory).
+#    * Run it, then look for "mips_file_demo.txt" next to this program: the
+#      name is relative, so the file goes in the folder of the saved source
+#      file. An example opened from File > Examples has not been saved yet,
+#      so it has no folder and the file goes to the simulator's working
+#      directory (usually the folder it was started from) instead: save the
+#      example first with File > Save As... to choose where the file goes.
+#      mips-cli uses the current directory.
 #    * Watch $v0 after each file syscall and the "buffer" in the Memory tab
 #      (ASCII view) after the read.
 #
-#  Settings: file I/O must be enabled (Settings > Machine > file I/O, on by
-#  default). The program creates or overwrites mips_file_demo.txt.
+#  Settings: file I/O must be enabled (on by default; it is the "File I/O
+#  syscalls" row of Settings > All settings... > Execution). The program
+#  creates or overwrites mips_file_demo.txt.
 # =============================================================================
 
         .data

@@ -9,10 +9,13 @@
 #    * Printing: print_float (service 2) prints $f12, print_double
 #      (service 3) prints the pair $f12/$f13.
 #    * Floating point is approximate: 0.1 + 0.2 is not exactly 0.3.
-#    * Conversions: cvt.s.w (int -> float), cvt.d.s, and the four ways to
+#    * Conversions: cvt.s.w (int -> float), cvt.d.s (float -> double, which
+#      shows that the float 0.1 is not exactly 0.1), and the four ways to
 #      turn a float into an integer: trunc, round (half to even), ceil, floor.
 #      mtc1 / mfc1 copy raw bits between integer and FP registers.
-#    * Comparisons set a condition flag (c.lt.s) that bc1t / bc1f test.
+#    * Comparisons set a condition flag (c.lt.s) that the branch bc1t tests.
+#    * Like the $s registers, $f20..$f31 keep their values across a call;
+#      a function may change $f0..$f19.
 #
 #  Try this in the simulator
 #    * Open the Registers tab's "Floating point" view: each register shows
@@ -29,7 +32,6 @@
         .data
 pi:       .float  3.14159265
 radius:   .float  2.5
-two_f:    .float  2.0
 tenth_f:  .float  0.1
 fifth_f:  .float  0.2
 tenth_d:  .double 0.1
@@ -53,6 +55,7 @@ s_sqrt_d: .asciiz "  sqrt(2)       = "
 s_temp:   .asciiz "  37 C in F     = "
 s_conv:   .asciiz "Conversions:\n"
 s_itof:   .asciiz "  int 7 -> float  = "
+s_ftod:   .asciiz "  0.1f -> double  = "
 s_trunc:  .asciiz "  trunc(7.9)      = "
 s_round1: .asciiz "  round(2.5)      = "
 s_round2: .asciiz "  round(3.5)      = "
@@ -72,22 +75,24 @@ main:
         la      $a0, s_single
         jal     print_str
 
-        l.s     $f0, pi             # $f0 = pi
-        l.s     $f1, radius         # $f1 = r = 2.5
+        # pi, r and 2.0 are needed after the calls below, so they live in
+        # $f20..$f22, which a function must not change (like $s registers).
+        l.s     $f20, pi            # $f20 = pi
+        l.s     $f21, radius        # $f21 = r = 2.5
+        li.s    $f22, 2.0           # $f22 = 2.0: li.s needs no .float in .data
 
         la      $a0, s_radius
-        mov.s   $f12, $f1           # print_float prints $f12
+        mov.s   $f12, $f21          # print_float prints $f12
         jal     print_float_line
 
-        mul.s   $f2, $f1, $f1       # r * r
-        mul.s   $f2, $f2, $f0       # area = pi * r * r
+        mul.s   $f4, $f21, $f21     # r * r
+        mul.s   $f4, $f4, $f20      # area = pi * r * r
         la      $a0, s_area
-        mov.s   $f12, $f2
+        mov.s   $f12, $f4
         jal     print_float_line
 
-        l.s     $f3, two_f
-        mul.s   $f4, $f3, $f0       # 2 * pi
-        mul.s   $f4, $f4, $f1       # circumference = 2 * pi * r
+        mul.s   $f4, $f22, $f20     # 2 * pi
+        mul.s   $f4, $f4, $f21      # circumference = 2 * pi * r
         la      $a0, s_circ
         mov.s   $f12, $f4
         jal     print_float_line
@@ -98,7 +103,7 @@ main:
         la      $a0, s_sum_s
         jal     print_float_line
 
-        sqrt.s  $f12, $f3           # sqrt(2.0)
+        sqrt.s  $f12, $f22          # sqrt(2.0)
         la      $a0, s_sqrt_s
         jal     print_float_line
 
@@ -142,6 +147,11 @@ main:
         mov.s   $f12, $f4
         jal     print_float_line
 
+        l.s     $f6, tenth_f        # the float nearest to 0.1 ...
+        cvt.d.s $f12, $f6           # ... converted exactly to a double, which
+        la      $a0, s_ftod         # prints enough digits to show the error
+        jal     print_double_line
+
         la      $s0, values         # 7.9, 2.5, 3.5, -2.5
         l.s     $f6, 0($s0)
         trunc.w.s $f8, $f6          # toward zero: 7
@@ -167,6 +177,7 @@ main:
         la      $a0, s_ceil
         jal     print_int_line
 
+        l.s     $f6, 12($s0)        # -2.5 again: the call may have changed $f6
         floor.w.s $f8, $f6          # down, toward -infinity: -3
         mfc1    $a1, $f8
         la      $a0, s_floor

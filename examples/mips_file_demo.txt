@@ -1,3 +1,0 @@
-Line 1: written by MIPS
-Line 2: syscalls 13-16
-Line 3: appended
