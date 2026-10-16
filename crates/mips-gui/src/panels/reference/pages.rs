@@ -1,0 +1,731 @@
+//! Detail pages of the reference browser. Every function draws one page
+//! and returns the page to open next when the user clicks a link.
+
+use super::index::{Group, Page, RefIndex, RegKind, RegRef, exception_causes, instr_doc, pseudo_groups, reg_ref};
+use super::isa_info::{
+    behaviour_tags, encoding_template, grouped_bits, operand_notes, readable_operation, sample_assembly, sample_instr,
+    syntax_forms,
+};
+use super::markdown;
+use super::widgets::{asm_line, code_block, section};
+use crate::format::{double_text, float_text, hex32};
+use crate::theme::{Palette, palette};
+use eframe::egui::text::{LayoutJob, TextFormat};
+use eframe::egui::{self, Align, Layout, RichText, Sense, TextStyle, TextWrapMode, Ui};
+use mips_core::docs;
+use mips_core::isa::registers::cp0_name;
+use mips_core::isa::{Format, Op, field_layout};
+use mips_core::{ExceptionCause, Machine, Status};
+
+/// Width of the key column in key/value rows.
+const KEY_WIDTH: f32 = 96.0;
+
+/// Width of the operand column in the operand list.
+const OPERAND_WIDTH: f32 = 64.0;
+
+/// Draw `page`; returns a page to navigate to if a link was clicked.
+pub fn show(ui: &mut Ui, page: &Page, index: &RefIndex, machine: &Machine) -> Option<Page> {
+    let mut go = None;
+    match page {
+        Page::Home => home(ui, index, &mut go),
+        Page::Topic(i) => topic(ui, *i, &mut go),
+        Page::Instruction(op) => instruction(ui, *op, index, &mut go),
+        Page::Pseudo(m) => pseudo(ui, m, &mut go),
+        Page::Directive(name) => directive(ui, name),
+        Page::Syscall(n) => syscall(ui, *n, &mut go),
+        Page::Register(i) => register(ui, *i, index, machine, &mut go),
+        Page::Exception(code) => exception(ui, *code, &mut go),
+    }
+    go
+}
+
+// ------------------------------------------------------------------ helpers
+
+fn title(ui: &mut Ui, text: &str, code: bool) {
+    let rich = RichText::new(text).heading();
+    ui.label(if code { rich.family(egui::FontFamily::Monospace) } else { rich });
+}
+
+/// A paragraph of inline markdown (docs strings may contain `code`/**bold**).
+fn para(ui: &mut Ui, text: &str) {
+    for (n, p) in text.split("\n\n").enumerate() {
+        if n > 0 {
+            ui.add_space(4.0);
+        }
+        ui.add(egui::Label::new(markdown::inline_job(ui, p.trim(), TextStyle::Body)).wrap_mode(TextWrapMode::Wrap));
+    }
+}
+
+/// A row with a fixed-width key column and a wrapping value column.
+fn row(ui: &mut Ui, width: f32, key: RichText, value: impl FnOnce(&mut Ui)) {
+    ui.horizontal_top(|ui| {
+        let size = egui::vec2(width, ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Min), |ui| {
+            ui.set_min_width(width);
+            ui.label(key);
+        });
+        ui.vertical(value);
+    });
+}
+
+/// A key/value row with a muted key.
+fn kv(ui: &mut Ui, key: &str, value: impl FnOnce(&mut Ui)) {
+    let muted = palette(ui).muted;
+    row(ui, KEY_WIDTH, RichText::new(key).color(muted), value);
+}
+
+fn kv_text(ui: &mut Ui, key: &str, value: &str) {
+    kv(ui, key, |ui| para(ui, value));
+}
+
+/// A small rounded tag with a tooltip.
+fn chip(ui: &mut Ui, text: &str, tooltip: &str, color: egui::Color32) {
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0, color))
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(6, 1))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).small().color(color));
+        })
+        .response
+        .on_hover_text(tooltip);
+}
+
+/// A link to another page.
+fn link(ui: &mut Ui, text: impl Into<RichText>, target: Page, go: &mut Option<Page>) -> egui::Response {
+    let resp = ui.link(text.into());
+    if resp.clicked() {
+        *go = Some(target);
+    }
+    resp
+}
+
+fn mono_link(ui: &mut Ui, text: &str, target: Page, go: &mut Option<Page>) {
+    link(ui, RichText::new(text).monospace(), target, go);
+}
+
+fn topic_link(ui: &mut Ui, id: &str, label: &str, go: &mut Option<Page>) {
+    if let Some(i) = docs::topics().iter().position(|t| t.id == id) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Learn more:").color(palette(ui).muted));
+            link(ui, docs::topics()[i].title, Page::Topic(i), go).on_hover_text(label.to_string());
+        });
+    }
+}
+
+fn undocumented(ui: &mut Ui, what: &str) {
+    ui.label(RichText::new(format!("No detailed documentation is available for this {what}.")).weak());
+}
+
+fn format_tooltip(f: Format) -> &'static str {
+    match f {
+        Format::R => "Register format: op | rs | rt | rd | shamt | funct. Operands are registers.",
+        Format::I => {
+            "Immediate format: op | rs | rt | 16-bit immediate. Used for constants, loads/stores and branches."
+        }
+        Format::J => "Jump format: op | 26-bit target address (in words).",
+        Format::FR => "Floating-point register format: op | fmt | ft | fs | fd | funct.",
+        Format::FI => "Floating-point branch format: op | fmt | cc | offset.",
+        Format::Cop => "Coprocessor format: moves between the CPU and a coprocessor, or coprocessor control.",
+    }
+}
+
+// ------------------------------------------------------------------ home
+
+fn home(ui: &mut Ui, index: &RefIndex, go: &mut Option<Page>) {
+    let pal = palette(ui);
+    title(ui, "MIPS Reference", false);
+    para(
+        ui,
+        "Look up any instruction, pseudo-instruction, directive, syscall, register or exception. \
+         Type in the search box (try `add`, `print`, `$sp` or `overflow`) or browse the groups on the left.",
+    );
+    let topics = docs::topics();
+    if !topics.is_empty() {
+        section(ui, "Start here");
+        for (i, t) in topics.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{:>2}.", i + 1)).color(pal.muted).monospace());
+                link(ui, t.title, Page::Topic(i), go);
+            });
+        }
+    }
+    section(ui, "What's inside");
+    for g in Group::ALL {
+        let n = index.entries.iter().filter(|e| e.group == g).count();
+        if n > 0 {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{n:>4}")).monospace().color(pal.muted));
+                ui.label(g.title()).on_hover_text(g.tooltip());
+            });
+        }
+    }
+    section(ui, "Tips");
+    for tip in [
+        "Every instruction page shows its syntax, what each operand means, and its binary encoding.",
+        "Copy buttons put examples on the clipboard so you can paste them into the editor.",
+        "Back and Forward (top left) retrace your steps through the reference.",
+    ] {
+        ui.horizontal_top(|ui| {
+            ui.label("•");
+            ui.add(egui::Label::new(tip).wrap_mode(TextWrapMode::Wrap));
+        });
+    }
+}
+
+// ------------------------------------------------------------------ topic
+
+fn topic(ui: &mut Ui, i: usize, go: &mut Option<Page>) {
+    let topics = docs::topics();
+    let Some(t) = topics.get(i) else {
+        undocumented(ui, "topic");
+        return;
+    };
+    title(ui, t.title, false);
+    ui.add_space(4.0);
+    // Avoid repeating the title when the body starts with the same heading.
+    let body = t.body.trim_start();
+    let body = match body.strip_prefix('#').map(str::trim_start) {
+        Some(rest) if rest.starts_with(t.title) && !rest.starts_with('#') => {
+            rest[t.title.len()..].split_once('\n').map_or("", |(_, b)| b)
+        }
+        _ => body,
+    };
+    markdown::render(ui, body);
+    ui.add_space(12.0);
+    ui.separator();
+    ui.horizontal(|ui| {
+        if i > 0 {
+            link(ui, format!("‹ {}", topics[i - 1].title), Page::Topic(i - 1), go);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if let Some(next) = topics.get(i + 1) {
+                link(ui, format!("{} ›", next.title), Page::Topic(i + 1), go);
+            }
+        });
+    });
+}
+
+// ------------------------------------------------------------------ instruction
+
+fn instruction(ui: &mut Ui, op: Op, index: &RefIndex, go: &mut Option<Page>) {
+    let pal = palette(ui);
+    let info = op.info();
+    let doc = instr_doc(op);
+    let nonempty = |s: &'static str| (!s.trim().is_empty()).then_some(s);
+
+    ui.horizontal_wrapped(|ui| {
+        title(ui, op.mnemonic(), true);
+        ui.add_space(8.0);
+        chip(ui, info.format.label(), format_tooltip(info.format), pal.info);
+        chip(ui, info.category.label(), "Instruction category", pal.muted);
+    });
+    if let Some(summary) = doc.and_then(|d| nonempty(d.summary)) {
+        ui.label(RichText::new(summary).strong());
+    }
+    let tags = behaviour_tags(op);
+    if !tags.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            for (tag, tip) in tags {
+                chip(ui, tag, tip, pal.warning);
+            }
+        });
+    }
+
+    section(ui, "Syntax");
+    for form in syntax_forms(op) {
+        ui.horizontal(|ui| {
+            asm_line(ui, &form.text);
+            if let Some(note) = form.note {
+                ui.label(RichText::new(format!("({note})")).small().color(pal.muted));
+            }
+        });
+    }
+    let notes = operand_notes(op);
+    if !notes.is_empty() {
+        ui.add_space(4.0);
+        ui.label(RichText::new("Operands").color(pal.muted));
+        ui.indent("operands", |ui| {
+            for (operand, meaning) in notes {
+                let key = RichText::new(operand).monospace().color(pal.syn_register);
+                row(ui, OPERAND_WIDTH, key, |ui| para(ui, &meaning));
+            }
+        });
+    }
+
+    if let Some(d) = doc {
+        if let Some(text) = nonempty(d.description) {
+            section(ui, "Description");
+            para(ui, text);
+        }
+        if let Some(text) = nonempty(d.operation) {
+            section(ui, "Operation");
+            code_block(ui, &readable_operation(text), false);
+        }
+    }
+
+    encoding(ui, op, &pal);
+
+    if let Some(d) = doc {
+        if let Some(text) = nonempty(d.example) {
+            section(ui, "Example");
+            code_block(ui, text, true);
+        }
+        if let Some(text) = nonempty(d.notes) {
+            section(ui, "Notes");
+            para(ui, text);
+        }
+    }
+
+    let mnemonic = op.mnemonic().to_string();
+    if index.find(&Page::Pseudo(mnemonic.clone())).is_some() {
+        section(ui, "Pseudo-instruction forms");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("The assembler also accepts other operand forms of");
+            mono_link(ui, &mnemonic, Page::Pseudo(mnemonic.clone()), go);
+            ui.label("and expands them into real instructions.");
+        });
+    }
+
+    section(ui, &format!("Related: {}", info.category.label()));
+    ui.horizontal_wrapped(|ui| {
+        for other in Op::all().filter(|o| o.category() == info.category && *o != op) {
+            let summary = instr_doc(other).map(|d| d.summary).filter(|s| !s.is_empty()).unwrap_or("");
+            let resp = link(ui, RichText::new(other.mnemonic()).monospace(), Page::Instruction(other), go);
+            if !summary.is_empty() {
+                resp.on_hover_text(summary);
+            }
+        }
+    });
+}
+
+/// The bit-field diagram, field table and sample encoding.
+fn encoding(ui: &mut Ui, op: Op, pal: &Palette) {
+    let fields = encoding_template(op);
+    let Some(sample) = sample_instr(op) else { return };
+    if fields.is_empty() {
+        return;
+    }
+    section(ui, "Encoding");
+    let color = |i: usize| pal.fields[i % pal.fields.len()];
+
+    // Diagram: one box per field, width proportional to its bits.
+    let small = TextStyle::Small.resolve(ui.style());
+    let mono = TextStyle::Monospace.resolve(ui.style());
+    // Fill the page up to a comfortable width; on very narrow panes names
+    // that do not fit are left to the tooltips.
+    let width = ui.available_width().clamp(120.0, 720.0);
+    let row = ui.text_style_height(&TextStyle::Small);
+    let box_h = ui.text_style_height(&TextStyle::Monospace) * 2.0 + 6.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row + box_h + 2.0), Sense::hover());
+    let bit_w = rect.width() / 32.0;
+    let painter = ui.painter_at(rect.expand(1.0));
+    let text_color = ui.visuals().text_color();
+    for (i, f) in fields.iter().enumerate() {
+        let x0 = rect.left() + (31 - f.hi) as f32 * bit_w;
+        let x1 = rect.left() + (32 - f.lo) as f32 * bit_w;
+        let bits_label = if f.hi == f.lo { f.hi.to_string() } else { format!("{} {}", f.hi, f.lo) };
+        let bits_job = painter.layout_no_wrap(bits_label, small.clone(), pal.muted);
+        if bits_job.size().x <= x1 - x0 {
+            painter.text(
+                egui::pos2(x0 + 2.0, rect.top()),
+                egui::Align2::LEFT_TOP,
+                f.hi.to_string(),
+                small.clone(),
+                pal.muted,
+            );
+            if f.hi != f.lo {
+                painter.text(
+                    egui::pos2(x1 - 2.0, rect.top()),
+                    egui::Align2::RIGHT_TOP,
+                    f.lo.to_string(),
+                    small.clone(),
+                    pal.muted,
+                );
+            }
+        }
+        let b = egui::Rect::from_min_max(egui::pos2(x0, rect.top() + row + 1.0), egui::pos2(x1, rect.bottom()));
+        let c = color(i);
+        painter.rect(b.shrink(0.5), 2.0, c.gamma_multiply(0.18), egui::Stroke::new(1.0, c), egui::StrokeKind::Inside);
+        let name_galley = painter.layout_no_wrap(f.name.to_string(), mono.clone(), c);
+        if name_galley.size().x <= b.width() - 2.0 {
+            painter.galley(egui::pos2(b.center().x - name_galley.size().x / 2.0, b.top() + 2.0), name_galley, c);
+        }
+        let value = f.fixed.clone().unwrap_or_else(|| "·".repeat(f.width() as usize));
+        let value_galley = painter.layout_no_wrap(value, small.clone(), text_color);
+        if value_galley.size().x <= b.width() - 2.0 {
+            let y = b.bottom() - value_galley.size().y - 2.0;
+            painter.galley(egui::pos2(b.center().x - value_galley.size().x / 2.0, y), value_galley, text_color);
+        }
+        let tip = match &f.fixed {
+            Some(bits) => format!("{} (bits {}–{}): fixed {} {}", f.name, f.hi, f.lo, bits, f.meaning),
+            None => format!("{} (bits {}–{}): {}", f.name, f.hi, f.lo, f.meaning),
+        };
+        ui.interact(b, ui.id().with(("enc-field", i)), Sense::hover()).on_hover_text(tip);
+    }
+    ui.add_space(4.0);
+
+    egui::Grid::new(("encoding_fields", op)).num_columns(4).striped(true).spacing([14.0, 2.0]).show(ui, |ui| {
+        for h in ["Field", "Bits", "Value", "Meaning"] {
+            ui.label(RichText::new(h).small().color(pal.muted));
+        }
+        ui.end_row();
+        for (i, f) in fields.iter().enumerate() {
+            ui.label(RichText::new(f.name).monospace().color(color(i)));
+            let bits = if f.hi == f.lo { format!("{}", f.hi) } else { format!("{}–{}", f.hi, f.lo) };
+            ui.label(RichText::new(bits).monospace());
+            match &f.fixed {
+                Some(v) => ui.label(RichText::new(v).monospace()),
+                None => ui.label(RichText::new("operand").italics().color(pal.muted)),
+            };
+            ui.label(&f.meaning);
+            ui.end_row();
+        }
+    });
+
+    ui.add_space(4.0);
+    let asm = sample_assembly(&sample);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Sample:").color(pal.muted));
+        asm_line(ui, &asm);
+        ui.label("=");
+        ui.label(RichText::new(hex32(sample.word)).monospace().strong());
+    });
+    // Binary, coloured per field.
+    let mut job = LayoutJob::default();
+    for (i, span) in field_layout(&sample).iter().enumerate() {
+        if i > 0 {
+            job.append(" ", 0.0, TextFormat::simple(mono.clone(), text_color));
+        }
+        job.append(&span.bits(), 0.0, TextFormat::simple(mono.clone(), color(i)));
+    }
+    ui.add(egui::Label::new(job).wrap_mode(TextWrapMode::Extend))
+        .on_hover_text(format!("The sample's 32 bits, grouped by field: {}", grouped_bits(&sample)));
+    let rendered = docs::render_operation(&sample, mips_core::layout::TEXT_BASE);
+    if instr_doc(op).is_some_and(|d| !d.operation.is_empty()) && !rendered.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("For this sample:").color(pal.muted));
+            ui.label(RichText::new(rendered).monospace());
+        });
+    }
+}
+
+// ------------------------------------------------------------------ pseudo
+
+fn pseudo(ui: &mut Ui, mnemonic: &str, go: &mut Option<Page>) {
+    let pal = palette(ui);
+    title(ui, mnemonic, true);
+    ui.label(
+        RichText::new("Pseudo-instruction: the assembler replaces it with one or more real instructions.")
+            .color(pal.muted),
+    );
+    let forms = pseudo_groups().into_iter().find(|(m, _)| m == mnemonic).map(|(_, f)| f).unwrap_or_default();
+    if forms.is_empty() {
+        undocumented(ui, "pseudo-instruction");
+    }
+    for (n, d) in forms.iter().enumerate() {
+        ui.add_space(6.0);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                if forms.len() > 1 {
+                    ui.label(RichText::new(format!("Form {}:", n + 1)).color(pal.muted));
+                }
+                asm_line(ui, d.syntax);
+            });
+            if !d.summary.is_empty() {
+                para(ui, d.summary);
+            }
+            if !d.expansion.is_empty() {
+                ui.label(RichText::new("Expands to:").color(pal.muted));
+                code_block(ui, d.expansion, true);
+                let used = real_ops_in(d.expansion);
+                if !used.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Uses:").color(pal.muted));
+                        for op in used {
+                            mono_link(ui, op.mnemonic(), Page::Instruction(op), go);
+                        }
+                    });
+                }
+            }
+            if !d.example.is_empty() {
+                ui.label(RichText::new("Example:").color(pal.muted));
+                code_block(ui, d.example, true);
+            }
+        });
+    }
+    if let Some(op) = Op::from_mnemonic(mnemonic) {
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("There is also a real instruction");
+            mono_link(ui, op.mnemonic(), Page::Instruction(op), go);
+            ui.label("with this name; the operands decide which one is meant.");
+        });
+    }
+    topic_link(ui, "pseudo-instructions", "How the assembler expands pseudo-instructions", go);
+}
+
+/// The distinct real instructions named at the start of expansion lines.
+fn real_ops_in(expansion: &str) -> Vec<Op> {
+    let mut ops = Vec::new();
+    for line in expansion.lines() {
+        let word = line.trim().split(|c: char| c.is_whitespace()).next().unwrap_or("");
+        if let Some(op) = Op::from_mnemonic(word)
+            && !ops.contains(&op)
+        {
+            ops.push(op);
+        }
+    }
+    ops
+}
+
+// ------------------------------------------------------------------ directive
+
+fn directive(ui: &mut Ui, name: &str) {
+    let pal = palette(ui);
+    let doc = docs::directive_docs().iter().find(|d| d.name.eq_ignore_ascii_case(name));
+    title(ui, name, true);
+    ui.label(RichText::new("Assembler directive").color(pal.muted));
+    let Some(d) = doc else {
+        undocumented(ui, "directive");
+        return;
+    };
+    if !d.summary.is_empty() {
+        ui.label(RichText::new(d.summary).strong());
+    }
+    if !d.syntax.is_empty() {
+        section(ui, "Syntax");
+        asm_line(ui, d.syntax);
+    }
+    if !d.description.is_empty() {
+        section(ui, "Description");
+        para(ui, d.description);
+    }
+    if !d.example.is_empty() {
+        section(ui, "Example");
+        code_block(ui, d.example, true);
+    }
+}
+
+// ------------------------------------------------------------------ syscall
+
+fn syscall(ui: &mut Ui, number: u32, go: &mut Option<Page>) {
+    let pal = palette(ui);
+    let Some(d) = docs::syscall_docs().iter().find(|d| d.number == number) else {
+        title(ui, &format!("Syscall {number}"), false);
+        ui.label(
+            RichText::new(format!(
+                "Service {number} is not documented. Using it makes the program stop with \
+                 \"invalid or unimplemented syscall service {number}\"."
+            ))
+            .color(pal.warning),
+        );
+        return;
+    };
+    title(ui, &format!("Syscall {}: {}", d.number, d.name), false);
+    if !d.summary.is_empty() {
+        ui.label(RichText::new(d.summary).strong());
+    }
+    ui.add_space(4.0);
+    kv(ui, "Service", |ui| {
+        ui.label(RichText::new(format!("$v0 = {}", d.number)).monospace());
+    });
+    kv_text(ui, "Arguments", if d.arguments.is_empty() { "none" } else { d.arguments });
+    kv_text(ui, "Results", if d.results.is_empty() { "none" } else { d.results });
+    if !d.notes.is_empty() {
+        kv_text(ui, "Notes", d.notes);
+    }
+    section(ui, "How to call it");
+    let snippet = format!(
+        "li   $v0, {}          # service {} ({})\n# ...put the arguments listed above in place...\nsyscall",
+        d.number, d.number, d.name
+    );
+    code_block(ui, &snippet, true);
+    topic_link(ui, "syscalls-and-io", "Using syscalls for input and output", go);
+}
+
+// ------------------------------------------------------------------ register
+
+fn register(ui: &mut Ui, i: usize, index: &RefIndex, machine: &Machine, go: &mut Option<Page>) {
+    let pal = palette(ui);
+    let Some(r) = index.registers.get(i) else {
+        undocumented(ui, "register");
+        return;
+    };
+    title(ui, &r.name, true);
+    ui.label(RichText::new(format!("{} register", r.kind.title())).color(pal.muted));
+    ui.add_space(4.0);
+    let refr = reg_ref(r);
+    match refr {
+        RegRef::Gpr(_) | RegRef::Fprs(_) | RegRef::Cp0(_) => kv(ui, "Number", |ui| {
+            let text = match r.kind {
+                RegKind::Cp0 => format!("{} (coprocessor 0 register ${})", r.number, r.number),
+                _ => r.number.to_string(),
+            };
+            ui.label(RichText::new(text).monospace());
+        }),
+        _ => {}
+    }
+    kv_text(ui, "Use", if r.usage.is_empty() { "No description available." } else { r.usage });
+    if let Some(preserved) = r.preserved {
+        kv_text(
+            ui,
+            "Preserved",
+            if preserved {
+                "Yes (callee-saved): a function that changes it must save it first and restore it before returning."
+            } else {
+                "No (caller-saved): any function call may change it, so save it yourself if you need it afterwards."
+            },
+        );
+    }
+
+    section(ui, "Current value");
+    if machine.status == Status::Idle {
+        ui.label(RichText::new("Assemble a program (F3) to see its value.").weak());
+    } else {
+        let cpu = &machine.cpu;
+        let word = |v: u32| format!("{}  ({} signed, {} unsigned)", hex32(v), v as i32, v);
+        match &refr {
+            RegRef::Gpr(n) => {
+                ui.label(RichText::new(word(cpu.reg(*n))).monospace());
+            }
+            RegRef::Hi => {
+                ui.label(RichText::new(word(cpu.hi)).monospace());
+            }
+            RegRef::Lo => {
+                ui.label(RichText::new(word(cpu.lo)).monospace());
+            }
+            RegRef::Pc => {
+                ui.label(RichText::new(hex32(cpu.pc)).monospace());
+            }
+            RegRef::Cp0(n) => {
+                let name = cp0_name(*n);
+                let label = if name.is_empty() {
+                    hex32(cpu.cp0[*n & 31])
+                } else {
+                    format!("{name} = {}", hex32(cpu.cp0[*n & 31]))
+                };
+                ui.label(RichText::new(label).monospace());
+            }
+            RegRef::Fprs(nums) => {
+                for &n in nums {
+                    let bits = cpu.fpr[n & 31];
+                    let mut text = format!("$f{n:<2} = {}  float {}", hex32(bits), float_text(f32::from_bits(bits)));
+                    if n % 2 == 0 && n < 31 {
+                        text.push_str(&format!("  double ($f{n}/$f{}) {}", n + 1, double_text(cpu.f64(n))));
+                    }
+                    ui.label(RichText::new(text).monospace());
+                }
+            }
+            RegRef::Fcc => {
+                let flags: Vec<String> = (0..8).map(|c| format!("{c}:{}", u8::from(cpu.fcc(c)))).collect();
+                ui.label(RichText::new(flags.join("  ")).monospace());
+            }
+            RegRef::Unknown => {
+                ui.label(RichText::new("Not shown for this entry.").weak());
+            }
+        }
+    }
+    topic_link(ui, "registers-and-conventions", "Register names and calling conventions", go);
+}
+
+// ------------------------------------------------------------------ exception
+
+/// How this simulator raises each exception, and which instructions do.
+fn exception_sources(cause: ExceptionCause) -> (&'static str, Vec<Op>) {
+    use ExceptionCause::*;
+    match cause {
+        Interrupt => (
+            "A device asked for attention: the keyboard (a key arrived) or the display (ready for the next \
+             character) with its interrupt-enable bit set. It is taken only when a kernel handler exists, \
+             Status.IE = 1, Status.EXL = 0 and the line's mask bit in Status is set.",
+            vec![],
+        ),
+        AddressLoad => (
+            "A load from an address that is not a multiple of the access size, or from the reserved area \
+             below 0x00400000; also fetching an instruction from a misaligned PC (e.g. `jr` to a bad address).",
+            Op::all().filter(|o| o.is_load()).collect(),
+        ),
+        AddressStore => (
+            "A store to a misaligned address, the reserved area, or the text segment (unless self-modifying \
+             code is enabled in Settings).",
+            Op::all().filter(|o| o.is_store()).collect(),
+        ),
+        BusInstruction | BusData | CoprocessorUnusable => ("Not raised by this simulator.", vec![]),
+        Syscall => (
+            "The `syscall` instruction. This simulator performs the service directly (as MARS does) \
+             instead of vectoring to a handler.",
+            vec![Op::Syscall],
+        ),
+        Breakpoint => (
+            "The `break` instruction. The `div`/`rem` pseudo-instructions use it to stop on division by zero.",
+            vec![Op::Break],
+        ),
+        ReservedInstruction => (
+            "Executing a word that is not a supported instruction (for example data placed in .text with .word).",
+            vec![],
+        ),
+        Overflow => (
+            "Signed overflow in `add`, `addi` or `sub`. The unsigned versions (`addu`, `addiu`, `subu`) never trap.",
+            vec![Op::Add, Op::Addi, Op::Sub],
+        ),
+        Trap => (
+            "A trap instruction whose condition is true.",
+            Op::all().filter(|o| o.category() == mips_core::isa::Category::Trap).collect(),
+        ),
+        FloatingPoint => ("Not raised: floating-point operations never trap in this simulator.", vec![]),
+    }
+}
+
+fn exception(ui: &mut Ui, code: u32, go: &mut Option<Page>) {
+    let pal = palette(ui);
+    let Some(cause) = exception_causes().into_iter().find(|c| c.code() == code) else {
+        undocumented(ui, "exception");
+        return;
+    };
+    title(ui, &format!("Exception {code}: {}", cause.mnemonic()), false);
+    ui.label(RichText::new(cause.description()).strong());
+    ui.add_space(4.0);
+    kv(ui, "ExcCode", |ui| {
+        ui.label(RichText::new(format!("{code} (Cause bits 6–2 = {code:05b})")).monospace());
+    });
+    let (raised_by, ops) = exception_sources(cause);
+    kv_text(ui, "Raised by", raised_by);
+    if !ops.is_empty() {
+        kv(ui, "Instructions", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for op in ops {
+                    mono_link(ui, op.mnemonic(), Page::Instruction(op), go);
+                }
+            });
+        });
+    }
+    section(ui, "What happens");
+    para(
+        ui,
+        "**With a kernel exception handler** (code assembled with `.ktext 0x80000180`): Cause.ExcCode is set \
+         to the code above, EPC gets the address of the faulting instruction (Cause.BD marks a branch delay \
+         slot), BadVAddr gets the bad address for address errors, Status.EXL is set and execution jumps to \
+         0x80000180. The handler reads these with `mfc0` and returns with `eret`.",
+    );
+    ui.add_space(4.0);
+    para(
+        ui,
+        "**Without a handler** the program stops with a runtime error such as \"Runtime exception at \
+         0x00400010: arithmetic overflow\". Step back (F8) to see what led to it.",
+    );
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("All causes:").color(pal.muted));
+        for c in exception_causes() {
+            let text = RichText::new(format!("{} {}", c.code(), c.mnemonic())).monospace();
+            if c == cause {
+                ui.label(text.strong());
+            } else {
+                link(ui, text, Page::Exception(c.code()), go).on_hover_text(c.description());
+            }
+        }
+    });
+    topic_link(ui, "exceptions-and-interrupts", "Writing exception and interrupt handlers", go);
+}

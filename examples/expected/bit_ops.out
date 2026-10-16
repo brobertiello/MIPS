@@ -1,0 +1,24 @@
+value              = 0x12345678
+value in binary    = 00010010001101000101011001111000
+value & 0x0000ffff = 0x00005678
+value | 0xff000000 = 0xff345678
+value ^ 0xffffffff = 0xedcba987
+nor(value, 0)      = 0xedcba987
+value << 4         = 0x23456780
+value >> 4 (srl)   = 0x01234567
+0x80000000 srl 4   = 0x08000000
+0x80000000 sra 4   = 0xf8000000
+value ror 8        = 0x78123456
+value rol 8        = 0x34567812
+bits 8..15 (shift) = 0x00000056
+bits 8..15 (ext)   = 0x00000056
+ins 0xab at bit 0  = 0x123456ab
+set bit 31         = 0x92345678
+clear bit 4        = 0x12345668
+toggle bit 0       = 0x12345679
+bit 3 is set
+number of 1 bits   = 13
+clz(0x00010000)    = 15
+64 is a power of two? yes
+96 is a power of two? no
+xor swap: a = 222, b = 111

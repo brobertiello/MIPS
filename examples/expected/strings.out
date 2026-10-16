@@ -1,0 +1,7 @@
+Original:  Hello, MIPS World
+Length:    17
+Uppercase: HELLO, MIPS WORLD
+Reversed:  dlroW SPIM ,olleH
+Vowels:    4
+'l' count: 3
+strcmp(apple, apricot) = -2 (apple comes first)

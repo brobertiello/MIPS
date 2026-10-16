@@ -1,19 +1,35 @@
 //! The simulated computer: CPU + memory + devices + I/O + debugger state.
 //!
-//! OWNED BY: execution agent — see DESIGN.md. Public field names and method
-//! signatures in this file are a contract used by the GUI, CLI and syscalls;
-//! keep them. Bodies marked `todo!()` are to be implemented.
+//! [`Machine`] ties the pieces together and implements the stepping model of
+//! DESIGN.md section 4: fetch, interrupts, exceptions, delay slots, the
+//! syscall dispatch, undo history (step-back), the execution trace,
+//! statistics and breakpoints. Instruction semantics live in
+//! `cpu::exec`.
+//!
+//! The public field names and method signatures are a contract used by the
+//! GUI, the CLI and the syscall services.
+
+mod code_map;
+#[cfg(test)]
+pub(crate) mod test_support;
+#[cfg(test)]
+mod tests;
 
 use crate::config::MachineConfig;
-use crate::cpu::CpuState;
-use crate::exceptions::{ExceptionCause, RuntimeError};
-use crate::history::History;
+use crate::cpu::exec::{self, Flow, SW_INTERRUPT_LATCH};
+use crate::cpu::{CpuState, cause, status};
+use crate::exceptions::{Exception, ExceptionCause, RuntimeError};
+use crate::history::{History, StepRecord};
 use crate::io::{Console, DialogResponse, InputBuffer, IoRequest};
-use crate::isa::{Instr, decode};
+use crate::isa::registers::{CP0_BADVADDR, CP0_CAUSE, CP0_EPC, CP0_STATUS};
+use crate::isa::{Category, Instr, Op, decode};
+use crate::layout::{EXCEPTION_HANDLER, Segment, TEXT_BASE};
 use crate::memory::Memory;
+use crate::mmio::Devices;
 use crate::program::{Program, SourceLoc};
-use crate::syscalls::{FileTable, SysState};
-use crate::trace::{Stats, Trace};
+use crate::syscalls::{self, FileTable, SysState, SyscallOutcome};
+use crate::trace::{ExecRecord, MemAccess, Stats, Trace};
+use code_map::CodeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -76,9 +92,13 @@ pub enum RunOutcome {
     Budget,
     /// Stopped *before* executing the instruction at this breakpoint address.
     Breakpoint(u32),
+    /// Blocked waiting for console input or a dialog answer.
     NeedsInput,
+    /// A sleep syscall completed; the runner should pause this many milliseconds.
     Sleep(u32),
+    /// The program halted (see [`Status::Halted`]).
     Halted,
+    /// Nothing to do: no program loaded, already halted, or still waiting for input.
     NotRunnable,
 }
 
@@ -93,21 +113,33 @@ pub enum MachineEvent {
     Info(String),
 }
 
+/// The whole simulated computer plus debugger state.
 pub struct Machine {
+    /// Registers.
     pub cpu: CpuState,
+    /// Memory and memory-mapped devices.
     pub mem: Memory,
+    /// Execution options (see [`Machine::set_config`] for when changes apply).
     pub config: MachineConfig,
     /// The loaded program (source map, symbols); `None` when idle.
     pub program: Option<Arc<Program>>,
+    /// Text printed by the program.
     pub console: Console,
+    /// Typed console input not yet consumed by the program.
     pub input: InputBuffer,
+    /// Undoable syscall state (heap pointer, random generators, ...).
     pub sys: SysState,
+    /// Files opened by the file syscalls.
     pub files: FileTable,
     /// Instruction addresses with breakpoints set.
     pub breakpoints: BTreeSet<u32>,
+    /// Undo records for step-back, newest last.
     pub history: History,
+    /// The most recently executed instructions (for the pipeline view).
     pub trace: Trace,
+    /// Counters for the current execution.
     pub stats: Stats,
+    /// Whether the machine can run, is blocked, or has halted.
     pub status: Status,
     /// Answer to a pending dialog request, consumed by the syscall when it re-executes.
     pub dialog_response: Option<DialogResponse>,
@@ -115,17 +147,50 @@ pub struct Machine {
     pub last_writes: Vec<u32>,
     /// Events since the GUI last drained them.
     pub events: Vec<MachineEvent>,
+
+    // ------------------------------------------------------------ private
+    /// Pre-decoded instruction words of the loaded program.
+    code: CodeMap,
+    /// Set while code may have been modified by self-modifying stores, so the
+    /// decode cache is re-synchronised before it is trusted again.
+    code_dirty: bool,
+    /// `mem.generation()` after the machine's own last change; any other value
+    /// means memory was edited from outside (e.g. the GUI's memory panel).
+    mem_generation: u64,
+    /// One past the last user `.text` word (where execution "drops off").
+    user_text_end: u32,
+    /// The program has a kernel exception handler at 0x80000180.
+    has_handler: bool,
+    /// Delay-slot mode of the current run (fixed at load/reset).
+    delay_slots: bool,
+}
+
+/// What the fetch stage found at the PC.
+enum Fetched {
+    /// A valid instruction.
+    Instr(Instr),
+    /// An instruction word that does not decode (Reserved Instruction).
+    Reserved(u32),
+    /// The PC is misaligned or in reserved memory (AdEL).
+    Fault(Exception),
+    /// The PC is one past the end of the user program.
+    DroppedOff,
+    /// The PC does not point at an instruction.
+    NotCode,
 }
 
 impl Machine {
+    /// A machine with no program loaded (`Status::Idle`).
     pub fn new(config: MachineConfig) -> Self {
         let mut mem = Memory::new();
         mem.allow_text_write = config.self_modifying_code;
+        let mem_generation = mem.generation();
         Self {
             cpu: CpuState::default(),
             mem,
             history: History::new(config.history_limit),
             trace: Trace::new(config.trace_capacity),
+            delay_slots: config.delay_slots,
             config,
             program: None,
             console: Console::default(),
@@ -138,6 +203,11 @@ impl Machine {
             dialog_response: None,
             last_writes: Vec::new(),
             events: Vec::new(),
+            code: CodeMap::default(),
+            code_dirty: false,
+            mem_generation,
+            user_text_end: TEXT_BASE,
+            has_handler: false,
         }
     }
 
@@ -146,26 +216,70 @@ impl Machine {
     /// input, history, trace and stats, close files. Breakpoints that no longer
     /// point at an instruction are dropped. Status becomes `Ready`.
     pub fn load(&mut self, program: Arc<Program>) {
-        let _ = program;
-        todo!("execution agent")
+        self.mem.clear();
+        self.mem.allow_text_write = self.config.self_modifying_code;
+        for entry in &program.text {
+            self.mem.load_image(entry.addr, &entry.word.to_le_bytes());
+        }
+        for chunk in &program.data {
+            self.mem.load_image(chunk.addr, &chunk.bytes);
+        }
+        self.cpu = CpuState::reset(program.entry_point(self.config.start_at_main));
+        self.delay_slots = self.config.delay_slots;
+        self.code = CodeMap::build(&program);
+        self.code_dirty = false;
+        self.user_text_end = program.user_text_range().map_or(TEXT_BASE, |(_, end)| end);
+        self.has_handler = program.has_exception_handler();
+        self.breakpoints.retain(|&addr| program.text_at(addr).is_some());
+        self.clear_run_state();
+        self.status = Status::Ready;
+        self.mem_generation = self.mem.generation();
+        self.program = Some(program);
     }
 
     /// Reload the current program from scratch (same as `load` with the same
     /// program). Keeps breakpoints. No-op when idle.
     pub fn reset(&mut self) {
-        todo!("execution agent")
+        if let Some(program) = self.program.clone() {
+            self.load(program);
+        }
     }
 
-    /// Forget the program and return to `Idle`.
+    /// Forget the program and return to `Idle`. Memory, registers, console,
+    /// history, trace and statistics are cleared; breakpoints are kept so that
+    /// re-assembling the same source restores them.
     pub fn unload(&mut self) {
-        todo!("execution agent")
+        self.program = None;
+        self.mem.clear();
+        self.mem.allow_text_write = self.config.self_modifying_code;
+        self.cpu = CpuState::default();
+        self.delay_slots = self.config.delay_slots;
+        self.code = CodeMap::default();
+        self.code_dirty = false;
+        self.user_text_end = TEXT_BASE;
+        self.has_handler = false;
+        self.clear_run_state();
+        self.status = Status::Idle;
+        self.mem_generation = self.mem.generation();
     }
 
-    /// Apply a new configuration. History/trace limits apply immediately;
-    /// `delay_slots` and `start_at_main` take effect on the next load/reset.
+    /// Apply a new configuration. History/trace limits and self-modifying
+    /// code apply immediately; `delay_slots` and `start_at_main` take effect on
+    /// the next load/reset.
     pub fn set_config(&mut self, config: MachineConfig) {
-        let _ = config;
-        todo!("execution agent")
+        self.history.set_limit(config.history_limit);
+        self.trace.set_capacity(config.trace_capacity);
+        if self.mem.allow_text_write != config.self_modifying_code {
+            self.mem.allow_text_write = config.self_modifying_code;
+            self.code_dirty = true;
+        }
+        self.config = config;
+    }
+
+    /// Whether branch delay slots are modelled for the current run. This is
+    /// `config.delay_slots` as it was at the last load/reset.
+    pub fn delay_slots_active(&self) -> bool {
+        self.delay_slots
     }
 
     pub fn is_runnable(&self) -> bool {
@@ -177,21 +291,133 @@ impl Machine {
     }
 
     /// Execute exactly one instruction (recording undo history and trace).
+    ///
+    /// A pending interrupt is taken instead of executing an instruction (and
+    /// counts as a step of its own).
     pub fn step(&mut self) -> StepOutcome {
-        todo!("execution agent")
+        if !matches!(self.status, Status::Ready) {
+            return StepOutcome::NotRunnable;
+        }
+        self.sync_code_cache();
+
+        let rec = StepRecord::new(self.cpu, self.stats, Status::Ready);
+        self.mem.begin_log();
+        self.mem.tick_devices();
+        self.mirror_interrupt_lines();
+        if self.has_handler && interrupt_pending(&self.cpu) {
+            return self.take_interrupt(rec);
+        }
+
+        let pc = self.cpu.pc;
+        let in_delay_slot = self.cpu.in_delay_slot;
+        let ins = match self.fetch(pc) {
+            Fetched::Instr(ins) => ins,
+            Fetched::Reserved(word) => {
+                let e = Exception::new(
+                    ExceptionCause::ReservedInstruction,
+                    format!("reserved instruction: 0x{word:08x} is not a valid MIPS32 instruction"),
+                );
+                return self.raise(rec, pc, word, None, None, in_delay_slot, e);
+            }
+            Fetched::Fault(e) => return self.fetch_fault(rec, e),
+            Fetched::DroppedOff => return self.halt_without_executing(rec, Halt::DroppedOff { pc }),
+            Fetched::NotCode => {
+                let error = RuntimeError {
+                    pc,
+                    cause: None,
+                    bad_addr: None,
+                    message: format!("attempt to execute non-instruction at 0x{pc:08x}"),
+                };
+                return self.halt_without_executing(rec, Halt::Error(error));
+            }
+        };
+
+        let link = pc.wrapping_add(if self.delay_slots { 8 } else { 4 });
+        let mut access = None;
+        let flow = match exec::execute(&mut self.cpu, &mut self.mem, ins, pc, link, &mut access) {
+            Ok(Flow::Syscall) => return self.syscall(rec, ins, in_delay_slot),
+            Ok(flow) => flow,
+            Err(e) => return self.raise(rec, pc, ins.word, Some(ins.op), access, in_delay_slot, e),
+        };
+
+        let taken = self.advance(flow);
+        count_category(&mut self.stats, ins.op, taken);
+        self.stats.instructions += 1;
+        let trace = ExecRecord {
+            seq: rec.stats.instructions,
+            pc,
+            word: ins.word,
+            op: Some(ins.op),
+            mem: access,
+            taken,
+            next_pc: self.cpu.pc,
+            in_delay_slot,
+            exception: None,
+        };
+        self.finish_step(rec, Some(trace));
+        StepOutcome::Executed
     }
 
     /// Execute up to `max_instructions`. Stops before executing an instruction
     /// whose address has a breakpoint — except the very first instruction of
     /// this call, so that continuing from a breakpoint works.
     pub fn run(&mut self, max_instructions: u64) -> RunOutcome {
-        let _ = max_instructions;
-        todo!("execution agent")
+        if !self.is_runnable() {
+            return RunOutcome::NotRunnable;
+        }
+        for i in 0..max_instructions {
+            if i > 0 && !self.breakpoints.is_empty() && self.breakpoints.contains(&self.cpu.pc) {
+                return RunOutcome::Breakpoint(self.cpu.pc);
+            }
+            match self.step() {
+                StepOutcome::Executed | StepOutcome::ExceptionTaken(_) => {}
+                StepOutcome::NeedsInput => return RunOutcome::NeedsInput,
+                StepOutcome::Sleep(ms) => return RunOutcome::Sleep(ms),
+                StepOutcome::Halted => return RunOutcome::Halted,
+                StepOutcome::NotRunnable => return RunOutcome::NotRunnable,
+            }
+        }
+        RunOutcome::Budget
     }
 
     /// Undo the most recent step. Returns false if there is nothing to undo.
+    ///
+    /// Restores registers, statistics, status, memory and devices, syscall
+    /// state, console output and consumed input, and removes the step's trace
+    /// entry. Works from `Halted` and while waiting for input. File effects
+    /// (syscalls 13–16) cannot be undone.
+    ///
+    /// Halts that execute nothing (dropping off the end of the program,
+    /// jumping to a non-instruction, a fetch address error without a handler)
+    /// are not recorded, so the first step-back after them returns to
+    /// `Ready` *and* undoes the last executed instruction.
     pub fn step_back(&mut self) -> bool {
-        todo!("execution agent")
+        let Some(rec) = self.history.pop() else {
+            return false;
+        };
+        let StepRecord { cpu, stats, status, mem, sys, console_len, input_consumed, traced } = rec;
+        self.cpu = cpu;
+        self.stats = stats;
+        self.status = status;
+        self.last_writes.clear();
+        self.last_writes.extend(mem.bytes.iter().map(|&(addr, _)| addr));
+        normalize_addresses(&mut self.last_writes);
+        self.mem.rollback(mem);
+        if let Some(sys) = sys {
+            self.sys = *sys;
+        }
+        if let Some(len) = console_len {
+            self.console.truncate(len);
+        }
+        if !input_consumed.is_empty() {
+            self.input.unread(&input_consumed);
+        }
+        if traced {
+            self.trace.pop();
+        }
+        self.dialog_response = None;
+        self.mem_generation = self.mem.generation();
+        true
     }
 
     pub fn can_step_back(&self) -> bool {
@@ -201,14 +427,19 @@ impl Machine {
     /// Provide console input (append `'\n'` for a line). If the machine was
     /// waiting on a console read it becomes `Ready` again.
     pub fn push_input(&mut self, text: &str) {
-        let _ = text;
-        todo!("execution agent")
+        self.input.push(text);
+        if matches!(&self.status, Status::WaitingForInput(req) if req.is_console()) {
+            self.status = Status::Ready;
+        }
     }
 
     /// Answer a pending dialog request; the machine becomes `Ready`.
+    /// Ignored when the machine is not waiting for a dialog.
     pub fn respond_dialog(&mut self, response: DialogResponse) {
-        let _ = response;
-        todo!("execution agent")
+        if matches!(&self.status, Status::WaitingForInput(req) if !req.is_console()) {
+            self.dialog_response = Some(response);
+            self.status = Status::Ready;
+        }
     }
 
     /// The pending input request, if the machine is blocked on one.
@@ -247,5 +478,384 @@ impl Machine {
     /// Take the accumulated events.
     pub fn drain_events(&mut self) -> Vec<MachineEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    // ================================================================ internals
+
+    /// Reset everything that belongs to one execution of a program.
+    fn clear_run_state(&mut self) {
+        self.console.clear();
+        self.input.clear();
+        self.sys = SysState::new();
+        self.files.close_all();
+        self.history.clear();
+        self.trace.clear();
+        self.stats = Stats::default();
+        self.dialog_response = None;
+        self.last_writes.clear();
+    }
+
+    /// Bring the decode cache up to date if memory may have changed behind
+    /// the CPU's back. With self-modifying code on, instructions are always
+    /// read from memory, so the cache is only re-synchronised once that mode
+    /// is switched off again.
+    #[inline]
+    fn sync_code_cache(&mut self) {
+        if self.mem.allow_text_write {
+            self.code_dirty = true;
+        } else if self.code_dirty || self.mem.generation() != self.mem_generation {
+            self.code.refresh(&self.mem);
+            self.code_dirty = false;
+        }
+    }
+
+    /// Cause.IP mirrors the device interrupt lines, ORed with the software
+    /// interrupt bits written by `mtc0`.
+    #[inline]
+    fn mirror_interrupt_lines(&mut self) {
+        let lines = self.mem.devices.interrupt_lines() | self.cpu.cp0[SW_INTERRUPT_LATCH];
+        let c = &mut self.cpu.cp0[CP0_CAUSE];
+        *c = (*c & !cause::IP_MASK) | (lines & cause::IP_MASK);
+    }
+
+    /// Fetch stage (DESIGN 4.2).
+    #[inline]
+    fn fetch(&mut self, pc: u32) -> Fetched {
+        if pc & 3 != 0 || pc < TEXT_BASE {
+            return Fetched::Fault(fetch_address_error(pc));
+        }
+        if !self.mem.allow_text_write {
+            if let Some(w) = self.code.get(pc) {
+                return match w.instr() {
+                    Some(ins) => Fetched::Instr(ins),
+                    None => Fetched::Reserved(w.word),
+                };
+            }
+        } else if self.code.contains(pc) || (self.mem.is_mapped(pc) && self.mem.peek_u32(pc) != 0) {
+            // Self-modifying code: words come from memory, and any non-zero
+            // word the program (or the user) stored is executable. An all-zero
+            // word outside the assembled program counts as never written, so
+            // that execution still drops off the end of the program.
+            return match self.mem.fetch(pc) {
+                Ok(word) => match decode(word) {
+                    Some(ins) => Fetched::Instr(ins),
+                    None => Fetched::Reserved(word),
+                },
+                Err(_) => Fetched::Fault(fetch_address_error(pc)),
+            };
+        }
+        if pc == self.user_text_end { Fetched::DroppedOff } else { Fetched::NotCode }
+    }
+
+    /// Update `pc`/`npc`/`in_delay_slot` after an instruction completed.
+    /// Returns whether control was transferred (branch taken, jump, `eret`).
+    #[inline]
+    fn advance(&mut self, flow: Flow) -> bool {
+        let cpu = &mut self.cpu;
+        let (redirects, taken, target) = match flow {
+            Flow::Next | Flow::Syscall => (false, false, 0),
+            Flow::Branch { taken, target } => (true, taken, target),
+            Flow::Jump(target) => (true, true, target),
+            Flow::Eret => {
+                // No delay slot: continue at EPC immediately.
+                cpu.set_pc(cpu.cp0[CP0_EPC]);
+                return true;
+            }
+        };
+        if self.delay_slots {
+            let next = cpu.npc;
+            cpu.pc = next;
+            cpu.npc = if taken { target } else { next.wrapping_add(4) };
+            // The instruction after any branch or jump runs in its delay slot.
+            cpu.in_delay_slot = redirects;
+        } else if taken {
+            cpu.set_pc(target);
+        } else {
+            let next = cpu.npc;
+            cpu.set_pc(next);
+        }
+        taken
+    }
+
+    /// Enter the kernel exception handler (DESIGN 4.6).
+    fn enter_exception(&mut self, exc: ExceptionCause, bad_addr: Option<u32>) {
+        let cpu = &mut self.cpu;
+        let in_delay_slot = cpu.in_delay_slot;
+        let mut c = cpu.cp0[CP0_CAUSE] & !(cause::EXC_CODE_MASK | cause::BD);
+        c |= (exc.code() << cause::EXC_CODE_SHIFT) & cause::EXC_CODE_MASK;
+        if in_delay_slot {
+            c |= cause::BD;
+        }
+        cpu.cp0[CP0_CAUSE] = c;
+        // In a delay slot EPC points at the branch, so `eret` re-executes it.
+        cpu.cp0[CP0_EPC] = if in_delay_slot { cpu.pc.wrapping_sub(4) } else { cpu.pc };
+        if let Some(addr) = bad_addr {
+            cpu.cp0[CP0_BADVADDR] = addr;
+        }
+        cpu.cp0[CP0_STATUS] |= status::EXL;
+        cpu.ll_bit = false;
+        cpu.set_pc(EXCEPTION_HANDLER);
+    }
+
+    /// Take a pending interrupt instead of executing an instruction.
+    fn take_interrupt(&mut self, rec: StepRecord) -> StepOutcome {
+        let pc = self.cpu.pc;
+        let message = describe_interrupt(&self.cpu);
+        self.enter_exception(ExceptionCause::Interrupt, None);
+        self.stats.interrupts += 1;
+        self.events.push(MachineEvent::ExceptionVectored { cause: ExceptionCause::Interrupt, pc, message });
+        self.finish_step(rec, None);
+        StepOutcome::ExceptionTaken(ExceptionCause::Interrupt)
+    }
+
+    /// An executed instruction raised `e`: vector to the handler or halt.
+    #[allow(clippy::too_many_arguments)]
+    fn raise(
+        &mut self,
+        rec: StepRecord,
+        pc: u32,
+        word: u32,
+        op: Option<Op>,
+        mem: Option<MemAccess>,
+        in_delay_slot: bool,
+        e: Exception,
+    ) -> StepOutcome {
+        self.stats.instructions += 1;
+        self.stats.exceptions += 1;
+        let cause = e.cause;
+        let mut trace = ExecRecord {
+            seq: rec.stats.instructions,
+            pc,
+            word,
+            op,
+            mem,
+            taken: false,
+            next_pc: pc,
+            in_delay_slot,
+            exception: Some(cause),
+        };
+        let outcome = if self.has_handler {
+            self.enter_exception(cause, e.bad_addr);
+            trace.next_pc = self.cpu.pc;
+            self.events.push(MachineEvent::ExceptionVectored { cause, pc, message: e.message });
+            StepOutcome::ExceptionTaken(cause)
+        } else {
+            self.halt(Halt::Error(RuntimeError::from_exception(pc, &e)));
+            StepOutcome::Halted
+        };
+        self.finish_step(rec, Some(trace));
+        outcome
+    }
+
+    /// The fetch itself failed (misaligned or reserved PC): AdEL without an
+    /// executed instruction, so nothing is traced.
+    fn fetch_fault(&mut self, rec: StepRecord, e: Exception) -> StepOutcome {
+        let pc = self.cpu.pc;
+        if !self.has_handler {
+            return self.halt_without_executing(rec, Halt::Error(RuntimeError::from_exception(pc, &e)));
+        }
+        self.stats.exceptions += 1;
+        let cause = e.cause;
+        self.enter_exception(cause, e.bad_addr);
+        self.events.push(MachineEvent::ExceptionVectored { cause, pc, message: e.message });
+        self.finish_step(rec, None);
+        StepOutcome::ExceptionTaken(cause)
+    }
+
+    /// Dispatch a `syscall` instruction to the syscall services.
+    fn syscall(&mut self, mut rec: StepRecord, ins: Instr, in_delay_slot: bool) -> StepOutcome {
+        let pc = self.cpu.pc;
+        let mut exception = None;
+        let outcome = match syscalls::handle(self, &mut rec) {
+            Ok(SyscallOutcome::NeedsInput(request)) => {
+                // Leave everything exactly as before the step; the syscall is
+                // executed again once input (or a dialog answer) is available.
+                self.abandon_step(rec);
+                self.status = Status::WaitingForInput(request);
+                return StepOutcome::NeedsInput;
+            }
+            Ok(SyscallOutcome::Continue) => {
+                self.advance(Flow::Next);
+                StepOutcome::Executed
+            }
+            Ok(SyscallOutcome::Sleep(ms)) => {
+                self.advance(Flow::Next);
+                StepOutcome::Sleep(ms)
+            }
+            Ok(SyscallOutcome::Exit(code)) => {
+                self.advance(Flow::Next);
+                self.halt(Halt::Exited { code });
+                StepOutcome::Halted
+            }
+            // Syscall errors always halt; they are never routed to a handler.
+            Err(e) => {
+                exception = Some(e.cause);
+                self.halt(Halt::Error(RuntimeError::from_exception(pc, &e)));
+                StepOutcome::Halted
+            }
+        };
+
+        self.stats.instructions += 1;
+        self.stats.syscalls += 1;
+        let trace = ExecRecord {
+            seq: rec.stats.instructions,
+            pc,
+            word: ins.word,
+            op: Some(ins.op),
+            mem: None,
+            taken: false,
+            next_pc: self.cpu.pc,
+            in_delay_slot,
+            exception,
+        };
+        self.finish_step(rec, Some(trace));
+        outcome
+    }
+
+    /// Halt for a reason that involves no executed instruction (dropped off
+    /// the end, non-instruction, fetch error without handler). The step's
+    /// side effects (device tick, Cause mirror) are undone and nothing is
+    /// recorded, so step-back from here undoes the last real instruction.
+    fn halt_without_executing(&mut self, rec: StepRecord, halt: Halt) -> StepOutcome {
+        self.abandon_step(rec);
+        self.last_writes.clear();
+        self.halt(halt);
+        StepOutcome::Halted
+    }
+
+    /// Roll back everything done since the step started, without recording it.
+    fn abandon_step(&mut self, rec: StepRecord) {
+        let undo = self.mem.end_log();
+        self.mem.rollback(undo);
+        self.cpu = rec.cpu;
+        self.stats = rec.stats;
+        // The syscall contract says nothing changes before `NeedsInput`, but
+        // restore defensively so a waiting machine is always consistent.
+        if let Some(sys) = rec.sys {
+            self.sys = *sys;
+        }
+        if let Some(len) = rec.console_len {
+            self.console.truncate(len);
+        }
+        if !rec.input_consumed.is_empty() {
+            self.input.unread(&rec.input_consumed);
+        }
+        self.mem_generation = self.mem.generation();
+    }
+
+    /// Complete a recorded step: collect the memory journal, update
+    /// `last_writes`, push the trace entry and the undo record.
+    fn finish_step(&mut self, mut rec: StepRecord, trace: Option<ExecRecord>) {
+        rec.mem = self.mem.end_log();
+        self.last_writes.clear();
+        self.last_writes.extend(rec.mem.bytes.iter().map(|&(addr, _)| addr));
+        if let Some(t) = trace {
+            // Device registers are not byte-journaled; report MMIO stores directly.
+            if let Some(MemAccess { addr, size, store: true }) = t.mem
+                && t.exception.is_none()
+                && Devices::contains(addr)
+            {
+                self.last_writes.extend((0..size as u32).map(|i| addr.wrapping_add(i)));
+            }
+            self.trace.push(t);
+            rec.traced = true;
+        }
+        normalize_addresses(&mut self.last_writes);
+        if self.mem.allow_text_write
+            && let Some(&addr) = self.last_writes.iter().find(|&&a| Segment::of(a).is_code())
+        {
+            self.events.push(MachineEvent::Info(format!(
+                "self-modifying code: the instruction at 0x{:08x} stored into code at 0x{:08x}",
+                rec.cpu.pc,
+                addr & !3
+            )));
+        }
+        self.history.push(rec);
+        self.mem_generation = self.mem.generation();
+    }
+
+    fn halt(&mut self, halt: Halt) {
+        self.events.push(MachineEvent::Halted(halt.clone()));
+        self.status = Status::Halted(halt);
+    }
+}
+
+/// Interrupts are taken when enabled (IE = 1), not already handling an
+/// exception (EXL = 0) and some pending line is unmasked.
+#[inline]
+fn interrupt_pending(cpu: &CpuState) -> bool {
+    let st = cpu.cp0[CP0_STATUS];
+    st & status::IE != 0 && st & status::EXL == 0 && cpu.cp0[CP0_CAUSE] & st & cause::IP_MASK != 0
+}
+
+/// Human-readable description of the interrupt about to be taken.
+fn describe_interrupt(cpu: &CpuState) -> String {
+    let pending = cpu.cp0[CP0_CAUSE] & cpu.cp0[CP0_STATUS] & cause::IP_MASK;
+    let software = cpu.cp0[SW_INTERRUPT_LATCH];
+    let sources: Vec<String> = (8..16)
+        .filter(|bit| pending & (1 << bit) != 0)
+        .map(|bit| match bit {
+            8 | 9 if software & (1 << bit) != 0 => format!("software interrupt {}", bit - 8),
+            8 => "keyboard".to_string(),
+            9 => "display".to_string(),
+            _ => format!("interrupt line IP{}", bit - 8),
+        })
+        .collect();
+    format!("interrupt ({}) taken at 0x{:08x}", sources.join(", "), cpu.pc)
+}
+
+#[cold]
+fn fetch_address_error(pc: u32) -> Exception {
+    let message = if pc & 3 != 0 {
+        format!("instruction fetch address 0x{pc:08x} is not aligned on a word boundary")
+    } else {
+        format!("instruction fetch address 0x{pc:08x} is out of range (reserved memory)")
+    };
+    Exception::with_addr(ExceptionCause::AddressLoad, pc, message)
+}
+
+/// Statistics by instruction category. Every completed instruction is counted
+/// in at most one category: integer ALU work, loads (including `lwc1`/`ldc1`),
+/// stores (including `swc1`/`sdc1`), branches (including `bc1t`/`bc1f`),
+/// jumps, or FPU arithmetic/conversion/compare/move. Traps, `break`, `eret`
+/// and CP0 moves only count as instructions; syscalls are counted separately.
+#[inline]
+fn count_category(stats: &mut Stats, op: Op, taken: bool) {
+    match op.category() {
+        Category::Arithmetic
+        | Category::MulDiv
+        | Category::Logical
+        | Category::Shift
+        | Category::Compare
+        | Category::CondMove
+        | Category::BitManip => stats.alu += 1,
+        Category::Load => stats.loads += 1,
+        Category::Store => stats.stores += 1,
+        Category::FpLoadStore => {
+            if op.is_load() {
+                stats.loads += 1;
+            } else {
+                stats.stores += 1;
+            }
+        }
+        Category::Branch | Category::FpBranch => {
+            stats.branches += 1;
+            if taken {
+                stats.branches_taken += 1;
+            }
+        }
+        Category::Jump => stats.jumps += 1,
+        Category::FpArith | Category::FpConvert | Category::FpCompare | Category::FpMove => stats.fp += 1,
+        Category::Trap | Category::System => {}
+    }
+}
+
+/// Sort and de-duplicate a list of byte addresses (a no-op for the common
+/// case of a single store, whose bytes are already ascending).
+#[inline]
+fn normalize_addresses(addrs: &mut Vec<u32>) {
+    if !addrs.windows(2).all(|w| w[0] < w[1]) {
+        addrs.sort_unstable();
+        addrs.dedup();
     }
 }

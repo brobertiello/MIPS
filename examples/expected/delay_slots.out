@@ -1,0 +1,8 @@
+Delay slots are ON: the instruction after a branch or jump always executes.
+1) Taken branch: $t0 = 1 (the delay-slot addi ran, the one after it was skipped)
+2) jal stored $ra        = 0x0040007c
+   address of after_call = 0x0040007c
+   jal links to its own address + 8, past its delay slot.
+3) 5 + 4 + 3 + 2 + 1 with the decrement in the delay slot = 15
+4) add_one(41) = 42 (argument set in the delay slot of jal, result computed in the delay slot of jr)
+5) buggy_double(5) = 110 instead of 10: the instruction after its jr ran in the delay slot.

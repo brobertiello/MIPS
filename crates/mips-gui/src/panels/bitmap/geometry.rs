@@ -1,0 +1,334 @@
+//! Pure logic of the MARS-style bitmap display: geometry derived from the
+//! settings, unit addressing, colours and reading the displayed memory.
+
+use crate::format::parse_address;
+use crate::settings::BitmapSettings;
+use eframe::egui::{Color32, Vec2};
+use mips_core::layout::{DATA_BASE, GP_INIT, HEAP_BASE, MMIO_BASE};
+use mips_core::memory::{Memory, PAGE_SIZE};
+use mips_core::mmio::Devices;
+
+/// Unit sizes offered in the configuration bar (pixels per unit).
+pub const UNIT_SIZES: [u32; 6] = [1, 2, 4, 8, 16, 32];
+
+/// Display sizes offered in the configuration bar (pixels).
+pub const DISPLAY_SIZES: [u32; 5] = [64, 128, 256, 512, 1024];
+
+/// Upper bound on units per side, whatever the (possibly hand-edited) settings say.
+pub const MAX_UNITS_PER_SIDE: u32 = 1024;
+
+/// A named base-address choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BasePreset {
+    pub label: &'static str,
+    pub addr: u32,
+    pub help: &'static str,
+}
+
+/// The base addresses MARS offers.
+pub const BASE_PRESETS: [BasePreset; 4] = [
+    BasePreset {
+        label: "0x10010000 (static data)",
+        addr: DATA_BASE,
+        help: "Start of .data: a .space array declared first in .data lands here.",
+    },
+    BasePreset {
+        label: "0x10008000 ($gp)",
+        addr: GP_INIT,
+        help: "The initial value of $gp: store with sw $t0, offset($gp).",
+    },
+    BasePreset {
+        label: "0x10040000 (heap)",
+        addr: HEAP_BASE,
+        help: "Start of the heap: the first block returned by sbrk (syscall 9).",
+    },
+    BasePreset {
+        label: "0xffff0000 (MMIO)",
+        addr: MMIO_BASE,
+        help: "The memory-mapped I/O area (the first 4 words are the keyboard & display registers).",
+    },
+];
+
+/// The preset matching `addr`, if any.
+pub fn preset_for(addr: u32) -> Option<&'static BasePreset> {
+    BASE_PRESETS.iter().find(|p| p.addr == addr)
+}
+
+/// Display layout in units, derived defensively from [`BitmapSettings`]
+/// (zero or absurd values are clamped so drawing never divides by zero).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Geometry {
+    /// Units per row.
+    pub cols: u32,
+    /// Number of unit rows.
+    pub rows: u32,
+    /// Pixels per unit, horizontally / vertically.
+    pub unit_w: u32,
+    pub unit_h: u32,
+    /// Word-aligned address of unit (0, 0).
+    pub base: u32,
+}
+
+impl Geometry {
+    /// Units per row/column from the pixel sizes, with every value clamped to a sane range.
+    pub fn from_settings(s: &BitmapSettings) -> Self {
+        let unit_w = s.unit_width.clamp(1, 1024);
+        let unit_h = s.unit_height.clamp(1, 1024);
+        let cols = (s.display_width.clamp(1, 1 << 16) / unit_w).clamp(1, MAX_UNITS_PER_SIDE);
+        let rows = (s.display_height.clamp(1, 1 << 16) / unit_h).clamp(1, MAX_UNITS_PER_SIDE);
+        Self { cols, rows, unit_w, unit_h, base: s.base_address & !3 }
+    }
+
+    /// Total number of units (= words shown).
+    pub fn unit_count(&self) -> u32 {
+        self.cols * self.rows
+    }
+
+    /// Bytes of memory covered by the display.
+    pub fn byte_len(&self) -> u64 {
+        self.unit_count() as u64 * 4
+    }
+
+    /// Address of the word shown at unit (`x`, `y`): `base + 4 * (y * cols + x)`
+    /// (wrapping around the 32-bit address space).
+    pub fn unit_address(&self, x: u32, y: u32) -> u32 {
+        self.base.wrapping_add(y.wrapping_mul(self.cols).wrapping_add(x).wrapping_mul(4))
+    }
+
+    /// Address of the last byte covered by the display.
+    pub fn last_address(&self) -> u32 {
+        self.base.wrapping_add((self.byte_len() - 1) as u32)
+    }
+
+    /// Whether the byte at `addr` is part of the displayed memory (taking
+    /// wrap-around at the top of the address space into account).
+    pub fn covers(&self, addr: u32) -> bool {
+        (addr.wrapping_sub(self.base) as u64) < self.byte_len()
+    }
+
+    /// Display size in (logical) pixels.
+    pub fn pixel_size(&self) -> (u32, u32) {
+        (self.cols * self.unit_w, self.rows * self.unit_h)
+    }
+
+    /// The unit under a point given as a fraction (0..1, 0..1) of the display.
+    pub fn unit_at_fraction(&self, fx: f32, fy: f32) -> Option<(u32, u32)> {
+        if !(0.0..1.0).contains(&fx) || !(0.0..1.0).contains(&fy) {
+            return None;
+        }
+        let x = ((fx * self.cols as f32) as u32).min(self.cols - 1);
+        let y = ((fy * self.rows as f32) as u32).min(self.rows - 1);
+        Some((x, y))
+    }
+}
+
+/// The colour of a unit: the word's low 24 bits as `0x00RRGGBB`.
+pub fn word_to_color(word: u32) -> Color32 {
+    let [b, g, r, _] = word.to_le_bytes();
+    Color32::from_rgb(r, g, b)
+}
+
+/// Parse a typed base address (`0x10010000`, `10010000`, `268500992`). It
+/// must be word-aligned because every unit is one word.
+pub fn parse_base_address(text: &str) -> Result<u32, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Err("Type an address such as 0x10010000.".into());
+    }
+    let addr = parse_address(t).ok_or_else(|| format!("\"{t}\" is not an address. Use hex such as 0x10010000."))?;
+    if addr % 4 != 0 {
+        return Err(format!("0x{addr:08x} is not word-aligned: the base address must be a multiple of 4."));
+    }
+    Ok(addr)
+}
+
+/// Largest size with the aspect ratio `w:h` that fits in `available`. When
+/// at least one pixel per pixel fits, the scale is rounded down to a whole
+/// number so units stay crisp and equally sized.
+pub fn fit_size(available: Vec2, w: u32, h: u32) -> Vec2 {
+    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+    let scale = (available.x / w).min(available.y / h).max(0.0);
+    let scale = if scale >= 1.0 { scale.floor() } else { scale };
+    Vec2::new(w * scale, h * scale)
+}
+
+/// Read every displayed word and convert it to a colour, row by row.
+/// Pages that were never written are skipped (they read as black), so an
+/// empty display costs one lookup per 4 KiB page.
+pub fn render_pixels(mem: &Memory, geo: &Geometry) -> Vec<Color32> {
+    let count = geo.unit_count() as usize;
+    let mut out = Vec::with_capacity(count);
+    let mut addr = geo.base;
+    while out.len() < count {
+        let offset_in_page = (addr as usize) & (PAGE_SIZE - 1);
+        let run = ((PAGE_SIZE - offset_in_page) / 4).max(1).min(count - out.len());
+        let page_end = addr.wrapping_add(run as u32 * 4 - 1);
+        let touches_devices =
+            Devices::contains(addr) || Devices::contains(page_end) || overlaps_devices(addr, page_end);
+        if !mem.is_mapped(addr) && !touches_devices {
+            out.extend(std::iter::repeat_n(Color32::BLACK, run));
+        } else {
+            for i in 0..run as u32 {
+                out.push(word_to_color(mem.peek_u32(addr.wrapping_add(i * 4))));
+            }
+        }
+        addr = addr.wrapping_add(run as u32 * 4);
+    }
+    out
+}
+
+/// Whether `[first, last]` (no wrap-around) contains the device registers.
+fn overlaps_devices(first: u32, last: u32) -> bool {
+    first <= last && first < Devices::END && last >= Devices::BASE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(unit: u32, size: u32, base: u32) -> BitmapSettings {
+        BitmapSettings {
+            unit_width: unit,
+            unit_height: unit,
+            display_width: size,
+            display_height: size,
+            base_address: base,
+        }
+    }
+
+    #[test]
+    fn default_geometry() {
+        let g = Geometry::from_settings(&BitmapSettings::default());
+        assert_eq!((g.cols, g.rows), (32, 32));
+        assert_eq!(g.unit_count(), 1024);
+        assert_eq!(g.base, DATA_BASE);
+        assert_eq!(g.pixel_size(), (256, 256));
+        assert_eq!(g.last_address(), DATA_BASE + 4 * 1024 - 1);
+    }
+
+    #[test]
+    fn unit_addressing_is_row_major_words() {
+        let g = Geometry::from_settings(&settings(8, 256, DATA_BASE));
+        assert_eq!(g.unit_address(0, 0), 0x1001_0000);
+        assert_eq!(g.unit_address(1, 0), 0x1001_0004);
+        assert_eq!(g.unit_address(31, 0), 0x1001_007c);
+        assert_eq!(g.unit_address(0, 1), 0x1001_0080);
+        assert_eq!(g.unit_address(5, 2), 0x1001_0000 + 4 * (2 * 32 + 5));
+        // Non-square: 512x256 display of 4x4 units = 128 x 64 units.
+        let s = BitmapSettings {
+            unit_width: 4,
+            unit_height: 4,
+            display_width: 512,
+            display_height: 256,
+            base_address: HEAP_BASE,
+        };
+        let g = Geometry::from_settings(&s);
+        assert_eq!((g.cols, g.rows), (128, 64));
+        assert_eq!(g.unit_address(0, 1), HEAP_BASE + 512);
+    }
+
+    #[test]
+    fn addresses_wrap_at_the_top_of_memory() {
+        let g = Geometry::from_settings(&settings(1, 1024, MMIO_BASE));
+        // 0x10000 bytes above 0xffff0000 wraps to address 0: row 16 of 1024-word rows.
+        assert_eq!(g.unit_address(0, 16), 0x0000_0000);
+        assert_eq!(g.unit_address(1, 16), 0x0000_0004);
+        assert_eq!(g.last_address(), MMIO_BASE.wrapping_add(4 * 1024 * 1024 - 1));
+    }
+
+    #[test]
+    fn coverage_of_addresses() {
+        let g = Geometry::from_settings(&BitmapSettings::default()); // 4 KiB from .data
+        assert!(g.covers(DATA_BASE));
+        assert!(g.covers(DATA_BASE + 4095));
+        assert!(!g.covers(DATA_BASE + 4096));
+        assert!(!g.covers(DATA_BASE - 1));
+        let mmio = Geometry::from_settings(&settings(1, 1024, MMIO_BASE));
+        assert!(mmio.covers(mips_core::layout::TRANSMITTER_DATA));
+        assert!(mmio.covers(0)); // wrapped around
+        assert!(!g.covers(mips_core::layout::RECEIVER_CONTROL));
+    }
+
+    #[test]
+    fn bad_settings_are_clamped() {
+        let g = Geometry::from_settings(&BitmapSettings {
+            unit_width: 0,
+            unit_height: 64,
+            display_width: 0,
+            display_height: 16,
+            base_address: 0x1001_0003,
+        });
+        assert_eq!((g.cols, g.rows), (1, 1));
+        assert_eq!(g.base, 0x1001_0000);
+        let huge = Geometry::from_settings(&settings(1, 100_000, DATA_BASE));
+        assert_eq!((huge.cols, huge.rows), (MAX_UNITS_PER_SIDE, MAX_UNITS_PER_SIDE));
+    }
+
+    #[test]
+    fn hover_fraction_to_unit() {
+        let g = Geometry::from_settings(&settings(8, 256, DATA_BASE));
+        assert_eq!(g.unit_at_fraction(0.0, 0.0), Some((0, 0)));
+        assert_eq!(g.unit_at_fraction(0.999, 0.5), Some((31, 16)));
+        assert_eq!(g.unit_at_fraction(1.0, 0.5), None);
+        assert_eq!(g.unit_at_fraction(-0.1, 0.5), None);
+    }
+
+    #[test]
+    fn colours_are_00rrggbb() {
+        assert_eq!(word_to_color(0x00ff_0000), Color32::from_rgb(255, 0, 0));
+        assert_eq!(word_to_color(0x0000_ff00), Color32::from_rgb(0, 255, 0));
+        assert_eq!(word_to_color(0x0000_00ff), Color32::from_rgb(0, 0, 255));
+        // The top byte is ignored.
+        assert_eq!(word_to_color(0xab12_3456), Color32::from_rgb(0x12, 0x34, 0x56));
+    }
+
+    #[test]
+    fn base_address_parsing() {
+        assert_eq!(parse_base_address("0x10010000"), Ok(0x1001_0000));
+        assert_eq!(parse_base_address(" 10040000 "), Ok(0x1004_0000));
+        assert!(parse_base_address("0x10010002").unwrap_err().contains("multiple of 4"));
+        assert!(parse_base_address("").is_err());
+        assert!(parse_base_address("hello").unwrap_err().contains("not an address"));
+    }
+
+    #[test]
+    fn fitting_keeps_aspect_and_crisp_scale() {
+        assert_eq!(fit_size(Vec2::new(600.0, 300.0), 256, 256), Vec2::new(256.0, 256.0));
+        assert_eq!(fit_size(Vec2::new(1100.0, 900.0), 256, 256), Vec2::new(768.0, 768.0));
+        assert_eq!(fit_size(Vec2::new(100.0, 200.0), 512, 256), Vec2::new(100.0, 50.0));
+        assert_eq!(fit_size(Vec2::new(0.0, 0.0), 0, 0), Vec2::new(0.0, 0.0));
+    }
+
+    #[test]
+    fn rendering_reads_words_from_memory() {
+        let mut mem = Memory::new();
+        let g = Geometry::from_settings(&settings(8, 256, DATA_BASE));
+        mem.poke_u32(g.unit_address(0, 0), 0x00ff_0000);
+        mem.poke_u32(g.unit_address(31, 31), 0x0000_00ff);
+        mem.poke_u32(g.unit_address(3, 1), 0x0012_3456);
+        let px = render_pixels(&mem, &g);
+        assert_eq!(px.len(), 1024);
+        assert_eq!(px[0], Color32::from_rgb(255, 0, 0));
+        assert_eq!(px[1023], Color32::from_rgb(0, 0, 255));
+        assert_eq!(px[32 + 3], Color32::from_rgb(0x12, 0x34, 0x56));
+        assert_eq!(px[1], Color32::BLACK);
+    }
+
+    #[test]
+    fn rendering_spans_pages_and_unaligned_starts() {
+        let mut mem = Memory::new();
+        // Base in the middle of a page; the display covers several pages and
+        // a page that was never written.
+        let base = DATA_BASE + 0xff0;
+        let g = Geometry::from_settings(&settings(1, 64, base)); // 4096 units = 16 KiB
+        mem.poke_u32(base, 0x0000_0001);
+        mem.poke_u32(base + 0x10, 0x0000_0002); // first word of the next page
+        mem.poke_u32(g.unit_address(63, 63), 0x0000_0003);
+        let px = render_pixels(&mem, &g);
+        assert_eq!(px.len(), 4096);
+        assert_eq!(px[0], Color32::from_rgb(0, 0, 1));
+        assert_eq!(px[4], Color32::from_rgb(0, 0, 2));
+        assert_eq!(px[4095], Color32::from_rgb(0, 0, 3));
+        assert_eq!(px.iter().filter(|c| **c != Color32::BLACK).count(), 3);
+    }
+}

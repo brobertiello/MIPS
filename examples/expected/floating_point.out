@@ -1,0 +1,19 @@
+Single precision (32-bit float):
+  radius        = 2.5
+  area          = 19.634954
+  circumference = 15.707964
+  0.1 + 0.2     = 0.3
+  sqrt(2)       = 1.4142135
+Double precision (64-bit double):
+  0.1 + 0.2     = 0.30000000000000004
+  sqrt(2)       = 1.4142135623730951
+  37 C in F     = 98.6
+Conversions:
+  int 7 -> float  = 7.0
+  trunc(7.9)      = 7
+  round(2.5)      = 2
+  round(3.5)      = 4
+  ceil(-2.5)      = -2
+  floor(-2.5)     = -3
+  bits of 2.5f    = 0x40200000
+Comparison: 2.5 < pi is true

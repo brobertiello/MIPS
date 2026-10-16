@@ -1,8 +1,41 @@
 //! Two-pass MIPS assembler (MARS-compatible syntax).
-//! OWNED BY: assembler agent — see DESIGN.md. This file is a stub with the
-//! required public API; the implementation replaces the bodies.
+//!
+//! Pipeline (see DESIGN.md §5):
+//!
+//! 1. `lexer` tokenises each line (`expr` parses constant expressions and
+//!    `operands` classifies instruction operands);
+//! 2. `preprocess` handles `.include`, `.eqv` and macros, producing a flat
+//!    list of statements;
+//! 3. `passes`: pass 1 assigns addresses (labels, directives, instruction
+//!    sizes); pass 2 evaluates operands and encodes every word through
+//!    [`crate::isa::encode`]. Instruction forms and pseudo-instruction
+//!    expansions live in `instr`.
+//!
+//! Errors never stop assembly early: every bad statement is reported (with
+//! line and column) and the rest of the program is still checked.
+//!
+//! ```
+//! use mips_core::assembler::{AsmOptions, assemble};
+//!
+//! let program = assemble("main: li $v0, 10\n      syscall", &AsmOptions::default()).unwrap();
+//! assert_eq!(program.text.len(), 2);
+//! assert_eq!(program.symbol("main").unwrap().addr, 0x0040_0000);
+//!
+//! let errors = assemble("addd $t0, $t1, $t2", &AsmOptions::default()).unwrap_err();
+//! assert_eq!(errors[0].message, "unknown instruction 'addd' - did you mean 'add'?");
+//! ```
 
-use crate::program::{Diagnostic, Program, SourceLoc};
+mod expr;
+mod instr;
+mod lexer;
+mod operands;
+mod passes;
+mod preprocess;
+
+#[cfg(test)]
+mod tests;
+
+use crate::program::{Diagnostic, Program};
 use std::path::PathBuf;
 
 /// Assembler options.
@@ -26,12 +59,35 @@ impl Default for AsmOptions {
     }
 }
 
+/// An error about one statement: message plus (optional) 1-based column.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AsmError {
+    pub msg: String,
+    pub col: Option<u32>,
+}
+
+impl AsmError {
+    pub fn new(msg: impl Into<String>, col: u32) -> Self {
+        Self { msg: msg.into(), col: Some(col) }
+    }
+
+    pub fn nocol(msg: impl Into<String>) -> Self {
+        Self { msg: msg.into(), col: None }
+    }
+}
+
 /// Assemble `source`. On success the returned program's `diagnostics` holds
 /// any warnings; on failure every error (and warning) is returned, sorted by
 /// location.
 pub fn assemble(source: &str, opts: &AsmOptions) -> Result<Program, Vec<Diagnostic>> {
-    let _ = (source, opts);
-    Err(vec![Diagnostic::error(SourceLoc::new(0, 1), "assembler not implemented yet")])
+    let mut diags = Vec::new();
+    let pre = preprocess::preprocess(source, opts, &mut diags);
+    let out = passes::run(&pre, opts, &mut diags);
+    diags.sort_by_key(|d| (d.loc, d.column));
+    if diags.iter().any(Diagnostic::is_error) {
+        return Err(diags);
+    }
+    Ok(Program { files: pre.files, text: out.text, data: out.data, symbols: out.symbols, diagnostics: diags })
 }
 
 /// Every pseudo-instruction mnemonic the assembler accepts (lowercase).
@@ -39,17 +95,97 @@ pub fn assemble(source: &str, opts: &AsmOptions) -> Result<Program, Vec<Diagnost
 /// decides which is used.
 pub fn pseudo_mnemonics() -> &'static [&'static str] {
     &[
-        "nop", "move", "li", "la", "li.s", "li.d", "neg", "negu", "not", "abs", "subi", "subiu", "mul", "mulu",
-        "mulo", "mulou", "div", "divu", "rem", "remu", "seq", "sne", "sge", "sgeu", "sgt", "sgtu", "sle", "sleu",
-        "b", "bal", "beqz", "bnez", "beq", "bne", "blt", "bltu", "bgt", "bgtu", "ble", "bleu", "bge", "bgeu", "rol",
-        "ror", "ulw", "usw", "ulh", "ulhu", "ush", "ld", "sd", "l.s", "s.s", "l.d", "s.d", "mfc1.d", "mtc1.d",
+        "nop", "move", "li", "la", "li.s", "li.d", "neg", "negu", "not", "abs", "subi", "subiu", "mul", "mulu", "mulo",
+        "mulou", "div", "divu", "rem", "remu", "seq", "sne", "sge", "sgeu", "sgt", "sgtu", "sle", "sleu", "b", "bal",
+        "beqz", "bnez", "beq", "bne", "blt", "bltu", "bgt", "bgtu", "ble", "bleu", "bge", "bgeu", "rol", "ror", "ulw",
+        "usw", "ulh", "ulhu", "ush", "ld", "sd", "l.s", "s.s", "l.d", "s.d", "mfc1.d", "mtc1.d",
     ]
 }
 
 /// Every directive the assembler accepts (lowercase, with the leading dot).
 pub fn directive_names() -> &'static [&'static str] {
     &[
-        ".text", ".data", ".ktext", ".kdata", ".word", ".half", ".byte", ".float", ".double", ".ascii", ".asciiz",
-        ".space", ".align", ".globl", ".global", ".extern", ".eqv", ".macro", ".end_macro", ".include", ".set",
+        ".text",
+        ".data",
+        ".ktext",
+        ".kdata",
+        ".word",
+        ".half",
+        ".byte",
+        ".float",
+        ".double",
+        ".ascii",
+        ".asciiz",
+        ".space",
+        ".align",
+        ".globl",
+        ".global",
+        ".extern",
+        ".eqv",
+        ".macro",
+        ".end_macro",
+        ".include",
+        ".set",
     ]
+}
+
+/// Directives from other assemblers (GCC/SPIM output) that are recognised
+/// but ignored with a warning. They are not part of [`directive_names`].
+pub fn ignored_directive_names() -> &'static [&'static str] {
+    IGNORED_DIRECTIVES
+}
+
+pub(crate) const IGNORED_DIRECTIVES: &[&str] =
+    &[".ent", ".end", ".frame", ".mask", ".fmask", ".type", ".size", ".section"];
+
+/// True if `name` is a real or pseudo instruction mnemonic (case-insensitive).
+pub(crate) fn is_mnemonic(name: &str) -> bool {
+    if crate::isa::Op::from_mnemonic(name).is_some() {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    pseudo_mnemonics().contains(&lower.as_str())
+}
+
+/// Levenshtein distance between two strings (by characters, case-insensitive).
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let b: Vec<char> = b.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        cur[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let sub = prev[j] + usize::from(ca != cb);
+            cur[j + 1] = sub.min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+/// The closest candidate to `word`, if it is close enough to be a likely typo.
+/// Earlier candidates win ties, so list the most likely ones first.
+pub(crate) fn suggest<'a>(word: &str, candidates: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let limit = if word.chars().count() <= 3 { 1 } else { 2 };
+    suggest_within(word, candidates, limit)
+}
+
+/// Like [`suggest`] with an explicit maximum edit distance.
+pub(crate) fn suggest_within<'a>(
+    word: &str,
+    candidates: impl Iterator<Item = &'a str>,
+    limit: usize,
+) -> Option<&'a str> {
+    let mut best: Option<(usize, &str)> = None;
+    for c in candidates {
+        if c == word {
+            continue;
+        }
+        let d = edit_distance(word, c);
+        if d <= limit && best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, c));
+        }
+    }
+    best.map(|(_, c)| c)
 }

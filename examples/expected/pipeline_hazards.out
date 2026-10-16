@@ -1,0 +1,3 @@
+Naive loop:     sum = 39
+Scheduled loop: sum = 39
+ALU chain:      result = 6

@@ -1,0 +1,11 @@
+sbrk(32) returned 0x10040000
+Squares stored on the heap: 1 4 9 16 25 36 49 64
+sbrk(8) returned 0x10040020
+sbrk(8) returned 0x10040028
+sbrk(8) returned 0x10040030
+sbrk(8) returned 0x10040038
+Linked list: 40 -> 30 -> 20 -> 10 -> null
+The head node is at 0x10040038
+sbrk(5) returned 0x10040040
+sbrk(1) returned 0x10040048
+5 bytes were rounded up to 8, so the next block starts 8 bytes later.

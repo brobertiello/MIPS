@@ -1,0 +1,402 @@
+//! Frame-level tests of the editor panel: keyboard commands, navigation,
+//! find/replace, undo and markers, run through a headless egui context.
+
+use super::test_harness::{Harness, click, key};
+use super::*;
+use crate::panels::{MessageLog, Nav};
+use crate::settings::Settings;
+use mips_core::program::{SourceFile, TextEntry};
+use mips_core::{Diagnostic, Machine, Status};
+
+const SRC: &str = "main:\n    li $v0, 4\n    syscall\n";
+
+/// Focus the editor with the caret at character `at`, then run two frames
+/// (egui installs a widget's focus lock - Tab stays in the editor - one
+/// frame after it gains focus).
+fn focus_at(h: &mut Harness, panel: &mut EditorPanel, at: usize) {
+    panel.pending_selection = Some(Selection::caret(at));
+    panel.focus_editor = true;
+    h.frame(vec![], |ui, cx| panel.ui(ui, cx));
+    h.frame(vec![], |ui, cx| panel.ui(ui, cx));
+}
+
+fn draw(h: &mut Harness, panel: &mut EditorPanel, events: Vec<egui::Event>) {
+    h.frame(events, |ui, cx| panel.ui(ui, cx));
+}
+
+#[test]
+fn renders_without_a_program() {
+    let mut h = Harness::new(SRC);
+    let mut panel = EditorPanel::new();
+    for _ in 0..3 {
+        draw(&mut h, &mut panel, vec![]);
+    }
+    assert!(h.actions.is_empty());
+    assert_eq!(h.doc.text, SRC);
+    assert!(!h.doc.dirty);
+}
+
+#[test]
+fn renders_an_empty_document() {
+    let mut h = Harness::new("");
+    let mut panel = EditorPanel::new();
+    focus_at(&mut h, &mut panel, 0);
+    draw(&mut h, &mut panel, vec![egui::Event::Text("nop".into())]);
+    assert_eq!(h.doc.text, "nop");
+    assert!(h.doc.dirty);
+}
+
+#[test]
+fn enter_auto_indents_after_a_label() {
+    let mut h = Harness::new(SRC);
+    let mut panel = EditorPanel::new();
+    focus_at(&mut h, &mut panel, 5); // end of "main:"
+    let revision = h.doc.revision;
+    draw(&mut h, &mut panel, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(h.doc.text, "main:\n    \n    li $v0, 4\n    syscall\n");
+    assert!(h.doc.revision > revision);
+    // Typing continues at the indented caret.
+    draw(&mut h, &mut panel, vec![egui::Event::Text("nop".into())]);
+    assert!(h.doc.text.starts_with("main:\n    nop\n"), "{:?}", h.doc.text);
+}
+
+#[test]
+fn typed_text_before_enter_keeps_its_order() {
+    let mut h = Harness::new("x");
+    let mut panel = EditorPanel::new();
+    focus_at(&mut h, &mut panel, 1);
+    draw(
+        &mut h,
+        &mut panel,
+        vec![egui::Event::Text("y".into()), key(Key::Enter, Modifiers::NONE), egui::Event::Text("z".into())],
+    );
+    assert_eq!(h.doc.text, "xy\nz");
+}
+
+#[test]
+fn tab_shift_tab_and_comment_toggle() {
+    let mut h = Harness::new("nop");
+    let mut panel = EditorPanel::new();
+    h.settings.tab_width = 4;
+    focus_at(&mut h, &mut panel, 0);
+    draw(&mut h, &mut panel, vec![key(Key::Tab, Modifiers::NONE)]);
+    assert_eq!(h.doc.text, "    nop");
+    draw(&mut h, &mut panel, vec![key(Key::Tab, Modifiers::SHIFT)]);
+    assert_eq!(h.doc.text, "nop");
+    draw(&mut h, &mut panel, vec![key(Key::Slash, Modifiers::COMMAND)]);
+    assert_eq!(h.doc.text, "# nop");
+    draw(&mut h, &mut panel, vec![key(Key::Slash, Modifiers::COMMAND)]);
+    assert_eq!(h.doc.text, "nop");
+}
+
+#[test]
+fn toolbar_comment_request_uses_the_selection() {
+    let mut h = Harness::new("a\nb\nc");
+    let mut panel = EditorPanel::new();
+    focus_at(&mut h, &mut panel, 0);
+    panel.pending_selection = Some(Selection::new(0, 3));
+    draw(&mut h, &mut panel, vec![]);
+    panel.request(EditorRequest::ToggleComment);
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(h.doc.text, "# a\n# b\nc");
+    // One undo step restores it.
+    panel.request(EditorRequest::Undo);
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(h.doc.text, "a\nb\nc");
+    panel.request(EditorRequest::Redo);
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(h.doc.text, "# a\n# b\nc");
+}
+
+#[test]
+fn navigation_request_moves_the_cursor() {
+    let mut h = Harness::new(SRC);
+    let mut panel = EditorPanel::new();
+    h.nav.editor_line = Some(SourceLoc::new(0, 3));
+    draw(&mut h, &mut panel, vec![]);
+    assert!(h.nav.editor_line.is_none(), "nav request consumed");
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(panel.cursor_line_col(), Some((3, 5)), "caret at the first code character of line 3");
+    // A location in an included file shows a notice instead.
+    h.nav.editor_line = Some(SourceLoc::new(1, 2));
+    draw(&mut h, &mut panel, vec![]);
+    assert!(panel.notice.as_ref().is_some_and(|(n, _)| n.contains("line 2")));
+}
+
+#[test]
+fn goto_line_bar() {
+    let mut h = Harness::new(SRC);
+    let mut panel = EditorPanel::new();
+    focus_at(&mut h, &mut panel, 0);
+    draw(&mut h, &mut panel, vec![key(Key::G, Modifiers::COMMAND)]);
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(panel.bar, Bar::GotoLine);
+    panel.goto_text = "abc".into();
+    draw(&mut h, &mut panel, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(panel.goto_error.is_some(), "invalid input keeps the bar open with an error");
+    assert_eq!(panel.bar, Bar::GotoLine);
+    panel.goto_text = "2".into();
+    draw(&mut h, &mut panel, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(panel.bar, Bar::Hidden);
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(panel.cursor_line_col(), Some((2, 5)));
+}
+
+#[test]
+fn find_replace_and_undo() {
+    let mut h = Harness::new("li $v0, 4\nli $v0, 10\nmove $a0, $v0\n");
+    let mut panel = EditorPanel::new();
+    focus_at(&mut h, &mut panel, 0);
+    draw(&mut h, &mut panel, vec![key(Key::F, Modifiers::COMMAND)]);
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(panel.bar, Bar::Find { replace: false });
+    panel.find.query = "$v0".into();
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(panel.find.matches.len(), 3);
+    assert_eq!(panel.find.current, Some(0));
+    panel.step_match(true);
+    assert_eq!(panel.find.current, Some(1));
+    panel.step_match(false);
+    panel.step_match(false);
+    assert_eq!(panel.find.current, Some(2), "previous wraps around");
+
+    // Replace the current match (the third), then all remaining.
+    panel.find.replacement = "$a1".into();
+    h.frame(vec![], |ui, cx| {
+        let ctx = ui.ctx().clone();
+        panel.replace_current(&ctx, cx);
+    });
+    assert_eq!(h.doc.text, "li $v0, 4\nli $v0, 10\nmove $a0, $a1\n");
+    assert_eq!(panel.find.matches.len(), 2);
+    h.frame(vec![], |ui, cx| {
+        let ctx = ui.ctx().clone();
+        panel.replace_all(&ctx, cx, 0.0);
+    });
+    assert_eq!(h.doc.text, "li $a1, 4\nli $a1, 10\nmove $a0, $a1\n");
+    assert!(panel.find.matches.is_empty());
+    panel.request(EditorRequest::Undo);
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(h.doc.text, "li $v0, 4\nli $v0, 10\nmove $a0, $a1\n", "replace all is one undo step");
+
+    // Escape closes the bar.
+    draw(&mut h, &mut panel, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert_eq!(panel.bar, Bar::Hidden);
+}
+
+#[test]
+fn find_prefills_from_the_selection() {
+    let mut h = Harness::new("add $t0, $t1, $t2\nsub $t0, $t0, $t1");
+    let mut panel = EditorPanel::new();
+    focus_at(&mut h, &mut panel, 0);
+    panel.pending_selection = Some(Selection::new(4, 7));
+    draw(&mut h, &mut panel, vec![]);
+    draw(&mut h, &mut panel, vec![key(Key::H, Modifiers::COMMAND)]);
+    assert_eq!(panel.find.query, "$t0");
+    assert_eq!(panel.bar, Bar::Find { replace: true });
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(panel.find.matches.len(), 3);
+}
+
+#[test]
+fn running_program_locks_editing() {
+    let mut h = Harness::new("nop");
+    let mut panel = EditorPanel::new();
+    focus_at(&mut h, &mut panel, 3);
+    h.run.running = true;
+    draw(&mut h, &mut panel, vec![egui::Event::Text("x".into()), key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(h.doc.text, "nop");
+    assert!(!h.doc.dirty);
+    panel.request(EditorRequest::ToggleComment);
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(h.doc.text, "nop");
+}
+
+fn program_for(src_lines: &[u32]) -> Program {
+    let text = src_lines
+        .iter()
+        .enumerate()
+        .map(|(i, &line)| TextEntry {
+            addr: 0x0040_0000 + 4 * i as u32,
+            word: 0,
+            loc: SourceLoc::new(0, line),
+            source: "nop".into(),
+            expansion_index: 0,
+            expansion_len: 1,
+        })
+        .collect();
+    Program { files: vec![SourceFile { name: "untitled.asm".into(), path: None }], text, ..Default::default() }
+}
+
+#[test]
+fn markers_follow_the_machine_and_diagnostics() {
+    let mut h = Harness::new(SRC);
+    let mut panel = EditorPanel::new();
+    let program = Arc::new(program_for(&[2, 3]));
+    h.machine.program = Some(Arc::clone(&program));
+    h.machine.status = Status::Ready;
+    h.machine.cpu.pc = 0x0040_0004;
+    h.machine.breakpoints.insert(0x0040_0000);
+    h.doc.assembled_revision = Some(h.doc.revision);
+    h.doc.diagnostics = vec![
+        Diagnostic::warning(SourceLoc::new(0, 1), "label never used"),
+        Diagnostic::error(SourceLoc::new(0, 2), "bad operand").at_column(8),
+        Diagnostic::error(SourceLoc::new(1, 2), "in an included file"),
+    ];
+    for _ in 0..3 {
+        draw(&mut h, &mut panel, vec![]);
+    }
+    let cx = PanelCtx {
+        machine: &mut Machine::new(Default::default()),
+        doc: &mut Document::default(),
+        settings: &mut Settings::default(),
+        log: &mut MessageLog::default(),
+        run: &h.run,
+        nav: &mut Nav::default(),
+        actions: &mut Vec::new(),
+    };
+    // An idle machine has no markers.
+    let idle = panel.collect_markers(&cx);
+    assert!(idle.pc_line.is_none() && idle.breakpoints.is_empty() && idle.code_lines.is_none());
+
+    let mut machine = Machine::new(Default::default());
+    machine.program = Some(program);
+    machine.status = Status::Ready;
+    machine.cpu.pc = 0x0040_0004;
+    machine.breakpoints.insert(0x0040_0000);
+    let mut doc = Document::new(SRC.into(), None);
+    doc.diagnostics = h.doc.diagnostics.clone();
+    let cx = PanelCtx {
+        machine: &mut machine,
+        doc: &mut doc,
+        settings: &mut Settings::default(),
+        log: &mut MessageLog::default(),
+        run: &h.run,
+        nav: &mut Nav::default(),
+        actions: &mut Vec::new(),
+    };
+    let m = panel.collect_markers(&cx);
+    assert_eq!(m.pc_line, Some(3));
+    assert_eq!(m.breakpoints, HashSet::from([2]));
+    assert!(m.code_lines.as_ref().is_some_and(|l| l.contains(&2) && l.contains(&3) && !l.contains(&1)));
+    assert_eq!(m.worst(1), Some(Severity::Warning));
+    assert_eq!(m.worst(2), Some(Severity::Error));
+    assert_eq!(m.diags.len(), 2, "diagnostics of other files are not shown");
+}
+
+#[test]
+fn stale_program_and_follow_pc() {
+    let mut h = Harness::new(SRC);
+    let mut panel = EditorPanel::new();
+    h.machine.program = Some(Arc::new(program_for(&[2, 3])));
+    h.machine.status = Status::Ready;
+    h.machine.cpu.pc = 0x0040_0004;
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(panel.followed_pc_line, Some(3));
+    // The document was never assembled: the banner offers to assemble (no
+    // pointer input here, so no action yet), and editing marks it dirty.
+    assert!(h.doc.needs_assemble());
+    focus_at(&mut h, &mut panel, 0);
+    draw(&mut h, &mut panel, vec![egui::Event::Text("#".into())]);
+    assert!(h.doc.dirty);
+    assert!(h.actions.is_empty());
+}
+
+#[test]
+fn large_documents_stay_fast() {
+    let line = "loop:   addi $t0, $t0, 1   # count\n        bne  $t0, $t1, loop\n";
+    let src = line.repeat(10_000);
+    let mut h = Harness::new(&src);
+    let mut panel = EditorPanel::new();
+    let start = std::time::Instant::now();
+    draw(&mut h, &mut panel, vec![]);
+    // Redraws hit the highlight cache.
+    for _ in 0..10 {
+        draw(&mut h, &mut panel, vec![]);
+    }
+    assert!(start.elapsed().as_secs_f64() < 20.0, "took {:?}", start.elapsed());
+    h.nav.editor_line = Some(SourceLoc::new(0, 19_999));
+    draw(&mut h, &mut panel, vec![]);
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(panel.cursor_line_col().map(|(l, _)| l), Some(19_999));
+}
+
+#[test]
+fn opening_another_document_forgets_the_undo_history() {
+    let mut h = Harness::new("first file");
+    let mut panel = EditorPanel::new();
+    focus_at(&mut h, &mut panel, 10);
+    draw(&mut h, &mut panel, vec![egui::Event::Text("!".into())]);
+    assert_eq!(h.doc.text, "first file!");
+    // The shell opens a different file.
+    h.doc = Document::new("second file".into(), Some("b.asm".into()));
+    draw(&mut h, &mut panel, vec![]);
+    panel.request(EditorRequest::Undo);
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(h.doc.text, "second file", "undo must not bring back the previous file");
+    assert!(panel.notice.as_ref().is_some_and(|(n, _)| n.contains("Nothing to undo")));
+    // Saving under a new name keeps the history.
+    draw(&mut h, &mut panel, vec![egui::Event::Text("?".into())]);
+    let edited = h.doc.text.clone();
+    h.doc.path = Some("renamed.asm".into());
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(h.doc.text, edited);
+    assert_eq!(panel.doc_identity.as_ref().map(|(p, _, _)| p.clone()), Some(Some("renamed.asm".into())));
+}
+
+/// Screen position of 1-based `line`, 0-based character `col` (unscrolled view).
+fn text_pos(h: &Harness, line: usize, col: usize) -> egui::Pos2 {
+    let gutter = h.ctx.read_response(gutter_id()).expect("gutter drawn").rect;
+    let font = egui::TextStyle::Monospace.resolve(&h.ctx.global_style());
+    let (row_h, char_w) = h.ctx.fonts_mut(|f| (f.row_height(&font), f.glyph_width(&font, '0')));
+    pos2(gutter.right() + 6.0 + (col as f32 + 0.5) * char_w, gutter.top() + 2.0 + (line as f32 - 0.5) * row_h)
+}
+
+#[test]
+fn clicking_the_margin_toggles_a_breakpoint() {
+    let mut h = Harness::new(SRC);
+    let mut panel = EditorPanel::new();
+    draw(&mut h, &mut panel, vec![]);
+    draw(&mut h, &mut panel, vec![]);
+    let gutter = h.ctx.read_response(gutter_id()).expect("gutter drawn").rect;
+    let p = pos2(gutter.left() + 6.0, text_pos(&h, 2, 0).y);
+    click(&mut h, p, egui::PointerButton::Primary, |ui, cx| panel.ui(ui, cx));
+    assert_eq!(h.actions, vec![Action::ToggleBreakpointAtLine(SourceLoc::new(0, 2))]);
+    assert_eq!(h.doc.text, SRC, "clicking the margin does not edit");
+}
+
+#[test]
+fn ctrl_click_goes_to_a_label_definition() {
+    let src = "main:\n    nop\n    j main\n";
+    let mut h = Harness::new(src);
+    let mut panel = EditorPanel::new();
+    draw(&mut h, &mut panel, vec![]);
+    draw(&mut h, &mut panel, vec![]);
+    let p = text_pos(&h, 3, 7); // inside `main` of `j main`
+    h.modifiers = Modifiers::COMMAND;
+    click(&mut h, p, egui::PointerButton::Primary, |ui, cx| panel.ui(ui, cx));
+    h.modifiers = Modifiers::NONE;
+    draw(&mut h, &mut panel, vec![]);
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(panel.cursor_line_col(), Some((1, 1)));
+}
+
+#[test]
+fn plain_click_places_the_caret_and_hover_is_safe() {
+    let mut h = Harness::new(SRC);
+    let mut panel = EditorPanel::new();
+    draw(&mut h, &mut panel, vec![]);
+    draw(&mut h, &mut panel, vec![]);
+    let p = text_pos(&h, 2, 5); // on `li`
+    click(&mut h, p, egui::PointerButton::Primary, |ui, cx| panel.ui(ui, cx));
+    // Rest the pointer long enough for the tooltip to appear.
+    for _ in 0..40 {
+        draw(&mut h, &mut panel, vec![]);
+    }
+    assert_eq!(panel.cursor_line_col().map(|(l, _)| l), Some(2));
+    // Right-click records what the context menu is about.
+    click(&mut h, p, egui::PointerButton::Secondary, |ui, cx| panel.ui(ui, cx));
+    let info = panel.context.clone().expect("context menu info");
+    assert_eq!(info.line, 2);
+    assert_eq!(info.target, Some(HelpTarget::Pseudo("li".into())));
+    assert!(h.actions.is_empty());
+}

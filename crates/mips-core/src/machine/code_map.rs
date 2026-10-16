@@ -1,0 +1,157 @@
+//! Pre-decoded view of the program's instruction words for the fetch stage.
+//!
+//! The assembled text is grouped into runs of consecutive words, each word
+//! stored with its decoded operation, so that fetching an instruction is an
+//! index into a vector instead of a memory read plus a decode. The map is the
+//! authority on which addresses hold *instructions* (DESIGN 4.2), and it is
+//! re-synchronised with memory whenever memory may have been changed behind
+//! the CPU's back (debugger edits, self-modifying code).
+
+use crate::isa::{Instr, Op, decode};
+use crate::memory::Memory;
+use crate::program::Program;
+
+/// One instruction word and its decoding (`None` if it is not a valid instruction).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CodeWord {
+    pub word: u32,
+    pub op: Option<Op>,
+}
+
+impl CodeWord {
+    fn new(word: u32) -> Self {
+        Self { word, op: decode(word).map(|i| i.op) }
+    }
+
+    /// The decoded instruction, if the word is a valid one.
+    #[inline]
+    pub fn instr(self) -> Option<Instr> {
+        self.op.map(|op| Instr { op, word: self.word })
+    }
+}
+
+/// Consecutive instruction words starting at `start`.
+#[derive(Clone, Debug)]
+struct Run {
+    start: u32,
+    words: Vec<CodeWord>,
+}
+
+impl Run {
+    /// Index of the word at `addr` (which must be word-aligned), if it lies in this run.
+    #[inline]
+    fn index(&self, addr: u32) -> Option<usize> {
+        let offset = addr.wrapping_sub(self.start) as usize;
+        let i = offset >> 2;
+        (i < self.words.len()).then_some(i)
+    }
+}
+
+/// Instruction words of a loaded program, grouped into contiguous runs.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CodeMap {
+    runs: Vec<Run>,
+    /// Run that satisfied the last lookup (execution mostly stays in one run).
+    hint: usize,
+}
+
+impl CodeMap {
+    /// Build the map from a program's text entries (which are sorted by address).
+    pub fn build(program: &Program) -> Self {
+        let mut runs: Vec<Run> = Vec::new();
+        for entry in &program.text {
+            match runs.last_mut() {
+                Some(run) if run.start.wrapping_add(4 * run.words.len() as u32) == entry.addr => {
+                    run.words.push(CodeWord::new(entry.word));
+                }
+                _ => runs.push(Run { start: entry.addr, words: vec![CodeWord::new(entry.word)] }),
+            }
+        }
+        Self { runs, hint: 0 }
+    }
+
+    /// The word at the word-aligned address `addr`, if the program has an instruction there.
+    #[inline]
+    pub fn get(&mut self, addr: u32) -> Option<CodeWord> {
+        if let Some(run) = self.runs.get(self.hint)
+            && let Some(i) = run.index(addr)
+        {
+            return Some(run.words[i]);
+        }
+        self.get_slow(addr)
+    }
+
+    #[cold]
+    fn get_slow(&mut self, addr: u32) -> Option<CodeWord> {
+        let r = self.runs.partition_point(|run| run.start <= addr).checked_sub(1)?;
+        let i = self.runs[r].index(addr)?;
+        self.hint = r;
+        Some(self.runs[r].words[i])
+    }
+
+    /// Whether the program has an instruction word at the word-aligned address `addr`.
+    pub fn contains(&mut self, addr: u32) -> bool {
+        self.get(addr).is_some()
+    }
+
+    /// Re-read every word from memory and re-decode those that changed.
+    pub fn refresh(&mut self, mem: &Memory) {
+        for run in &mut self.runs {
+            for (i, slot) in run.words.iter_mut().enumerate() {
+                let word = mem.peek_u32(run.start.wrapping_add(4 * i as u32));
+                if word != slot.word {
+                    *slot = CodeWord::new(word);
+                }
+            }
+        }
+    }
+
+    /// Number of instruction words in the map.
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.runs.iter().map(|r| r.words.len()).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::program::{SourceLoc, TextEntry};
+
+    fn entry(addr: u32, word: u32) -> TextEntry {
+        TextEntry { addr, word, loc: SourceLoc::new(0, 1), source: String::new(), expansion_index: 0, expansion_len: 1 }
+    }
+
+    #[test]
+    fn groups_runs_and_looks_up() {
+        let program = Program {
+            text: vec![
+                entry(0x0040_0000, 0),
+                entry(0x0040_0004, 0x0000_000C),
+                entry(0x0050_0000, 0xFFFF_FFFF),
+                entry(0x8000_0180, 0x4200_0018),
+            ],
+            ..Default::default()
+        };
+        let mut map = CodeMap::build(&program);
+        assert_eq!(map.runs.len(), 3);
+        assert_eq!(map.len(), 4);
+        assert_eq!(map.get(0x0040_0004).and_then(|w| w.instr()).map(|i| i.op), Some(Op::Syscall));
+        assert_eq!(map.get(0x8000_0180).and_then(|w| w.instr()).map(|i| i.op), Some(Op::Eret));
+        assert_eq!(map.get(0x0050_0000), Some(CodeWord { word: 0xFFFF_FFFF, op: None }));
+        assert!(map.get(0x0040_0008).is_none());
+        assert!(map.get(0x003F_FFFC).is_none());
+        assert!(map.get(0x0050_0004).is_none());
+        assert!(map.contains(0x0040_0000));
+    }
+
+    #[test]
+    fn refresh_picks_up_memory_edits() {
+        let program = Program { text: vec![entry(0x0040_0000, 0)], ..Default::default() };
+        let mut mem = Memory::new();
+        let mut map = CodeMap::build(&program);
+        mem.poke_u32(0x0040_0000, 0x0000_000C);
+        map.refresh(&mem);
+        assert_eq!(map.get(0x0040_0000).and_then(|w| w.instr()).map(|i| i.op), Some(Op::Syscall));
+    }
+}
