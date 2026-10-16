@@ -38,7 +38,6 @@ fn moves_and_loads_of_constants() {
         ("li $t0, 0x12345678", &["lui $at, 0x1234", "ori $t0, $at, 0x5678"]),
         ("li $t0, -40000", &["lui $at, 0xffff", "ori $t0, $at, 0x63c0"]),
         ("li $t0, 0xffffffff", &["lui $at, 0xffff", "ori $t0, $at, 0xffff"]),
-        ("li $t0, data", &["lui $at, 0x1001", "ori $t0, $at, 0"]),
         ("la $t0, data", &["lui $at, 0x1001", "ori $t0, $at, 0"]),
         ("la $t0, data+4", &["lui $at, 0x1001", "ori $t0, $at, 4"]),
         ("la $t0, 100", &["addiu $t0, $zero, 100"]),
@@ -72,7 +71,7 @@ fn immediate_instructions_out_of_range() {
         ("addi $t0, $t1, 5", &["addi $t0, $t1, 5"]),
         ("addi $t0, $t1, 70000", &["lui $at, 1", "ori $at, $at, 0x1170", "add $t0, $t1, $at"]),
         ("addiu $t0, $t1, 0x8000", &["lui $at, 0", "ori $at, $at, 0x8000", "addu $t0, $t1, $at"]),
-        ("addi $t0, $t1, data", &["lui $at, 0x1001", "ori $at, $at, 0", "add $t0, $t1, $at"]),
+        ("addi $t0, $t1, data - data", &["lui $at, 0", "ori $at, $at, 0", "add $t0, $t1, $at"]),
         ("slti $t0, $t1, 40000", &["lui $at, 0", "ori $at, $at, 0x9c40", "slt $t0, $t1, $at"]),
         ("sltiu $t0, $t1, -40000", &["lui $at, 0xffff", "ori $at, $at, 0x63c0", "sltu $t0, $t1, $at"]),
         ("andi $t0, $t1, -1", &["lui $at, 0xffff", "ori $at, $at, 0xffff", "and $t0, $t1, $at"]),
@@ -125,7 +124,7 @@ fn register_instructions_with_immediates() {
         ("slt $t0, $t1, 5", &["slti $t0, $t1, 5"]),
         ("sltu $t0, $t1, 5", &["sltiu $t0, $t1, 5"]),
         ("slt $t0, $t1, 40000", &["ori $at, $zero, 0x9c40", "slt $t0, $t1, $at"]),
-        ("add $t0, $t1, data", &["lui $at, 0x1001", "ori $at, $at, 0", "add $t0, $t1, $at"]),
+        ("add $t0, $t1, data+8 - data", &["lui $at, 0", "ori $at, $at, 8", "add $t0, $t1, $at"]),
     ]);
 }
 
@@ -509,7 +508,7 @@ fn pseudo_instructions_rejected_when_disabled() {
     assert_eq!(
         d[0].message,
         "immediate 70000 is out of range for 'addi' (-32768 to 32767, sign-extended) - build the value in a \
-         register with lui and ori, or enable pseudo-instructions"
+         register with lui and ori, or turn on pseudo-instructions"
     );
     // The message names the real range (65535 fits 16 bits, but not signed),
     // and never suggests 'li', which is itself a pseudo-instruction.
@@ -525,6 +524,12 @@ fn pseudo_instructions_rejected_when_disabled() {
     }
     let d = errs_with("lw $t0, 100000", &opts);
     assert!(d[0].message.contains("offset 100000 does not fit in 16 bits"), "{}", d[0].message);
+    // Every hint about pseudo-instructions uses the same words, so a front end
+    // can recognise it (the CLI names its --no-pseudo switch).
+    for line in ["addi $t0, $t1, 70000", "lw $t0, 100000", "x: lw $t0, x", "li $t0, 1", "andi $t0, $t1, -1"] {
+        let d = errs_with(line, &opts);
+        assert!(d[0].message.contains("turn on pseudo-instructions"), "{line}: {}", d[0].message);
+    }
     // Real instructions are fine.
     let p = asm_with("x: addi $t0, $t1, -5\nlw $t0, 4($sp)\nbeq $t0, $t1, x\nmul $t0, $t1, $t2\ndiv $t0, $t1", &opts);
     assert_eq!(p.text.len(), 5);

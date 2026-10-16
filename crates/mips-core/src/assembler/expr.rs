@@ -7,7 +7,7 @@
 //! where the value is used.
 
 use super::AsmError;
-use super::lexer::{TokKind, Token, join_tokens};
+use super::lexer::{TokKind, Token, is_decimal_digits, join_tokens};
 
 /// A binary operator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +67,47 @@ impl Expr {
             Node::Sym { name, .. } => Some(name),
             _ => None,
         }
+    }
+
+    /// If this expression is an address - a label, or a label plus or minus
+    /// a constant (`len`, `table + 4`) - the first label it uses. A
+    /// difference of labels (`end - start`) is a constant and gives `None`,
+    /// and so does any expression that transforms a label with another
+    /// operator (`label >> 16`, `label & 0xffff`): that is deliberate.
+    pub fn address_label(&self) -> Option<&str> {
+        /// The sum of the label coefficients of a `+`/`-` expression, or
+        /// `None` when a label appears under another operator.
+        fn weight(n: &Node) -> Option<i64> {
+            match n {
+                Node::Num(_) => Some(0),
+                Node::Sym { .. } => Some(1),
+                Node::Neg(inner) => weight(inner).map(|w| -w),
+                Node::Bin { op: BinOp::Add, lhs, rhs, .. } => Some(weight(lhs)? + weight(rhs)?),
+                Node::Bin { op: BinOp::Sub, lhs, rhs, .. } => Some(weight(lhs)? - weight(rhs)?),
+                other if !has_sym(other) => Some(0),
+                _ => None,
+            }
+        }
+        fn has_sym(n: &Node) -> bool {
+            match n {
+                Node::Num(_) => false,
+                Node::Sym { .. } => true,
+                Node::Neg(inner) | Node::Not(inner) => has_sym(inner),
+                Node::Bin { lhs, rhs, .. } => has_sym(lhs) || has_sym(rhs),
+            }
+        }
+        fn first_sym(n: &Node) -> Option<&str> {
+            match n {
+                Node::Num(_) => None,
+                Node::Sym { name, .. } => Some(name),
+                Node::Neg(inner) | Node::Not(inner) => first_sym(inner),
+                Node::Bin { lhs, rhs, .. } => first_sym(lhs).or_else(|| first_sym(rhs)),
+            }
+        }
+        if !self.has_label || weight(&self.node).is_none_or(|w| w == 0) {
+            return None;
+        }
+        first_sym(&self.node)
     }
 
     /// Evaluate. `lookup(name, col)` resolves labels (and reports undefined ones).
@@ -265,6 +306,11 @@ impl<'a> Parser<'a> {
                 self.i += 1;
                 return Ok(inner);
             }
+            TokKind::Float(_) if is_decimal_digits(&t.text) => {
+                // A whole number beyond the 64-bit range (the lexer keeps it
+                // as a float for `.double` and `li.d`).
+                return Err(AsmError::new(format!("number {} is too large", t.text), col));
+            }
             TokKind::Float(_) => {
                 return Err(AsmError::new(
                     format!(
@@ -330,6 +376,25 @@ mod tests {
         assert_eq!(eval("$t10").unwrap_err().msg, "'$t10' is not a register");
         assert!(eval("1.5").unwrap_err().msg.contains("floating-point"));
         assert!(eval("%x").unwrap_err().msg.contains("inside a macro"));
+        // A whole number beyond 64 bits is "too large", not a float.
+        assert_eq!(eval("99999999999999999999").unwrap_err().msg, "number 99999999999999999999 is too large");
+    }
+
+    #[test]
+    fn addresses_versus_constants() {
+        let label =
+            |src: &str| parse_expr(&lex_line(src).unwrap(), &|_| false).unwrap().address_label().map(String::from);
+        // A label, or a label moved by a constant, is an address...
+        assert_eq!(label("len").as_deref(), Some("len"));
+        assert_eq!(label("table + 4").as_deref(), Some("table"));
+        assert_eq!(label("8 + table - 4").as_deref(), Some("table"));
+        assert_eq!(label("-x").as_deref(), Some("x"));
+        assert_eq!(label("a - b + c").as_deref(), Some("a"));
+        // ...a difference of labels is a constant, and so is anything that
+        // transforms a label on purpose.
+        for src in ["end - start", "(end - start) / 4", "end - start + 1", "x - x", "lbl >> 16", "lbl & 0xffff", "5"] {
+            assert_eq!(label(src), None, "{src}");
+        }
     }
 
     #[test]

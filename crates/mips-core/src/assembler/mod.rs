@@ -111,8 +111,7 @@ pub fn assemble_report(source: &str, opts: &AsmOptions) -> AsmReport {
         text: out.text,
         data: out.data,
         symbols: out.symbols,
-        // Filled in by the data-declaration tracking in passes.rs.
-        data_items: Vec::new(),
+        data_items: out.data_items,
         diagnostics: diags.clone(),
     };
     AsmReport { program: Some(program), diagnostics: diags, files }
@@ -181,6 +180,13 @@ pub(crate) fn is_directive_name(lower: &str) -> bool {
     directive_names().contains(&canonical_directive(lower))
 }
 
+/// True if `name` (any case, with the dot) is a directive the assembler
+/// performs or one it recognises and ignores (`.ent`, `.type`, ...).
+pub(crate) fn is_any_directive(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    is_directive_name(&lower) || IGNORED_DIRECTIVES.contains(&lower.as_str())
+}
+
 /// True if `name` is a real or pseudo instruction mnemonic (case-insensitive).
 pub(crate) fn is_mnemonic(name: &str) -> bool {
     if crate::isa::Op::from_mnemonic(name).is_some() {
@@ -190,18 +196,28 @@ pub(crate) fn is_mnemonic(name: &str) -> bool {
     pseudo_mnemonics().contains(&lower.as_str())
 }
 
-/// Levenshtein distance between two strings (by characters, case-insensitive).
+/// Edit distance between two strings (by characters, case-insensitive):
+/// insertions, deletions, substitutions and swaps of two adjacent characters
+/// each cost 1 (optimal string alignment), so the common slip `bqe` is one
+/// edit away from `beq`.
 fn edit_distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().map(|c| c.to_ascii_lowercase()).collect();
     let b: Vec<char> = b.chars().map(|c| c.to_ascii_lowercase()).collect();
+    // d[i][j] = distance between a[..i] and b[..j], kept as three rows.
+    let mut before: Vec<usize> = vec![0; b.len() + 1];
     let mut prev: Vec<usize> = (0..=b.len()).collect();
     let mut cur = vec![0; b.len() + 1];
-    for (i, ca) in a.iter().enumerate() {
-        cur[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let sub = prev[j] + usize::from(ca != cb);
-            cur[j + 1] = sub.min(prev[j + 1] + 1).min(cur[j] + 1);
+    for i in 1..=a.len() {
+        cur[0] = i;
+        for j in 1..=b.len() {
+            let sub = prev[j - 1] + usize::from(a[i - 1] != b[j - 1]);
+            let mut d = sub.min(prev[j] + 1).min(cur[j - 1] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d = d.min(before[j - 2] + 1);
+            }
+            cur[j] = d;
         }
+        std::mem::swap(&mut before, &mut prev);
         std::mem::swap(&mut prev, &mut cur);
     }
     prev[b.len()]

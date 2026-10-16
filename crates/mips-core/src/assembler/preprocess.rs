@@ -10,9 +10,9 @@
 //!   and expansions, with per-expansion renaming of labels defined in the
 //!   body (`loop` → `loop_M3`).
 
-use super::lexer::{TokKind, Token, lex_line};
+use super::lexer::{TokKind, Token, lex_line, lex_line_wide_strings, string_literal_text};
 use super::operands::split_operands;
-use super::{AsmError, AsmOptions, IGNORED_DIRECTIVES, is_directive_name, is_mnemonic};
+use super::{AsmError, AsmOptions, IGNORED_DIRECTIVES, is_any_directive, is_directive_name, is_mnemonic};
 use crate::program::{Diagnostic, SourceFile, SourceLoc};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -168,8 +168,44 @@ fn ignored_directive_prefix(line: &str, col: u32) -> Option<Vec<Token>> {
     Some(toks)
 }
 
+/// An `.include` line whose file name has characters a string can't store
+/// (above U+00FF): lexed so that the name can be taken from the literal's
+/// text instead.
+fn wide_include_line(line: &str) -> Option<Vec<Token>> {
+    let toks = lex_line_wide_strings(line).ok()?;
+    let n = 2 * label_count(&toks);
+    head_is(&toks[n..], ".include").then_some(toks)
+}
+
+/// Source text that is really UTF-16 (saved as "Unicode" by Notepad, or by
+/// PowerShell 5's `>`): read as UTF-8 it has a NUL next to every ASCII
+/// character, or starts with a byte-order mark read the wrong way.
+fn looks_like_utf16(text: &str) -> bool {
+    text.contains('\0') || ["\u{fffe}", "\u{ff}\u{fe}", "\u{fe}\u{ff}"].iter().any(|bom| text.starts_with(bom))
+}
+
 fn head_is(toks: &[Token], directive: &str) -> bool {
     toks.first().is_some_and(|t| t.is_ident() && t.text.eq_ignore_ascii_case(directive))
+}
+
+/// `.globl: main`, `.word: 7`, `.end_macro:`: the last label of the line is
+/// a directive name and the rest of the line is its operands (not another
+/// statement). Returns the index of the ':' to drop.
+fn directive_label_colon(toks: &[Token], nlabels: usize, is_macro: impl Fn(&str) -> bool) -> Option<usize> {
+    let last = toks.get(2 * nlabels.checked_sub(1)?)?;
+    if !last.text.starts_with('.') || !is_any_directive(&last.text) {
+        return None;
+    }
+    // `.text: nop` - the line goes on with a statement of its own.
+    let starts_statement = toks
+        .get(2 * nlabels)
+        .is_some_and(|t| t.is_ident() && (is_mnemonic(&t.text) || is_any_directive(&t.text) || is_macro(&t.text)));
+    (!starts_statement).then_some(2 * nlabels - 1)
+}
+
+fn directive_label_error(toks: &[Token], colon: usize) -> AsmError {
+    let d = &toks[colon - 1];
+    AsmError::new(format!("'{}' is a directive, not a label - remove the ':' after it", d.text), d.col)
 }
 
 impl Pre<'_> {
@@ -180,11 +216,17 @@ impl Pre<'_> {
 
     fn process_file(&mut self, text: &str, file: u16, ctx: &Ctx) {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        if looks_like_utf16(text) {
+            // One clear message instead of an "unexpected character" per line.
+            let e = AsmError::nocol("this file looks like UTF-16 text; save it as UTF-8 or ASCII");
+            self.error(SourceLoc::new(file, 1), ctx, e);
+            return;
+        }
         for (n, line) in text.lines().enumerate() {
             let loc = SourceLoc::new(file, n as u32 + 1);
             match lex_line(line) {
                 Ok(toks) => self.line(toks, loc, ctx),
-                Err(e) => match ignored_directive_prefix(line, e.col) {
+                Err(e) => match ignored_directive_prefix(line, e.col).or_else(|| wide_include_line(line)) {
                     Some(toks) => self.line(toks, loc, ctx),
                     None => {
                         let e = AsmError::new(e.msg, e.col);
@@ -202,11 +244,23 @@ impl Pre<'_> {
     }
 
     /// Process one line of tokens.
-    fn line(&mut self, toks: Vec<Token>, loc: SourceLoc, ctx: &Ctx) {
+    fn line(&mut self, mut toks: Vec<Token>, loc: SourceLoc, ctx: &Ctx) {
         if toks.is_empty() {
             return;
         }
-        let nlabels = label_count(&toks);
+        let mut nlabels = label_count(&toks);
+        let macros = &self.macros;
+        if let Some(colon) = directive_label_colon(&toks, nlabels, |name| macros.contains_key(name)) {
+            // Inside a macro definition only `.macro:`/`.end_macro:` matter
+            // now; other lines are checked when the macro is expanded.
+            let directive = toks[colon - 1].lower();
+            if self.defining.is_none() || directive == ".end_macro" || directive == ".macro" {
+                let e = directive_label_error(&toks, colon);
+                self.error(loc, ctx, e);
+                toks.remove(colon);
+                nlabels -= 1;
+            }
+        }
         let body = &toks[2 * nlabels..];
 
         if let Some(def) = &mut self.defining {
@@ -328,14 +382,13 @@ impl Pre<'_> {
     }
 
     fn include(&mut self, body: &[Token], loc: SourceLoc, ctx: &Ctx) {
-        let path_bytes = match body {
-            [_, t] => match &t.kind {
-                TokKind::Str(b) => b.clone(),
-                _ => Vec::new(),
-            },
-            _ => Vec::new(),
+        // The name comes from the literal's text: a file name may contain
+        // characters a string's bytes can't hold.
+        let name = match body {
+            [_, t] if matches!(t.kind, TokKind::Str(_)) => string_literal_text(&t.text),
+            _ => String::new(),
         };
-        if path_bytes.is_empty() {
+        if name.is_empty() {
             let e = AsmError::new(
                 "'.include' expects a file name in double quotes, e.g. .include \"macros.asm\"",
                 body[0].col,
@@ -343,7 +396,6 @@ impl Pre<'_> {
             return self.error(loc, ctx, e);
         }
         let col = body[1].col;
-        let name = String::from_utf8_lossy(&path_bytes).into_owned();
         let rel = PathBuf::from(&name);
         let full = match (&ctx.dir, rel.is_absolute()) {
             (Some(dir), false) => dir.join(&rel),
@@ -354,8 +406,21 @@ impl Pre<'_> {
             let msg = format!("circular '.include': '{name}' is already being included (a file can't include itself)");
             return self.error(loc, ctx, AsmError::new(msg, col));
         }
-        let text = match std::fs::read_to_string(&full) {
-            Ok(t) => t,
+        let text = match std::fs::read(&full) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(t) => t,
+                Err(e) => {
+                    let t = String::from_utf8_lossy(e.as_bytes()).into_owned();
+                    // (UTF-16 gets its own error from `process_file`.)
+                    if !looks_like_utf16(t.strip_prefix('\u{feff}').unwrap_or(&t)) {
+                        let msg = format!(
+                            "'{name}' is not valid UTF-8 text; unreadable bytes were replaced (save it as UTF-8)"
+                        );
+                        self.diags.push(Diagnostic::warning(loc, msg).at_column(col));
+                    }
+                    t
+                }
+            },
             Err(err) => {
                 let hint = if ctx.dir.is_none() && !full.is_absolute() {
                     " (save your program first so relative paths can be found)"
@@ -532,7 +597,10 @@ impl Pre<'_> {
                 return self.error(loc, ctx, AsmError::new(msg, head.col));
             }
             let mut out = Vec::with_capacity(line.len());
-            for t in line {
+            // The mnemonic is not a label use even when a local label has
+            // the same name (`b: nop` and `b b` in one body).
+            let mnemonic_at = 2 * label_count(line);
+            for (k, t) in line.iter().enumerate() {
                 if t.kind == TokKind::Param
                     && let Some(i) = def.params.iter().position(|p| *p == t.text)
                 {
@@ -548,7 +616,7 @@ impl Pre<'_> {
                 }
                 let mut t = t.clone();
                 t.col = head.col;
-                if t.is_ident() && def.locals.contains(&t.text) {
+                if t.is_ident() && k != mnemonic_at && def.locals.contains(&t.text) {
                     t.text = format!("{}_M{n}", t.text);
                 }
                 out.push(t);
