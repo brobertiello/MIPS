@@ -2,12 +2,20 @@
 
 use mips_core::Diagnostic;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const UNTITLED: &str = "untitled.asm";
+
+/// Source of [`Document::id`]s.
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// The open assembly source file.
 #[derive(Debug, Default)]
 pub struct Document {
+    /// Identity of this document: every [`Document::new`] (New, Open, an
+    /// example, a restored session) gets a different one, while edits and
+    /// Save As keep it. Lets the editor tell a different file from a renamed one.
+    pub id: u64,
     pub text: String,
     /// Where the file lives on disk (`None` until first saved).
     pub path: Option<PathBuf>,
@@ -23,7 +31,7 @@ pub struct Document {
 
 impl Document {
     pub fn new(text: String, path: Option<PathBuf>) -> Self {
-        Self { text, path, ..Default::default() }
+        Self { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), text, path, ..Default::default() }
     }
 
     /// Call after any change to `text`.

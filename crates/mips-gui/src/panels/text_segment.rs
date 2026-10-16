@@ -37,8 +37,8 @@ pub(crate) fn empty_state(ui: &mut egui::Ui, text: &str) {
 const LEGEND: &[(&str, &str)] = &[
     (
         "Bkpt",
-        "Click the dot to set or clear a breakpoint (F9): running stops before that instruction. \
-         The arrow marks the PC: the next instruction to execute, also highlighted.",
+        "Click the dot to set or clear a breakpoint (or select the row and press F9): running stops \
+         before that instruction. The arrow marks the PC: the next instruction to execute, also highlighted.",
     ),
     ("Label", "Labels defined at this address."),
     ("Address", "Where the instruction word is stored in memory. Every instruction takes 4 bytes."),
@@ -147,6 +147,18 @@ impl TextSegmentPanel {
             last_pc: None,
             scroll: None,
         }
+    }
+
+    /// Address of the row the user selected (click, arrow keys, go-to box), if any.
+    /// F9 toggles its breakpoint while this tab is in front.
+    pub fn selected(&self) -> Option<u32> {
+        self.selected
+    }
+
+    /// Select the row at `addr`, as a click does (for tests of the shell).
+    #[cfg(test)]
+    pub(crate) fn select(&mut self, addr: u32) {
+        self.selected = Some(addr);
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
@@ -615,9 +627,13 @@ fn entry_row(
             ui.painter().add(Shape::convex_polygon(pts, pal.pc_marker, Stroke::NONE));
         }
         let mut tip = if has_bp {
-            "Breakpoint set: running stops before this instruction. Click to clear it (F9).".to_string()
+            "Breakpoint set: running stops before this instruction. Click to clear it \
+             (or select the row and press F9)."
+                .to_string()
         } else {
-            "Click to set a breakpoint here (F9): running will stop before this instruction.".to_string()
+            "Click to set a breakpoint here (or select the row and press F9): running will stop \
+             before this instruction."
+                .to_string()
         };
         if is_pc {
             tip.push_str("\nThe arrow marks the PC: this instruction executes next.");

@@ -415,6 +415,14 @@ impl MemoryPanel {
         }
     }
 
+    /// Added to the log line when an edit lands on an assembled instruction.
+    /// The Text Segment reads the live word, so its Code and Basic columns
+    /// show the new instruction (highlighted as changed); only its Source
+    /// column keeps the statement that was assembled there.
+    const INSTRUCTION_EDIT_NOTE: &str = " The CPU will execute the new word; the Text Segment shows its machine code \
+                                         and disassembly highlighted as changed (the Source column still shows the \
+                                         original line).";
+
     fn commit_edit(&mut self, ui: &egui::Ui, cx: &mut PanelCtx, by_enter: bool) {
         let Some(edit) = self.edit.as_mut() else { return };
         let fmt = cx.settings.mem_format;
@@ -438,9 +446,7 @@ impl MemoryPanel {
             Ok(mut msg) => {
                 let assembled = cx.machine.program.as_ref().is_some_and(|p| p.text_at(addr & !3).is_some());
                 if assembled {
-                    msg.push_str(
-                        " The CPU will execute the new word; the Text Segment still lists the assembled instruction.",
-                    );
+                    msg.push_str(Self::INSTRUCTION_EDIT_NOTE);
                 }
                 cx.log.push(LogKind::Info, msg.clone());
                 self.set_notice(ui, msg, false);
@@ -623,6 +629,37 @@ mod tests {
         h.frame(vec![press(egui::Key::Escape)], |ui, cx| panel.ui(ui, cx));
         assert!(panel.edit.is_none());
         assert_eq!(h.machine.mem.peek_u8(DATA_BASE + 2), b'l');
+    }
+
+    #[test]
+    fn editing_an_instruction_says_what_the_text_segment_shows() {
+        let mut h = Harness::new();
+        let mut panel = MemoryPanel::new();
+        panel.jump_to(TEXT_BASE, 0);
+        h.frame(vec![], |ui, cx| panel.ui(ui, cx));
+        edit(&mut h, &mut panel, MemKey::Word(TEXT_BASE), "0x20080063"); // addi $t0, $zero, 99
+        let msg = h.log.entries.last().unwrap().text.clone();
+        assert!(msg.ends_with(MemoryPanel::INSTRUCTION_EDIT_NOTE), "{msg}");
+        assert!(!msg.contains("still lists the assembled instruction"), "{msg}");
+        // That is what the Text Segment shows: the new word and its disassembly,
+        // next to the statement that was assembled there.
+        use crate::panels::text_segment::{TextSegmentPanel, test_support::Harness as PaintHarness};
+        let fresh = mips_core::Machine::new(mips_core::MachineConfig::default());
+        let mut machine = std::mem::replace(&mut h.machine, fresh);
+        machine.status = mips_core::Status::Ready;
+        let mut text = PaintHarness::new(machine);
+        let mut segment = TextSegmentPanel::new();
+        let shown = text.frames(3, |ui, cx| segment.ui(ui, cx));
+        assert!(shown.contains("0x20080063"), "{shown}");
+        assert!(shown.contains("addi $t0, $zero, 99"), "{shown}");
+        assert!(shown.contains("statement 0"), "{shown}");
+        // Data words get no such note.
+        h.machine = text.machine;
+        panel.jump_to(DATA_BASE, 0);
+        h.frame(vec![], |ui, cx| panel.ui(ui, cx));
+        edit(&mut h, &mut panel, MemKey::Word(DATA_BASE), "1");
+        let msg = &h.log.entries.last().unwrap().text;
+        assert!(msg.contains("0x10010000") && !msg.contains("Text Segment"), "{msg}");
     }
 
     #[test]

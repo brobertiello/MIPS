@@ -1,13 +1,14 @@
 //! MIPS syntax tokenizer and the highlighting layout job built from it.
 //!
 //! Source is tokenised one line at a time (MIPS statements never span lines).
-//! Highlighting a whole document takes two passes: [`collect_names`] first
-//! records every name the document defines (labels, macros and `.eqv`
-//! constants) so that [`classify_line`] can then colour *references* to them,
-//! e.g. the `loop` in `j loop`.
+//! Highlighting a document takes two passes: first every name the document
+//! defines (labels, macros and `.eqv` constants) is recorded, so that
+//! [`classify_line`] can then colour *references* to them, e.g. the `loop`
+//! in `j loop`.
 //!
 //! Everything here is pure (no egui state) except [`Highlighter`], which
-//! caches the laid-out galley so the editor does not re-tokenise every frame.
+//! caches each laid-out line so that an edit only re-tokenises and lays out
+//! the lines it touched.
 
 use crate::theme::Palette;
 use eframe::egui::{self, Color32, FontId, TextFormat, text::LayoutJob};
@@ -298,7 +299,7 @@ fn next_significant(raws: &[(Raw, Range<usize>)], k: usize) -> Option<usize> {
     (k + 1..raws.len()).find(|&j| !matches!(raws[j].0, Raw::Ws | Raw::Comment))
 }
 
-/// Classify every token of one line. `names` (from [`collect_names`]) lets
+/// Classify every token of one line. `names` (what the document defines) lets
 /// label/macro/`.eqv` references be recognised; pass `None` when unknown.
 /// The returned tokens cover the line completely and in order.
 pub fn classify_line(line: &str, names: Option<&DocNames>) -> Vec<Token> {
@@ -358,35 +359,68 @@ pub fn strip_comment(line: &str) -> &str {
     }
 }
 
+/// A name defined by one line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Def {
+    Label(String),
+    Macro(String),
+    /// Name and replacement text.
+    Eqv(String, String),
+}
+
+/// The labels, macro and `.eqv` constant one line defines, in order.
+fn line_defs(line: &str) -> Vec<Def> {
+    let mut defs = Vec::new();
+    let raws = lex(line);
+    let sig: Vec<&(Raw, Range<usize>)> = raws.iter().filter(|(r, _)| !matches!(r, Raw::Ws | Raw::Comment)).collect();
+    let mut k = 0;
+    while k + 1 < sig.len() && sig[k].0 == Raw::Word && sig[k + 1].0 == Raw::Colon {
+        let word = &line[sig[k].1.clone()];
+        if is_register(word) {
+            break;
+        }
+        defs.push(Def::Label(word.to_string()));
+        k += 2;
+    }
+    let Some((Raw::Word, r)) = sig.get(k) else { return defs };
+    let mnemonic = line[r.clone()].to_ascii_lowercase();
+    let Some((Raw::Word, name_range)) = sig.get(k + 1) else { return defs };
+    let name = &line[name_range.clone()];
+    if mnemonic == ".macro" {
+        defs.push(Def::Macro(name.to_string()));
+    } else if mnemonic == ".eqv" {
+        let value = strip_comment(&line[name_range.end..]).trim().to_string();
+        defs.push(Def::Eqv(name.to_string(), value));
+    }
+    defs
+}
+
+/// Record the definitions of line `line_no` (1-based); earlier definitions win.
+fn add_defs(names: &mut DocNames, defs: &[Def], line_no: u32) {
+    for def in defs {
+        match def {
+            Def::Label(name) => {
+                names.labels.entry(name.clone()).or_insert(line_no);
+            }
+            Def::Macro(name) => {
+                names.macros.entry(name.clone()).or_insert(line_no);
+            }
+            Def::Eqv(name, value) => {
+                names.eqvs.entry(name.clone()).or_insert_with(|| (line_no, value.clone()));
+            }
+        }
+    }
+}
+
 /// First pass: every label, macro and `.eqv` name the document defines.
 /// When a name is defined twice the first definition wins (the assembler
-/// reports the duplicate).
+/// reports the duplicate). (The [`Highlighter`] gathers the same names line
+/// by line; this whole-document form is what its tests compare against.)
+#[cfg(test)]
 pub fn collect_names(text: &str) -> DocNames {
     let mut names = DocNames::default();
     for (idx, line) in text.split('\n').enumerate() {
-        let line_no = idx as u32 + 1;
-        let raws = lex(line);
-        let sig: Vec<&(Raw, Range<usize>)> =
-            raws.iter().filter(|(r, _)| !matches!(r, Raw::Ws | Raw::Comment)).collect();
-        let mut k = 0;
-        while k + 1 < sig.len() && sig[k].0 == Raw::Word && sig[k + 1].0 == Raw::Colon {
-            let word = &line[sig[k].1.clone()];
-            if is_register(word) {
-                break;
-            }
-            names.labels.entry(word.to_string()).or_insert(line_no);
-            k += 2;
-        }
-        let Some((Raw::Word, r)) = sig.get(k) else { continue };
-        let mnemonic = line[r.clone()].to_ascii_lowercase();
-        let Some((Raw::Word, name_range)) = sig.get(k + 1) else { continue };
-        let name = &line[name_range.clone()];
-        if mnemonic == ".macro" {
-            names.macros.entry(name.to_string()).or_insert(line_no);
-        } else if mnemonic == ".eqv" {
-            let value = strip_comment(&line[name_range.end..]).trim().to_string();
-            names.eqvs.entry(name.to_string()).or_insert((line_no, value));
-        }
+        add_defs(&mut names, &line_defs(line), idx as u32 + 1);
     }
     names
 }
@@ -409,24 +443,48 @@ pub fn color_for(kind: TokenKind, pal: &Palette, default: Color32) -> Color32 {
     }
 }
 
-/// Build the syntax-highlighted, non-wrapping layout job for a whole
-/// document whose names were gathered with [`collect_names`].
-pub fn build_layout_job(text: &str, names: &DocNames, font: &FontId, pal: &Palette, default: Color32) -> LayoutJob {
+/// The non-wrapping layout settings of the editor's text.
+fn editor_job() -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
     job.break_on_newline = true;
     job.keep_trailing_whitespace = true;
-    let format = |color: Color32| TextFormat::simple(font.clone(), color);
+    job
+}
+
+/// Append one highlighted line (without its `'\n'`) to `job`; returns the
+/// tokens it was coloured by.
+fn append_line(
+    job: &mut LayoutJob,
+    line: &str,
+    names: &DocNames,
+    font: &FontId,
+    pal: &Palette,
+    default: Color32,
+) -> Vec<Token> {
+    let tokens = classify_line(line, Some(names));
+    for tok in &tokens {
+        let format = TextFormat::simple(font.clone(), color_for(tok.kind, pal, default));
+        job.append(&line[tok.range.clone()], 0.0, format);
+    }
+    tokens
+}
+
+/// Build the syntax-highlighted, non-wrapping layout job for a whole
+/// document whose names were gathered with [`collect_names`]. (The
+/// [`Highlighter`] lays out line by line; this is the reference its tests
+/// compare against.)
+#[cfg(test)]
+pub fn build_layout_job(text: &str, names: &DocNames, font: &FontId, pal: &Palette, default: Color32) -> LayoutJob {
+    let mut job = editor_job();
     for (idx, line) in text.split('\n').enumerate() {
         if idx > 0 {
-            job.append("\n", 0.0, format(default));
+            job.append("\n", 0.0, TextFormat::simple(font.clone(), default));
         }
-        for tok in classify_line(line, Some(names)) {
-            job.append(&line[tok.range], 0.0, format(color_for(tok.kind, pal, default)));
-        }
+        append_line(&mut job, line, names, font, pal, default);
     }
     if job.sections.is_empty() {
-        job.append("", 0.0, format(default));
+        job.append("", 0.0, TextFormat::simple(font.clone(), default));
     }
     job
 }
@@ -440,41 +498,176 @@ struct StyleKey {
     pixels_per_point: f32,
 }
 
-/// Caches the laid-out, highlighted document. The cache is keyed on the text
-/// itself (not just `Document::revision`), because the `TextEdit` lays text
-/// out again mid-frame after applying keystrokes, before the revision is bumped.
+/// Hash of a word, to remember cheaply which names a line refers to.
+fn word_hash(word: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    word.hash(&mut h);
+    h.finish()
+}
+
+/// Hashes of every name whose colour differs between `old` and `new` (it
+/// became, or stopped being, a label, macro or `.eqv` constant).
+fn changed_names(old: &DocNames, new: &DocNames) -> std::collections::HashSet<u64> {
+    let kind = |n: &DocNames, w: &str| (n.labels.contains_key(w), n.macros.contains_key(w), n.eqvs.contains_key(w));
+    [old, new]
+        .iter()
+        .flat_map(|n| n.labels.keys().chain(n.macros.keys()).chain(n.eqvs.keys()))
+        .filter(|w| kind(old, w) != kind(new, w))
+        .map(|w| word_hash(w))
+        .collect()
+}
+
+/// One source line in the [`Highlighter`]'s cache.
+struct CachedLine {
+    /// The line, without its `'\n'`.
+    text: String,
+    /// Names it defines.
+    defs: Vec<Def>,
+    /// Hashes of the words whose colour depends on the names the document
+    /// defines (label, macro and constant references).
+    refs: Vec<u64>,
+    /// The highlighted line, laid out for the current names and style
+    /// (`None`: must be laid out again).
+    galley: Option<Arc<egui::Galley>>,
+}
+
+impl CachedLine {
+    fn new(text: &str) -> Self {
+        Self { text: text.to_string(), defs: line_defs(text), refs: Vec::new(), galley: None }
+    }
+}
+
+/// Lays out the highlighted document, and keeps it.
+///
+/// Each line is tokenised, coloured and laid out on its own and kept until
+/// it changes; the document's galley is those lines stacked
+/// (`Galley::concat`, which only shares their rows). An edit therefore costs
+/// about one line of work, however long the file is. (Laying out the whole
+/// text with `Fonts::layout_job` does split it into paragraphs too, but
+/// epaint drops every paragraph not used in the previous frame, so after
+/// any idle frame a keystroke re-laid out the whole file: about 0.6 s at
+/// 20,000 lines.) A line is laid out again when its text changes, when a
+/// name it refers to is defined or removed elsewhere, or when the style or
+/// the font atlas changes.
+///
+/// The cache is keyed on the text itself (not just `Document::revision`),
+/// because the `TextEdit` lays text out again mid-frame after applying
+/// keystrokes, before the revision is bumped.
 #[derive(Default)]
 pub struct Highlighter {
+    lines: Vec<CachedLine>,
     galley: Option<Arc<egui::Galley>>,
     key: Option<StyleKey>,
+    /// `font_atlas_fill_ratio` when the lines were laid out. It only goes
+    /// down when epaint rebuilt its font atlas, which invalidates every galley.
+    atlas_fill: f32,
     /// Labels, macros and `.eqv` names of the cached text.
     names: Arc<DocNames>,
+    /// How many lines the last change laid out (for tests).
+    #[cfg(test)]
+    pub(crate) relaid: usize,
 }
 
 impl Highlighter {
-    /// The highlighted galley for `text`, re-tokenising only when the text or
-    /// style changed since the last call.
+    /// The highlighted galley for `text`, re-tokenising and laying out only
+    /// the lines that changed since the last call.
     pub fn layout(&mut self, ui: &egui::Ui, text: &str, font: &FontId) -> Arc<egui::Galley> {
-        let pal = crate::theme::palette(ui);
         let key = StyleKey {
             font: font.clone(),
             dark_mode: ui.visuals().dark_mode,
             default_color: ui.visuals().text_color(),
             pixels_per_point: ui.ctx().pixels_per_point(),
         };
-        if let (Some(galley), Some(cached_key)) = (&self.galley, &self.key)
-            && *cached_key == key
+        let atlas_fill = ui.fonts_mut(|f| f.font_atlas_fill_ratio());
+        let style_changed = self.key.as_ref() != Some(&key) || atlas_fill < self.atlas_fill;
+        if let Some(galley) = &self.galley
+            && !style_changed
             && galley.job.text == text
         {
             return Arc::clone(galley);
         }
-        let names = collect_names(text);
-        let job = build_layout_job(text, &names, font, &pal, key.default_color);
-        let galley = ui.fonts_mut(|f| f.layout_job(job));
-        self.names = Arc::new(names);
+        if style_changed {
+            for line in &mut self.lines {
+                line.galley = None;
+            }
+        }
+        self.update_lines(text);
+        let pal = crate::theme::palette(ui);
+        let default = key.default_color;
+        let names = Arc::clone(&self.names);
+        let galley = ui.fonts_mut(|fonts| {
+            #[cfg(test)]
+            {
+                self.relaid = 0;
+            }
+            for line in self.lines.iter_mut().filter(|l| l.galley.is_none()) {
+                let mut job = editor_job();
+                let tokens = append_line(&mut job, &line.text, &names, font, &pal, default);
+                if job.sections.is_empty() {
+                    job.append("", 0.0, TextFormat::simple(font.clone(), default));
+                }
+                line.refs = tokens
+                    .iter()
+                    .filter(|t| {
+                        matches!(
+                            t.kind,
+                            TokenKind::LabelRef | TokenKind::MacroName | TokenKind::EqvName | TokenKind::Identifier
+                        )
+                    })
+                    .map(|t| word_hash(&line.text[t.range.clone()]))
+                    .collect();
+                line.galley = Some(fonts.layout_job(job));
+                #[cfg(test)]
+                {
+                    self.relaid += 1;
+                }
+            }
+            let rows: Vec<Arc<egui::Galley>> = self.lines.iter().filter_map(|l| l.galley.clone()).collect();
+            // The stacked galley's job only needs to carry the text and the
+            // layout settings: every row was laid out (and coloured) above.
+            let mut job = editor_job();
+            job.append(text, 0.0, TextFormat::simple(font.clone(), default));
+            Arc::new(egui::Galley::concat(Arc::new(job), &rows, key.pixels_per_point))
+        });
+        self.atlas_fill = ui.fonts_mut(|f| f.font_atlas_fill_ratio());
         self.galley = Some(Arc::clone(&galley));
         self.key = Some(key);
         galley
+    }
+
+    /// Bring the line cache in line with `text`: lines before and after the
+    /// edited region are kept; the names are gathered again when the
+    /// definitions (or line numbers) may have changed, and lines referring
+    /// to a name that changed meaning are marked for layout.
+    fn update_lines(&mut self, text: &str) {
+        let new: Vec<&str> = text.split('\n').collect();
+        let old_len = self.lines.len();
+        let prefix = self.lines.iter().zip(&new).take_while(|(old, new)| old.text == **new).count();
+        let room = old_len.min(new.len()) - prefix;
+        let suffix =
+            self.lines.iter().rev().zip(new.iter().rev()).take(room).take_while(|(old, new)| old.text == **new).count();
+        let inserted = new[prefix..new.len() - suffix].iter().map(|l| CachedLine::new(l));
+        let removed: Vec<CachedLine> = self.lines.splice(prefix..old_len - suffix, inserted).collect();
+        let defs_changed = removed.iter().any(|l| !l.defs.is_empty())
+            || self.lines[prefix..self.lines.len() - suffix].iter().any(|l| !l.defs.is_empty());
+        // Line numbers of later definitions move when lines are added or removed.
+        if !(defs_changed || old_len != new.len()) && old_len > 0 {
+            return;
+        }
+        let mut names = DocNames::default();
+        for (idx, line) in self.lines.iter().enumerate().filter(|(_, l)| !l.defs.is_empty()) {
+            add_defs(&mut names, &line.defs, idx as u32 + 1);
+        }
+        let changed = changed_names(&self.names, &names);
+        if !changed.is_empty() {
+            for line in &mut self.lines {
+                if line.refs.iter().any(|h| changed.contains(h)) {
+                    line.galley = None;
+                }
+            }
+        }
+        self.names = Arc::new(names);
     }
 
     /// Names defined by the most recently highlighted text.
@@ -705,6 +898,102 @@ loop:   addi $t0, $t0, SIZE
         }
         assert_eq!(pos, src.len());
         assert!(job.wrap.max_width.is_infinite());
+    }
+
+    /// Run `f` inside one frame of a headless context (text layout needs fonts).
+    fn in_frame(ctx: &egui::Context, mut f: impl FnMut(&mut egui::Ui)) {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| f(ui));
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn line_by_line_layout_matches_a_whole_document_layout() {
+        let ctx = egui::Context::default();
+        let font = FontId::monospace(14.0);
+        let docs = [
+            "",
+            "nop",
+            "main:\n    li $v0, 10\n    syscall\n",
+            "\n\n",
+            "x\n",
+            "a: .word 1\r\nb:\tj a   # ünïcödé ✔\n\n.eqv N 4\n  addi $t0, $t0, N\n",
+        ];
+        for doc in docs {
+            in_frame(&ctx, |ui| {
+                let mut highlighter = Highlighter::default();
+                let ours = highlighter.layout(ui, doc, &font);
+                let pal = crate::theme::palette(ui);
+                let job = build_layout_job(doc, &collect_names(doc), &font, &pal, ui.visuals().text_color());
+                let whole = ui.fonts_mut(|f| f.layout_job(job));
+                assert_eq!(ours.text(), doc);
+                assert_eq!(ours.rows.len(), whole.rows.len(), "{doc:?}");
+                for (i, (a, b)) in ours.rows.iter().zip(&whole.rows).enumerate() {
+                    assert_eq!((a.pos, a.ends_with_newline), (b.pos, b.ends_with_newline), "{doc:?} row {i}");
+                    assert_eq!(a.row.glyphs, b.row.glyphs, "{doc:?} row {i}");
+                    assert_eq!(a.row.size, b.row.size, "{doc:?} row {i}");
+                    assert_eq!(a.row.visuals, b.row.visuals, "{doc:?} row {i}: same glyphs and colours");
+                }
+                assert_eq!(ours.rect, whole.rect, "{doc:?}");
+                assert_eq!(ours.mesh_bounds, whole.mesh_bounds, "{doc:?}");
+                assert_eq!(*highlighter.names(), collect_names(doc));
+            });
+        }
+    }
+
+    #[test]
+    fn edits_lay_out_only_what_changed() {
+        let ctx = egui::Context::default();
+        let font = FontId::monospace(14.0);
+        let mut h = Highlighter::default();
+        let mut doc: String = (0..2_000).map(|i| format!("L{i}:  addi $t0, $t0, 1  # count {i}\n")).collect();
+        doc.push_str("        j later\n");
+        in_frame(&ctx, |ui| {
+            h.layout(ui, &doc, &font);
+        });
+        assert_eq!(h.relaid, 2_002);
+        // An idle frame (epaint forgets the galleys it did not lay out), then a keystroke.
+        in_frame(&ctx, |ui| {
+            h.layout(ui, &doc, &font);
+        });
+        doc.insert(4, 'x');
+        let galley = std::cell::RefCell::new(None);
+        in_frame(&ctx, |ui| {
+            *galley.borrow_mut() = Some(h.layout(ui, &doc, &font));
+        });
+        assert_eq!(h.relaid, 1, "only the edited line");
+        let galley = galley.into_inner().unwrap();
+        assert_eq!(galley.rows.len(), 2_002);
+        assert_eq!(galley.rows[0].text(), "L0: x addi $t0, $t0, 1  # count 0");
+        // A new line shifts the line numbers of every later definition.
+        doc.insert_str(0, "# header\n");
+        in_frame(&ctx, |ui| {
+            h.layout(ui, &doc, &font);
+        });
+        assert_eq!(h.relaid, 1);
+        assert_eq!(h.names().labels.get("L0"), Some(&2));
+        assert_eq!(h.names().labels.get("L1999"), Some(&2_001));
+        // Defining a label recolours the lines that use it (and only those).
+        let jump_row = 2_001; // "        j later"
+        let later_color = |g: &egui::Galley| {
+            let row = &g.rows[jump_row].row;
+            let at = row.glyphs.iter().position(|gl| gl.chr == 'l').expect("the `later` in `j later`");
+            row.visuals.mesh.vertices[row.glyphs[at].first_vertex as usize].color
+        };
+        let colors = std::cell::Cell::new((Color32::TRANSPARENT, Color32::TRANSPARENT));
+        in_frame(&ctx, |ui| {
+            let before = later_color(&h.layout(ui, &doc, &font));
+            doc.push_str("later:  nop\n");
+            let after = later_color(&h.layout(ui, &doc, &font));
+            colors.set((before, after));
+        });
+        assert_eq!(h.relaid, 2, "the new line and the `j later` that refers to it");
+        let (before, after) = colors.get();
+        assert_eq!(before, ui_text_color(&ctx), "an undefined name is plain text");
+        assert_eq!(after, crate::theme::palette_ctx(&ctx).syn_label, "now a label reference");
+    }
+
+    fn ui_text_color(ctx: &egui::Context) -> Color32 {
+        ctx.global_style().visuals.text_color()
     }
 
     #[test]

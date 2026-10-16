@@ -103,14 +103,16 @@ fn validate_float(text: &str, what: &str, accepts: impl Fn(&str) -> bool) -> Res
 }
 
 /// A non-blocking hint when a `read_string` line is longer than what will be
-/// stored (`max_len - 1` characters including the newline, MARS semantics).
+/// stored (`max_len - 1` bytes including the newline, MARS semantics; the
+/// syscall counts UTF-8 bytes, so an accented letter takes two or more).
 pub fn string_length_hint(text: &str, max_len: u32) -> Option<String> {
     let room = max_len.saturating_sub(1) as usize;
     if room == 0 {
         return Some("The program's buffer has no room for text: only the terminating NUL is stored.".into());
     }
-    (text.chars().count() > room)
-        .then(|| format!("Only the first {room} characters fit in the program's buffer; the rest is dropped."))
+    let unit = if text.is_ascii() { "characters" } else { "bytes (an accented letter or symbol takes several)" };
+    (text.len() > room)
+        .then(|| format!("Only the first {room} {unit} fit in the program's buffer; the rest is dropped."))
 }
 
 /// Make control characters visible, for showing buffered input:
@@ -249,8 +251,11 @@ mod tests {
     fn string_hints() {
         assert_eq!(string_length_hint("abc", 10), None);
         assert_eq!(string_length_hint("abcdefghi", 10), None);
-        assert!(string_length_hint("abcdefghij", 10).unwrap().contains("first 9"));
+        assert!(string_length_hint("abcdefghij", 10).unwrap().contains("first 9 characters"));
         assert!(string_length_hint("", 1).unwrap().contains("no room"));
+        // read_string stores bytes: "héllo" is 5 characters but 6 bytes.
+        assert!(string_length_hint("héllo", 6).unwrap().contains("first 5 bytes"));
+        assert_eq!(string_length_hint("héllo", 7), None);
     }
 
     #[test]

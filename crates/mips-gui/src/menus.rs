@@ -184,7 +184,8 @@ fn run_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
         if item(ui, true, "Toggle Breakpoint", Some(&shortcuts::TOGGLE_BREAKPOINT))
             .on_hover_text(
                 "Toggle a breakpoint on the line with the editor's text cursor (when the Editor tab is \
-                 showing), otherwise on the current instruction (the PC).",
+                 showing), on the selected row (when the Text Segment tab is showing), otherwise on the \
+                 current instruction (the PC).",
             )
             .clicked()
         {

@@ -108,7 +108,11 @@ pub fn halt_location(halt: &Halt, program: Option<&Program>) -> Option<SourceLoc
 
 /// Status-bar note when the program starts waiting for console input.
 pub fn input_wait_note(req: &IoRequest) -> String {
-    format!("Waiting for input: {} in the Console, then press Enter.", req.prompt().to_lowercase())
+    match req {
+        // read_char takes the first key typed; an Enter would be the next read's input.
+        IoRequest::ReadChar => "Waiting for input: press a key in the Console (it is sent immediately).".to_string(),
+        _ => format!("Waiting for input: {} in the Console, then press Enter.", req.prompt().to_lowercase()),
+    }
 }
 
 /// Message when a source line has no instruction to break on.
@@ -220,6 +224,9 @@ mod tests {
             input_wait_note(&IoRequest::ReadInt),
             "Waiting for input: enter an integer in the Console, then press Enter."
         );
+        let char_note = input_wait_note(&IoRequest::ReadChar);
+        assert_eq!(char_note, "Waiting for input: press a key in the Console (it is sent immediately).");
+        assert!(!char_note.contains("Enter"), "read_char takes the key itself: an Enter would be extra input");
         assert_eq!(
             no_code_on_line(7),
             "Line 7 has no instruction - breakpoints go on instructions, not labels, comments or directives."

@@ -20,7 +20,7 @@ pub(crate) mod test_harness;
 #[cfg(test)]
 mod ui_tests;
 
-use super::{Action, PanelCtx};
+use super::{Action, PanelCtx, RefTarget};
 use crate::document::Document;
 use crate::theme::{self, Palette};
 use eframe::egui::text::{CCursor, CCursorRange, CharIndex};
@@ -34,7 +34,6 @@ use mips_core::{Program, Severity, SourceLoc, Status};
 use ops::Selection;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Commands the app shell (menus, global shortcuts) can ask of the editor
@@ -255,9 +254,9 @@ pub struct EditorPanel {
     /// Lines of file 0 that produced instructions, for the loaded program.
     code_lines: Option<(Arc<Program>, Arc<HashSet<u32>>)>,
     context: Option<ContextInfo>,
-    /// (path, revision, text length) of the document at the end of the last
-    /// frame, to notice when the shell swaps in a different document.
-    doc_identity: Option<(Option<PathBuf>, u64, usize)>,
+    /// `Document::id` of the document drawn last frame, to notice when the
+    /// shell swaps in a different one (Save As keeps the id).
+    doc_id: Option<u64>,
 }
 
 impl Default for EditorPanel {
@@ -287,7 +286,7 @@ impl EditorPanel {
             notice: None,
             code_lines: None,
             context: None,
-            doc_identity: None,
+            doc_id: None,
         }
     }
 
@@ -319,18 +318,15 @@ impl EditorPanel {
         self.process_requests(ui, cx, now);
         self.banners(ui, cx, now);
         self.code_area(ui, cx);
-        self.doc_identity = Some((cx.doc.path.clone(), cx.doc.revision, cx.doc.text.len()));
+        self.doc_id = Some(cx.doc.id);
     }
 
     /// When the shell replaced the document (New, Open, an example), forget
     /// the previous file's undo history, caret and scroll position, so that
-    /// Undo can never bring the old file's text back.
+    /// Undo can never bring the old file's text back. Saving under another
+    /// name keeps the same document, so nothing is reset then.
     fn detect_new_document(&mut self, ctx: &egui::Context, doc: &Document) {
-        let Some((path, revision, len)) = &self.doc_identity else { return };
-        let replaced = doc.revision < *revision
-            || (doc.revision == *revision && doc.text.len() != *len)
-            || (doc.revision == 0 && doc.path != *path);
-        if !replaced {
+        if self.doc_id.is_none_or(|id| id == doc.id) {
             return;
         }
         let mut state = TextEditState::load(ctx, text_id()).unwrap_or_default();
@@ -411,24 +407,32 @@ impl EditorPanel {
         }
     }
 
-    /// F1: open the reference for the instruction / directive / register at the caret.
+    /// F1: open the reference for the instruction / directive / register at
+    /// the caret; for any other word (a label, a misspelt mnemonic, a word in
+    /// a comment), search the reference for it.
     fn reference_at_caret(&mut self, ctx: &egui::Context, cx: &mut PanelCtx, now: f64) {
-        let target = editor_selection(ctx).and_then(|sel| {
-            let text = &cx.doc.text;
-            let (line, col) = ops::line_col(text, sel.cursor);
-            let range = ops::line_range(text, line);
-            let line_text = &text[range];
-            let names = self.highlighter.names();
-            let at = ops::char_to_byte(line_text, col);
-            // The caret usually sits just after the word, so also try one character back.
-            help::target_at(line_text, at, Some(&names))
-                .or_else(|| at.checked_sub(1).and_then(|b| help::target_at(line_text, b, Some(&names))))
-                .map(|(t, _)| t)
-        });
-        match target.as_ref().and_then(HelpTarget::reference) {
-            Some(r) => cx.act(Action::ShowReference(r)),
-            None => self.set_notice(
-                "Put the text cursor on an instruction, directive or register, then press F1 to look it up.",
+        let (target, word) = editor_selection(ctx)
+            .map(|sel| {
+                let text = &cx.doc.text;
+                let (line, col) = ops::line_col(text, sel.cursor);
+                let range = ops::line_range(text, line);
+                let line_text = &text[range];
+                let names = self.highlighter.names();
+                let at = ops::char_to_byte(line_text, col);
+                // The caret usually sits just after the word, so also try one character back.
+                let target = help::target_at(line_text, at, Some(&names))
+                    .or_else(|| at.checked_sub(1).and_then(|b| help::target_at(line_text, b, Some(&names))))
+                    .map(|(t, _)| t);
+                let word = help::word_at(line_text, at).map(str::to_string);
+                (target, word)
+            })
+            .unwrap_or_default();
+        match (target.as_ref().and_then(HelpTarget::reference), word) {
+            (Some(r), _) => cx.act(Action::ShowReference(r)),
+            (None, Some(word)) => cx.act(Action::ShowReference(RefTarget::Search(word))),
+            (None, None) => self.set_notice(
+                "Put the text cursor on an instruction, directive, register or any word, then press F1 to look \
+                 it up in the Reference.",
                 now,
             ),
         }
