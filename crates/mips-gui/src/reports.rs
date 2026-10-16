@@ -111,12 +111,9 @@ pub fn input_wait_note(req: &IoRequest) -> String {
     format!("Waiting for input: {} in the Console, then press Enter.", req.prompt().to_lowercase())
 }
 
-/// Note when a source line has no instruction to break on.
+/// Message when a source line has no instruction to break on.
 pub fn no_code_on_line(line: u32) -> String {
-    format!(
-        "Line {line} has no instruction, so a breakpoint can't go there. Choose a line with an instruction \
-         (not a label alone, comment, directive or data)."
-    )
+    format!("Line {line} has no instruction - breakpoints go on instructions, not labels, comments or directives.")
 }
 
 #[cfg(test)]
@@ -223,6 +220,9 @@ mod tests {
             input_wait_note(&IoRequest::ReadInt),
             "Waiting for input: enter an integer in the Console, then press Enter."
         );
-        assert!(no_code_on_line(7).starts_with("Line 7 has no instruction"));
+        assert_eq!(
+            no_code_on_line(7),
+            "Line 7 has no instruction - breakpoints go on instructions, not labels, comments or directives."
+        );
     }
 }

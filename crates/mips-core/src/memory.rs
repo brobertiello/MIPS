@@ -171,7 +171,26 @@ impl Memory {
     /// Stop journaling and return what the step changed.
     pub fn end_log(&mut self) -> MemUndo {
         self.logging = false;
-        std::mem::take(&mut self.log)
+        let devices = self.log.devices.take();
+        // A step that wrote no bytes leaves the (empty) journal buffer here
+        // for the next step instead of carrying its allocation away.
+        let bytes = if self.log.bytes.is_empty() { Vec::new() } else { std::mem::take(&mut self.log.bytes) };
+        MemUndo { bytes, devices }
+    }
+
+    /// Give back the journal of a step that no longer needs undoing (e.g. one
+    /// dropped from a full history), so the next step that writes memory
+    /// reuses its allocation instead of allocating a new one. Only small
+    /// buffers are kept, so one large write cannot pin a large allocation.
+    #[inline]
+    pub fn recycle_log(&mut self, undo: MemUndo) {
+        const MAX_RECYCLED: usize = 64;
+        let bytes = undo.bytes;
+        if !self.logging && self.log.bytes.capacity() == 0 && bytes.capacity() <= MAX_RECYCLED {
+            let mut bytes = bytes;
+            bytes.clear();
+            self.log.bytes = bytes;
+        }
     }
 
     /// Undo a step's memory effects.
@@ -188,7 +207,7 @@ impl Memory {
     // ---------------------------------------------------------------- checked
 
     fn check(&self, addr: u32, size: u32, store: bool) -> Result<(), MemError> {
-        if addr % size != 0 {
+        if !addr.is_multiple_of(size) {
             return Err(MemError { fault: MemFault::Misaligned, addr, store });
         }
         if addr < TEXT_BASE {
@@ -478,6 +497,35 @@ mod tests {
         assert_eq!(undo.bytes.len(), 5);
         m.rollback(undo);
         assert_eq!(m.peek_u32(DATA_BASE), 0xAAAA_AAAA);
+    }
+
+    #[test]
+    fn recycled_journal_buffers_are_reused_empty() {
+        let mut m = Memory::new();
+        m.begin_log();
+        m.store_u32(DATA_BASE, 1).unwrap();
+        let undo = m.end_log();
+        let capacity = undo.bytes.capacity();
+        assert!(capacity >= 4);
+        m.recycle_log(undo);
+        m.begin_log();
+        assert_eq!(m.log.bytes.capacity(), capacity, "the next journal reuses the buffer");
+        // A step without stores leaves the buffer for the next one.
+        let nothing = m.end_log();
+        assert!(nothing.is_empty() && nothing.bytes.capacity() == 0);
+        m.begin_log();
+        assert_eq!(m.log.bytes.capacity(), capacity);
+        m.store_u8(DATA_BASE + 8, 2).unwrap();
+        let undo = m.end_log();
+        assert_eq!(undo.bytes, vec![(DATA_BASE + 8, 0)], "and starts out empty");
+        m.rollback(undo);
+        assert_eq!(m.peek_u32(DATA_BASE), 1);
+        assert_eq!(m.peek_u8(DATA_BASE + 8), 0);
+
+        // Large buffers are not kept.
+        let big = MemUndo { bytes: Vec::with_capacity(4096), devices: None };
+        m.recycle_log(big);
+        assert_eq!(m.log.bytes.capacity(), 0);
     }
 
     #[test]

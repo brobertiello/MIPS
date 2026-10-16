@@ -2,8 +2,14 @@
 //! before they are handed to a waiting `read_int` / `read_float` /
 //! `read_double` syscall (so a typo shows a friendly inline message instead
 //! of crashing the program with "invalid integer input").
+//!
+//! Whether a line is accepted is decided by the syscalls' own parsers
+//! ([`syscalls::parse_int`], [`syscalls::parse_f32`], [`syscalls::parse_f64`]),
+//! so the console accepts exactly what the program will; this module only
+//! adds the explanation when a line is rejected.
 
 use mips_core::IoRequest;
+use mips_core::syscalls;
 
 /// How the console input line behaves at the moment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,47 +57,46 @@ impl InputMode {
 pub fn validate(mode: InputMode, text: &str) -> Result<(), String> {
     match mode {
         InputMode::Int => validate_int(text),
-        InputMode::Float => validate_float(text, "a float"),
-        InputMode::Double => validate_float(text, "a double"),
+        InputMode::Float => validate_float(text, "a float", |t| syscalls::parse_f32(t).is_some()),
+        InputMode::Double => validate_float(text, "a double", |t| syscalls::parse_f64(t).is_some()),
         InputMode::TypeAhead | InputMode::Str { .. } | InputMode::Char | InputMode::File => Ok(()),
     }
 }
 
-/// An integer as `read_int` accepts it: optional sign and decimal digits in
-/// the 32-bit signed range, or `0x` followed by 1–8 hex digits.
+/// An integer exactly as `read_int` ([`syscalls::parse_int`]) accepts it:
+/// optional sign and decimal digits in the 32-bit signed range, or `0x`
+/// followed by up to 32 bits of hex digits.
 pub fn validate_int(text: &str) -> Result<(), String> {
+    if syscalls::parse_int(text).is_some() {
+        return Ok(());
+    }
+    // Rejected: explain why.
     let t = text.trim();
     if t.is_empty() {
         return Err("Type an integer (for example 42, -7 or 0x1F), then press Enter.".into());
     }
-    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-        if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err(format!("\"{t}\" is not a valid hexadecimal number: use digits 0-9 and a-f after 0x."));
-        }
-        if hex.trim_start_matches('0').len() > 8 {
+    let unsigned = t.strip_prefix(['+', '-']).unwrap_or(t);
+    if let Some(hex) = unsigned.strip_prefix("0x").or_else(|| unsigned.strip_prefix("0X")) {
+        if !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(format!("\"{t}\" does not fit in 32 bits (the largest is 0xFFFFFFFF)."));
         }
-        return Ok(());
+        return Err(format!("\"{t}\" is not a valid hexadecimal number: use digits 0-9 and a-f after 0x."));
     }
-    let digits = t.strip_prefix(['+', '-']).unwrap_or(t);
-    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
-        return Err(format!("\"{t}\" is not an integer. Type a whole number such as 42, -7 or 0x1F."));
+    if !unsigned.is_empty() && unsigned.chars().all(|c| c.is_ascii_digit()) {
+        return Err(format!("{t} is out of range: read_int accepts {} to {}.", i32::MIN, i32::MAX));
     }
-    match t.parse::<i64>() {
-        Ok(v) if i32::try_from(v).is_ok() => Ok(()),
-        _ => Err(format!("{t} is out of range: read_int accepts {} to {}.", i32::MIN, i32::MAX)),
-    }
+    Err(format!("\"{t}\" is not an integer. Type a whole number such as 42, -7 or 0x1F."))
 }
 
-/// A floating-point number: decimal (`3.14`, `-2.5e-3`, `7`), `inf`,
-/// `Infinity` or `NaN`.
-pub fn validate_float(text: &str, what: &str) -> Result<(), String> {
+/// A floating-point number as the waiting syscall's parser (`accepts`) takes
+/// it: decimal (`3.14`, `-2.5e-3`, `7`, `.5`), `Infinity` or `NaN`.
+fn validate_float(text: &str, what: &str, accepts: impl Fn(&str) -> bool) -> Result<(), String> {
+    if accepts(text) {
+        return Ok(());
+    }
     let t = text.trim();
     if t.is_empty() {
-        return Err(format!("Type {what} (for example 3.14, -2.5e-3 or 7), then press Enter."));
-    }
-    if t.parse::<f64>().is_ok() {
-        Ok(())
+        Err(format!("Type {what} (for example 3.14, -2.5e-3 or 7), then press Enter."))
     } else {
         Err(format!("\"{t}\" is not a number. Type {what} such as 3.14, -2.5e-3 or 7."))
     }
@@ -138,27 +143,98 @@ mod tests {
         assert!(InputMode::Float.is_waiting());
     }
 
+    /// Lines worth checking against both the console and the syscalls.
+    const SAMPLES: &[&str] = &[
+        "",
+        " ",
+        "42",
+        "  -7 ",
+        "+3",
+        "0",
+        "-0",
+        "2147483647",
+        "-2147483648",
+        "2147483648",
+        "-2147483649",
+        "99999999999999999999999",
+        "0x1F",
+        "0XffffFFFF",
+        "0x00000000ff",
+        "-0x1F",
+        "+0x10",
+        "0x100000000",
+        "0x",
+        "0xg1",
+        "abc",
+        "4.5",
+        "12a",
+        "-",
+        "--3",
+        "1 2",
+        "3.14",
+        "-2.5e-3",
+        "7",
+        " 1e10 ",
+        "1e40",
+        "inf",
+        "-Infinity",
+        "NaN",
+        ".5",
+        "+2.",
+        "1.5f",
+        "2d",
+        "1.2.3",
+        "1,5",
+        "0x10",
+        "infinity",
+        "e5",
+        "1e",
+    ];
+
     #[test]
-    fn integers() {
-        for ok in ["42", "  -7 ", "+3", "0", "2147483647", "-2147483648", "0x1F", "0XffffFFFF", "0x00000000ff"] {
+    fn integers_are_accepted_exactly_as_read_int_does() {
+        for text in SAMPLES {
+            assert_eq!(
+                validate(InputMode::Int, text).is_ok(),
+                syscalls::parse_int(text).is_some(),
+                "console and read_int disagree on {text:?}"
+            );
+        }
+        for ok in ["42", "  -7 ", "+3", "2147483647", "-2147483648", "0x1F", "0XffffFFFF", "-0x1F"] {
             assert!(validate_int(ok).is_ok(), "{ok} should be accepted");
         }
         for bad in ["", "abc", "4.5", "12a", "-", "0x", "0xg1", "--3", "1 2"] {
             assert!(validate_int(bad).is_err(), "{bad} should be rejected");
         }
+        assert!(validate_int("").unwrap_err().contains("Type an integer"));
         assert!(validate_int("2147483648").unwrap_err().contains("out of range"));
         assert!(validate_int("99999999999999999999999").unwrap_err().contains("out of range"));
         assert!(validate_int("0x100000000").unwrap_err().contains("32 bits"));
+        assert!(validate_int("0xg1").unwrap_err().contains("hexadecimal"));
+        assert!(validate_int("4.5").unwrap_err().contains("not an integer"));
     }
 
     #[test]
-    fn floats() {
-        for ok in ["3.14", "-2.5e-3", "7", " 1e10 ", "inf", "-Infinity", "NaN", ".5", "+2."] {
-            assert!(validate_float(ok, "a float").is_ok(), "{ok} should be accepted");
+    fn floats_are_accepted_exactly_as_read_float_and_read_double_do() {
+        for text in SAMPLES {
+            assert_eq!(
+                validate(InputMode::Float, text).is_ok(),
+                syscalls::parse_f32(text).is_some(),
+                "console and read_float disagree on {text:?}"
+            );
+            assert_eq!(
+                validate(InputMode::Double, text).is_ok(),
+                syscalls::parse_f64(text).is_some(),
+                "console and read_double disagree on {text:?}"
+            );
         }
+        // Java-style suffixes, as MARS accepts them.
+        assert!(validate(InputMode::Float, "1.5f").is_ok());
+        assert!(validate(InputMode::Double, "2d").is_ok());
         for bad in ["", "abc", "1.2.3", "1,5", "0x10"] {
-            assert!(validate_float(bad, "a float").is_err(), "{bad} should be rejected");
+            assert!(validate(InputMode::Float, bad).is_err(), "{bad} should be rejected");
         }
+        assert!(validate(InputMode::Float, " ").unwrap_err().contains("Type a float"));
         assert!(validate(InputMode::Double, "x").unwrap_err().contains("a double"));
     }
 

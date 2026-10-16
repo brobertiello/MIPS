@@ -7,6 +7,8 @@
 pub(crate) mod model;
 #[cfg(test)]
 pub(crate) mod test_support;
+#[cfg(test)]
+mod theme_audit;
 
 use self::model::{GotoTarget, Row, RowModel, Section, SourceKind};
 use super::{Action, PanelCtx, RefTarget, Tab};
@@ -90,14 +92,33 @@ struct ToolbarRequest {
     jump_to_pc: bool,
 }
 
+/// How long a row shown by navigation from elsewhere stays tinted, in seconds.
+const FLASH_SECONDS: f64 = 1.5;
+
+/// Who asked to go to an instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GoTo {
+    /// The user picked it in this panel (the go-to box): select it, which
+    /// also shows it in the Inspector.
+    Select,
+    /// The shell or another panel (`nav.text_addr`: assemble, reset, pause,
+    /// breakpoints, "Show in Text Segment"): only scroll to it and tint it
+    /// briefly. Selecting would pin the Inspector and stop it following the PC.
+    Reveal,
+}
+
 /// The Text Segment panel.
 pub struct TextSegmentPanel {
     /// Keep the PC row scrolled into view.
     follow_pc: bool,
     /// Show the binary machine-code column.
     show_binary: bool,
-    /// Address of the selected row.
+    /// Address of the selected row. Only the user selects rows (click, arrow
+    /// keys, go-to box); each selection is sent to the Inspector.
     selected: Option<u32>,
+    /// Row revealed by navigation from elsewhere, tinted until the time
+    /// (`InputState::time`) given.
+    flash: Option<(u32, f64)>,
     goto_input: String,
     note: Option<Note>,
     /// Row model of the program it was built for.
@@ -119,6 +140,7 @@ impl TextSegmentPanel {
             follow_pc: true,
             show_binary: false,
             selected: None,
+            flash: None,
             goto_input: String::new(),
             note: None,
             cache: None,
@@ -155,9 +177,23 @@ impl TextSegmentPanel {
             return;
         }
 
-        for addr in [nav_addr, request.goto].into_iter().flatten() {
-            self.go_to(addr, &program, &model, cx);
+        let now = ui.input(|i| i.time);
+        if let Some(addr) = nav_addr {
+            self.go_to(addr, GoTo::Reveal, pc, now, &program, &model, cx);
         }
+        if let Some(addr) = request.goto {
+            self.go_to(addr, GoTo::Select, pc, now, &program, &model, cx);
+        }
+        let flash = match self.flash {
+            Some((addr, until)) if until > now => {
+                ui.ctx().request_repaint();
+                Some((addr, ((until - now) / FLASH_SECONDS) as f32))
+            }
+            _ => {
+                self.flash = None;
+                None
+            }
+        };
         if request.jump_to_pc {
             match pc.and_then(|pc| model.row_of_addr(&program, pc)) {
                 Some(row) => self.scroll = Some(ScrollRequest { row, align: Some(Align::Center), animate: true }),
@@ -185,6 +221,7 @@ impl TextSegmentPanel {
             reg_names: cx.settings.reg_names,
             show_binary: self.show_binary,
             selected: self.selected,
+            flash,
             pc,
             can_run: matches!(cx.machine.status, Status::Ready | Status::WaitingForInput(_)),
             pal,
@@ -291,14 +328,34 @@ impl TextSegmentPanel {
         request
     }
 
-    /// Select and scroll to the instruction at (or just after) `addr`.
-    fn go_to(&mut self, addr: u32, program: &Program, model: &RowModel, cx: &mut PanelCtx) {
+    /// Scroll to the instruction at (or just after) `addr`; select it if the
+    /// user asked for it here, otherwise tint it briefly (unless it is the PC
+    /// row, which is highlighted anyway).
+    #[allow(clippy::too_many_arguments)]
+    fn go_to(
+        &mut self,
+        addr: u32,
+        how: GoTo,
+        pc: Option<u32>,
+        now: f64,
+        program: &Program,
+        model: &RowModel,
+        cx: &mut PanelCtx,
+    ) {
         match model::goto_target(&program.text, addr) {
             Some(target) => {
                 let (GotoTarget::Exact(i) | GotoTarget::Following(i)) = target;
                 let Some(entry) = program.text.get(i) else { return };
-                self.selected = Some(entry.addr);
-                cx.nav.inspect_addr = Some(entry.addr);
+                match how {
+                    GoTo::Select => {
+                        self.selected = Some(entry.addr);
+                        cx.nav.inspect_addr = Some(entry.addr);
+                        self.flash = None;
+                    }
+                    GoTo::Reveal => {
+                        self.flash = (pc != Some(entry.addr)).then_some((entry.addr, now + FLASH_SECONDS));
+                    }
+                }
                 if let Some(row) = model.row_of_entry(i) {
                     self.scroll = Some(ScrollRequest { row, align: Some(Align::Center), animate: true });
                 }
@@ -391,6 +448,8 @@ struct TableView<'a> {
     reg_names: bool,
     show_binary: bool,
     selected: Option<u32>,
+    /// Row revealed by navigation, with the remaining tint strength (1 → 0).
+    flash: Option<(u32, f32)>,
     pc: Option<u32>,
     /// "Run to here" makes sense (program loaded and not halted).
     can_run: bool,
@@ -530,7 +589,11 @@ fn entry_row(
     let modified = word != entry.word;
     let instr = isa::decode(word);
     let basic = instr.map(|ins| isa::disassemble(&ins, addr, opts));
-    let bg = is_pc.then_some(pal.current_line_bg);
+    let bg = if is_pc {
+        Some(pal.current_line_bg)
+    } else {
+        v.flash.filter(|(a, _)| *a == addr).map(|(_, strength)| pal.info.gamma_multiply(0.3 * strength.clamp(0.0, 1.0)))
+    };
     let loc = model::loc_text(v.program, entry.loc);
     row.set_selected(v.selected == Some(addr));
 
@@ -891,27 +954,99 @@ mod tests {
     }
 
     #[test]
-    fn navigation_selects_the_instruction() {
+    fn navigation_reveals_without_selecting() {
         let mut h = Harness::new(loaded_machine(sample_program()));
         let mut panel = TextSegmentPanel::new();
         h.nav.text_addr = Some(TEXT_BASE + 20);
         h.frames(2, |ui, cx| panel.ui(ui, cx));
-        assert_eq!(panel.selected, Some(TEXT_BASE + 20));
-        assert_eq!(h.nav.inspect_addr, Some(TEXT_BASE + 20));
+        // Programmatic navigation scrolls to the row and tints it, but does
+        // not select it: that would pin the Inspector.
+        assert_eq!(panel.selected, None);
+        assert_eq!(h.nav.inspect_addr, None);
+        assert_eq!(panel.flash.map(|(a, _)| a), Some(TEXT_BASE + 20));
         assert!(h.nav.text_addr.is_none());
         assert!(panel.note.is_none());
 
-        // Between two words: the next word is selected, with an explanation.
+        // Between two words: the next word is shown, with an explanation.
         h.nav.text_addr = Some(TEXT_BASE + 22);
         h.frames(1, |ui, cx| panel.ui(ui, cx));
-        assert_eq!(panel.selected, Some(TEXT_BASE + 24));
+        assert_eq!(panel.flash.map(|(a, _)| a), Some(TEXT_BASE + 24));
         assert!(panel.note.as_ref().is_some_and(|n| !n.error));
 
-        // Outside the code: an error and no change of selection.
+        // Outside the code: an error and nothing else changes.
         h.nav.text_addr = Some(DATA_BASE);
         h.frames(1, |ui, cx| panel.ui(ui, cx));
-        assert_eq!(panel.selected, Some(TEXT_BASE + 24));
         assert!(panel.note.as_ref().is_some_and(|n| n.error));
+        assert_eq!(panel.selected, None);
+
+        // The PC row (assemble, reset, pause) is highlighted anyway: no tint.
+        h.nav.text_addr = Some(TEXT_BASE);
+        h.frames(1, |ui, cx| panel.ui(ui, cx));
+        assert_eq!(panel.flash, None);
+        assert_eq!(panel.selected, None);
+
+        // The tint fades out.
+        h.nav.text_addr = Some(TEXT_BASE + 8);
+        h.frames(1, |ui, cx| panel.ui(ui, cx));
+        assert!(panel.flash.is_some());
+        h.frames((FLASH_SECONDS * 60.0) as usize + 5, |ui, cx| panel.ui(ui, cx));
+        assert_eq!(panel.flash, None);
+        assert!(h.actions.is_empty());
+    }
+
+    #[test]
+    fn the_goto_box_selects_and_inspects() {
+        let program = sample_program();
+        let mut h = Harness::new(loaded_machine(program.clone()));
+        let mut panel = TextSegmentPanel::new();
+        h.frames(1, |ui, cx| panel.ui(ui, cx));
+        let model = RowModel::build(&program.text);
+        h.frames(1, |_, cx| panel.go_to(TEXT_BASE + 20, GoTo::Select, Some(TEXT_BASE), 0.0, &program, &model, cx));
+        assert_eq!(panel.selected, Some(TEXT_BASE + 20));
+        assert_eq!(h.nav.inspect_addr, Some(TEXT_BASE + 20));
+        assert_eq!(panel.flash, None);
+    }
+
+    /// After Assemble the shell points the Text Segment at the PC, and after
+    /// each pause at the new PC: the Inspector must keep following the PC.
+    #[test]
+    fn assembling_and_stepping_keep_the_inspector_following_the_pc() {
+        use crate::panels::inspector::InspectorPanel;
+        let mut h = Harness::new(loaded_machine(sample_program()));
+        let mut text = TextSegmentPanel::new();
+        let mut inspector = InspectorPanel::new();
+        let mut both = |ui: &mut egui::Ui, cx: &mut PanelCtx| {
+            ui.columns(2, |cols| {
+                text.ui(&mut cols[0], cx);
+                inspector.ui(&mut cols[1], cx);
+            });
+        };
+        h.nav.text_addr = Some(h.machine.cpu.pc);
+        let shown = h.frames(3, &mut both);
+        assert!(shown.contains("next to execute"), "{shown}");
+        for k in 1..=4 {
+            let pc = TEXT_BASE + 4 * k;
+            h.machine.cpu.set_pc(pc);
+            h.nav.text_addr = Some(pc);
+            let shown = h.frames(2, &mut both);
+            assert!(shown.contains("next to execute"), "PC {pc:#x}: {shown}");
+        }
+        assert!(h.nav.inspect_addr.is_none());
+        drop(both);
+        assert!(inspector.follows_pc(), "programmatic navigation must not pin the Inspector");
+        assert_eq!(text.selected, None, "nothing is selected until the user clicks");
+
+        // A click still pins it.
+        let mut both = |ui: &mut egui::Ui, cx: &mut PanelCtx| {
+            ui.columns(2, |cols| {
+                text.ui(&mut cols[0], cx);
+                inspector.ui(&mut cols[1], cx);
+            });
+        };
+        h.click_text("0x00400018", false, &mut both);
+        drop(both);
+        assert_eq!(text.selected, Some(TEXT_BASE + 24));
+        assert!(!inspector.follows_pc());
     }
 
     #[test]

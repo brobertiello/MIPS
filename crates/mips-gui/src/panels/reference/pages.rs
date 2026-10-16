@@ -1,7 +1,9 @@
 //! Detail pages of the reference browser. Every function draws one page
 //! and returns the page to open next when the user clicks a link.
 
-use super::index::{Group, Page, RefIndex, RegKind, RegRef, exception_causes, instr_doc, pseudo_groups, reg_ref};
+use super::index::{
+    Group, Page, RefIndex, RegKind, RegRef, exception_causes, exception_doc, instr_doc, pseudo_forms, reg_ref,
+};
 use super::isa_info::{
     behaviour_tags, encoding_template, grouped_bits, operand_notes, readable_operation, sample_assembly, sample_instr,
     syntax_forms,
@@ -264,6 +266,9 @@ fn instruction(ui: &mut Ui, op: Op, index: &RefIndex, go: &mut Option<Page>) {
         }
     }
 
+    // Explains the syntax, operation and encoding notation used above and below.
+    topic_link(ui, "reference-notation", "How to read the syntax, operation and encoding on this page", go);
+
     encoding(ui, op, &pal);
 
     if let Some(d) = doc {
@@ -419,7 +424,7 @@ fn pseudo(ui: &mut Ui, mnemonic: &str, go: &mut Option<Page>) {
         RichText::new("Pseudo-instruction: the assembler replaces it with one or more real instructions.")
             .color(pal.muted),
     );
-    let forms = pseudo_groups().into_iter().find(|(m, _)| m == mnemonic).map(|(_, f)| f).unwrap_or_default();
+    let forms = pseudo_forms(mnemonic);
     if forms.is_empty() {
         undocumented(ui, "pseudo-instruction");
     }
@@ -690,8 +695,9 @@ fn exception(ui: &mut Ui, code: u32, go: &mut Option<Page>) {
     kv(ui, "ExcCode", |ui| {
         ui.label(RichText::new(format!("{code} (Cause bits 6–2 = {code:05b})")).monospace());
     });
+    let doc = exception_doc(cause);
     let (raised_by, ops) = exception_sources(cause);
-    kv_text(ui, "Raised by", raised_by);
+    kv_text(ui, "Raised by", doc.map(|d| d.description).filter(|t| !t.trim().is_empty()).unwrap_or(raised_by));
     if !ops.is_empty() {
         kv(ui, "Instructions", |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -700,6 +706,10 @@ fn exception(ui: &mut Ui, code: u32, go: &mut Option<Page>) {
                 }
             });
         });
+    }
+    if let Some(advice) = doc.map(|d| d.advice).filter(|t| !t.trim().is_empty()) {
+        section(ui, "Tracking it down");
+        para(ui, advice);
     }
     section(ui, "What happens");
     para(

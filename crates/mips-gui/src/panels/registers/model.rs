@@ -203,6 +203,29 @@ pub fn fpr_role(i: usize) -> RegRole {
     }
 }
 
+/// Description of FPU condition flag `cc` (0..=7), from the `FCC<cc>` entry
+/// of `docs::fpr_docs` when available.
+pub fn fcc_role(cc: usize) -> RegRole {
+    let name = format!("fcc{cc}");
+    if let Some(d) = docs::fpr_docs().iter().find(|d| !d.usage.is_empty() && name_tokens(d.name).any(|t| t == name)) {
+        return RegRole::new(d.usage, None);
+    }
+    RegRole::new(
+        "Floating-point condition flag: set or cleared by the comparisons c.eq / c.lt / c.le, \
+         tested by bc1t / bc1f and movt / movf.",
+        None,
+    )
+}
+
+/// Where the Reference describes coprocessor-0 register `n`: its own page
+/// when the docs cover it (e.g. `$12 (Status)`), otherwise the topic on exceptions.
+pub fn cp0_reference(n: usize) -> crate::panels::RefTarget {
+    match docs::cp0_doc(n) {
+        Some(d) => crate::panels::RefTarget::Register(d.name.to_string()),
+        None => crate::panels::RefTarget::Topic("exceptions-and-interrupts".to_string()),
+    }
+}
+
 /// Description of coprocessor-0 register `n`.
 pub fn cp0_role(n: usize) -> RegRole {
     if let Some(d) = docs::cp0_docs().iter().find(|d| d.number as usize == n && !d.usage.is_empty()) {
@@ -387,6 +410,51 @@ mod tests {
             assert!(!cp0_role(n).usage.is_empty());
         }
     }
+
+    /// The tooltips show the real reference text, matched by register name.
+    #[test]
+    fn roles_use_the_register_docs() {
+        for i in 0..32 {
+            assert_eq!(gpr_role(i).usage, docs::gpr_doc(i).usage, "GPR {i}");
+            assert_eq!(fpr_role(i).usage, docs::fpr_doc(i).usage, "$f{i}");
+            assert_eq!(fpr_role(i).preserved, Some(docs::fpr_doc(i).preserved), "$f{i}");
+        }
+        // Conventions: callee-saved $s0, caller-saved $t0, no convention for $zero.
+        assert_eq!(gpr_role(16).preserved, Some(docs::gpr_doc(16).preserved));
+        assert_eq!(gpr_role(8).preserved, Some(docs::gpr_doc(8).preserved));
+        assert_eq!(gpr_role(0).preserved, None);
+        for s in [Special::Pc, Special::Hi, Special::Lo] {
+            let doc = docs::gpr_docs().iter().find(|d| d.name == s.name()).expect("documented");
+            assert_eq!(special_role(s).usage, doc.usage, "{}", s.name());
+        }
+        for n in CP0_VISIBLE_FOR_TESTS {
+            assert_eq!(cp0_role(n).usage, docs::cp0_doc(n).expect("documented").usage, "CP0 {n}");
+            assert_eq!(cp0_reference(n), crate::panels::RefTarget::Register(docs::cp0_doc(n).unwrap().name.into()));
+        }
+        for cc in 0..8 {
+            let doc = docs::fpr_docs().iter().find(|d| d.name == format!("FCC{cc}")).expect("documented");
+            assert_eq!(fcc_role(cc).usage, doc.usage, "FCC{cc}");
+        }
+    }
+
+    /// Registers the docs do not describe still get a description.
+    #[test]
+    fn roles_fall_back_gracefully() {
+        assert!(cp0_role(3).usage.contains("not modelled"));
+        assert_eq!(cp0_reference(3), crate::panels::RefTarget::Topic("exceptions-and-interrupts".into()));
+        assert!(fcc_role(9).usage.contains("condition flag"));
+        // Name matching against other doc lists: aliases, and empty usage ignored.
+        const DOCS: &[RegisterDoc] = &[
+            RegisterDoc { name: "$t0", number: 8, usage: "", preserved: false },
+            RegisterDoc { name: "$fp ($s8)", number: 30, usage: "frame", preserved: true },
+        ];
+        assert!(doc_for_gpr(DOCS, 8).is_none(), "an empty usage is not a description");
+        assert_eq!(doc_for_gpr(DOCS, 30).map(|d| d.usage), Some("frame"));
+        assert!(doc_for_gpr(&[], 30).is_none());
+        assert!(!gpr_fallback(8).usage.is_empty());
+    }
+
+    const CP0_VISIBLE_FOR_TESTS: [usize; 4] = [CP0_BADVADDR, CP0_STATUS, CP0_CAUSE, CP0_EPC];
 
     #[test]
     fn doc_name_matching() {

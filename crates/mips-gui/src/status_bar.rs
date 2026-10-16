@@ -5,6 +5,7 @@ use crate::run_loop::group_thousands;
 use crate::theme::{Palette, palette};
 use eframe::egui::{self, Color32, RichText};
 use mips_core::isa::{DisasmOptions, disassemble};
+use mips_core::layout::TEXT_BASE;
 use mips_core::{Halt, Machine, Status};
 
 /// What the program is doing, as shown to the user.
@@ -170,7 +171,7 @@ pub const NOTE_SECONDS: f64 = 6.0;
 pub struct StatusBarInfo {
     pub kind: Option<StatusKind>,
     pub pc: Option<u32>,
-    pub instruction: Option<String>,
+    pub instruction: Option<PcInstruction>,
     pub executed: u64,
     pub history: usize,
     pub history_limit: usize,
@@ -179,14 +180,68 @@ pub struct StatusBarInfo {
     pub note: Option<Note>,
 }
 
-/// The instruction at the PC, disassembled with label names, if a program is loaded.
-pub fn current_instruction_text(machine: &Machine, reg_names: bool) -> Option<String> {
+/// What the status bar shows for the instruction at the PC.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PcInstruction {
+    /// The instruction that executes on the next step, disassembled with label names.
+    Code(String),
+    /// The program finished, or the PC is just past its last instruction.
+    EndOfProgram,
+    /// Nothing executable is at the PC (e.g. after a jump into data).
+    NoInstruction,
+}
+
+impl PcInstruction {
+    /// Text shown in the status bar.
+    pub fn text(&self) -> &str {
+        match self {
+            PcInstruction::Code(text) => text,
+            PcInstruction::EndOfProgram => "(end of program)",
+            PcInstruction::NoInstruction => "(no instruction)",
+        }
+    }
+
+    /// Tooltip explaining the text.
+    pub fn tooltip(&self) -> &'static str {
+        match self {
+            PcInstruction::Code(_) => "The instruction at the PC (it executes on the next step).",
+            PcInstruction::EndOfProgram => {
+                "The program has finished: there is no next instruction. Press Reset (F12) to run it again."
+            }
+            PcInstruction::NoInstruction => {
+                "There is no assembled instruction at the PC, so nothing can execute there."
+            }
+        }
+    }
+}
+
+/// The instruction at the PC, if a program is loaded.
+///
+/// Only assembled instructions are disassembled (plus, with self-modifying
+/// code, non-zero words the program stored, which the CPU would execute):
+/// decoding whatever memory holds would show a misleading `nop` past the end
+/// of the program.
+pub fn pc_instruction(machine: &Machine, reg_names: bool) -> Option<PcInstruction> {
     let program = machine.program.as_ref()?;
+    if machine.status == Status::Idle {
+        return None;
+    }
+    if matches!(machine.status, Status::Halted(Halt::Exited { .. } | Halt::DroppedOff { .. })) {
+        return Some(PcInstruction::EndOfProgram);
+    }
     let pc = machine.cpu.pc;
-    let instr = machine.current_instruction()?;
+    let mem = &machine.mem;
+    let assembled = program.text_at(pc).is_some();
+    let stored_code =
+        mem.allow_text_write && pc.is_multiple_of(4) && pc >= TEXT_BASE && mem.is_mapped(pc) && mem.peek_u32(pc) != 0;
+    if !assembled && !stored_code {
+        let end = program.user_text_range().map_or(TEXT_BASE, |(_, end)| end);
+        return Some(if pc == end { PcInstruction::EndOfProgram } else { PcInstruction::NoInstruction });
+    }
+    let Some(instr) = machine.current_instruction() else { return Some(PcInstruction::NoInstruction) };
     let lookup = |a: u32| program.label_at(a).map(str::to_string);
     let opts = DisasmOptions { reg_names, hex_imm: false, symbols: Some(&lookup) };
-    Some(disassemble(&instr, pc, &opts))
+    Some(PcInstruction::Code(disassemble(&instr, pc, &opts)))
 }
 
 /// Draw the status bar contents. The file name and cursor position sit on
@@ -204,9 +259,12 @@ pub fn show(ui: &mut egui::Ui, info: &StatusBarInfo) {
                 ui.separator();
                 ui.label(RichText::new(format!("PC 0x{pc:08x}")).monospace())
                     .on_hover_text("Program counter: the address of the next instruction to execute.");
-                if let Some(text) = &info.instruction {
-                    ui.label(RichText::new(text).monospace().color(p.syn_instruction))
-                        .on_hover_text("The instruction at the PC (it executes on the next step).");
+                if let Some(instr) = &info.instruction {
+                    let color = match instr {
+                        PcInstruction::Code(_) => p.syn_instruction,
+                        PcInstruction::EndOfProgram | PcInstruction::NoInstruction => p.muted,
+                    };
+                    ui.label(RichText::new(instr.text()).monospace().color(color)).on_hover_text(instr.tooltip());
                 }
                 ui.separator();
                 ui.label(format!("{} executed", group_thousands(info.executed)))
@@ -241,7 +299,8 @@ pub fn show(ui: &mut egui::Ui, info: &StatusBarInfo) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mips_core::{IoRequest, RuntimeError};
+    use mips_core::{IoRequest, MachineConfig, RuntimeError};
+    use std::sync::Arc;
 
     fn classify(status: &Status, running: bool) -> StatusKind {
         StatusKind::classify(status, running, false, None, 0x0040_0000, 0)
@@ -267,6 +326,51 @@ mod tests {
         // Once the PC moves on, it is an ordinary pause.
         assert_eq!(StatusKind::classify(&Status::Ready, false, false, Some(pc), pc + 4, 5), StatusKind::Paused);
         assert_eq!(StatusKind::classify(&Status::Ready, false, false, None, pc, 0), StatusKind::Ready);
+    }
+
+    fn loaded(src: &str, config: MachineConfig) -> Machine {
+        let program = mips_core::assemble(src, &mips_core::AsmOptions::default()).expect("assembles");
+        let mut m = Machine::new(config);
+        m.load(Arc::new(program));
+        m
+    }
+
+    #[test]
+    fn pc_instruction_never_disassembles_past_the_program() {
+        assert_eq!(pc_instruction(&Machine::new(MachineConfig::default()), true), None, "nothing loaded");
+        let src = "main: addi $t0, $zero, 1\n      li $v0, 10\n      syscall\n";
+        let mut m = loaded(src, MachineConfig::default());
+        let code = |m: &Machine| match pc_instruction(m, true) {
+            Some(PcInstruction::Code(text)) => text,
+            other => panic!("expected code, got {other:?}"),
+        };
+        assert!(code(&m).starts_with("addi $t0, $zero, 1"), "{}", code(&m));
+        // After exit (the PC is one past the syscall): no misleading "nop".
+        m.run(100);
+        assert_eq!(m.status, Status::Halted(Halt::Exited { code: 0 }));
+        assert_eq!(pc_instruction(&m, true), Some(PcInstruction::EndOfProgram));
+        // Dropping off the end.
+        let mut m = loaded("nop\n", MachineConfig::default());
+        m.run(10);
+        assert!(matches!(m.status, Status::Halted(Halt::DroppedOff { .. })));
+        assert_eq!(pc_instruction(&m, true), Some(PcInstruction::EndOfProgram));
+        // Not halted, but nothing assembled at the PC.
+        let mut m = loaded("nop\nnop\n", MachineConfig::default());
+        m.cpu.pc = TEXT_BASE + 8;
+        assert_eq!(pc_instruction(&m, true), Some(PcInstruction::EndOfProgram));
+        m.cpu.pc = 0x1001_0000;
+        assert_eq!(pc_instruction(&m, true), Some(PcInstruction::NoInstruction));
+        // With self-modifying code, a word the program stored executes, so it is shown.
+        let config = MachineConfig { self_modifying_code: true, ..MachineConfig::default() };
+        let mut m = loaded("nop\nnop\n", config);
+        m.mem.poke_u32(TEXT_BASE + 8, 0x2008_0001); // addi $t0, $zero, 1
+        m.cpu.pc = TEXT_BASE + 8;
+        assert!(code(&m).starts_with("addi"), "{}", code(&m));
+        for p in [PcInstruction::Code("nop".into()), PcInstruction::EndOfProgram, PcInstruction::NoInstruction] {
+            assert!(!p.text().is_empty() && !p.tooltip().is_empty());
+        }
+        assert_eq!(PcInstruction::EndOfProgram.text(), "(end of program)");
+        assert_eq!(PcInstruction::NoInstruction.text(), "(no instruction)");
     }
 
     #[test]

@@ -594,9 +594,10 @@ impl RegistersPanel {
                 let resp = ui
                     .add_enabled(view.editable, egui::Checkbox::new(&mut on, label))
                     .on_hover_text(format!(
-                        "Flag {cc} is {}. Example: c.lt.s {cc}, $f0, $f2 sets it when $f0 < $f2; \
+                        "Flag {cc} is {}. {}\nExample: c.lt.s {cc}, $f0, $f2 sets it when $f0 < $f2; \
                          bc1t {cc}, label branches when it is 1. Click to toggle.",
-                        if on { "1 (true)" } else { "0 (false)" }
+                        if on { "1 (true)" } else { "0 (false)" },
+                        model::fcc_role(cc).usage
                     ))
                     .on_disabled_hover_text("Pause the program to change flags.");
                 if resp.changed() {
@@ -751,14 +752,19 @@ impl RegistersPanel {
                 .sense(Sense::click())
                 .selectable(false),
         );
+        let target = model::cp0_reference(n);
         let resp = resp.on_hover_ui(|ui| {
             ui.set_max_width(380.0);
             ui.label(RichText::new(name).strong());
             ui.label(&role.usage);
-            ui.label(RichText::new("Click to read about exceptions and interrupts in the Reference.").small().weak());
+            let hint = match target {
+                RefTarget::Register(_) => "Click to open its page in the Reference.",
+                _ => "Click to read about exceptions and interrupts in the Reference.",
+            };
+            ui.label(RichText::new(hint).small().weak());
         });
         if resp.clicked() {
-            cx.act(Action::ShowReference(RefTarget::Topic("exceptions-and-interrupts".to_string())));
+            cx.act(Action::ShowReference(target));
         }
         ui.label(RichText::new(format!("${n}")).monospace().color(view.pal.muted));
         let value = view.cpu.cp0[n];

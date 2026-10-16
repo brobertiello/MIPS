@@ -110,15 +110,6 @@ pub const HELP: [HelpSection; 3] = [
     },
 ];
 
-/// Modifiers for a synthesized Ctrl/Cmd key press on this platform.
-pub fn command_modifiers(is_mac: bool) -> Modifiers {
-    if is_mac {
-        Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE }
-    } else {
-        Modifiers { ctrl: true, command: true, ..Modifiers::NONE }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,22 +161,13 @@ mod tests {
             repeat: false,
             modifiers,
         };
-        let ctrl = command_modifiers(false);
-        input.events = vec![
-            key(Key::F7, Modifiers::NONE),
-            key(Key::S, Modifiers { shift: true, ..ctrl }),
-            key(Key::F, ctrl),
-            key(Key::Z, ctrl),
-        ];
+        let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+        let editor_keys = [Key::F, Key::H, Key::G, Key::Slash, Key::Z, Key::Y];
+        input.events = vec![key(Key::F7, Modifiers::NONE), key(Key::S, Modifiers { shift: true, ..ctrl })];
+        input.events.extend(editor_keys.iter().map(|&k| key(k, ctrl)));
         let got = consume(&mut input);
         assert_eq!(got, vec![ShellKey::SaveAs, ShellKey::Step]);
-        // Editor keys are left for the editor.
-        assert_eq!(input.events.len(), 2);
-    }
-
-    #[test]
-    fn command_modifiers_per_platform() {
-        assert!(command_modifiers(false).ctrl && command_modifiers(false).command);
-        assert!(command_modifiers(true).mac_cmd && !command_modifiers(true).ctrl);
+        // Ctrl+F, Ctrl+H, Ctrl+G, Ctrl+/, Ctrl+Z and Ctrl+Y are left for the editor, which handles them.
+        assert_eq!(input.events.len(), editor_keys.len());
     }
 }

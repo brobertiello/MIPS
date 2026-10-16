@@ -86,15 +86,19 @@ impl History {
         Self { records: VecDeque::new(), limit }
     }
 
-    /// Record a step, discarding the oldest record when full (ignored when the limit is 0).
-    pub fn push(&mut self, rec: StepRecord) {
+    /// Record a step, discarding the oldest record when full (ignored when
+    /// the limit is 0). Returns the record that was discarded (the oldest one,
+    /// or `rec` itself when recording is off), so its buffers can be reused.
+    pub fn push(&mut self, rec: StepRecord) -> Option<StepRecord> {
         if self.limit == 0 {
-            return;
+            return Some(rec);
         }
+        let mut evicted = None;
         while self.records.len() >= self.limit {
-            self.records.pop_front();
+            evicted = self.records.pop_front();
         }
         self.records.push_back(rec);
+        evicted
     }
 
     /// Remove and return the newest record.
@@ -172,9 +176,18 @@ mod tests {
     #[test]
     fn zero_limit_disables_recording() {
         let mut h = History::new(0);
-        h.push(rec(0x0040_0000));
+        assert_eq!(h.push(rec(0x0040_0000)).map(|r| r.cpu.pc), Some(0x0040_0000), "handed straight back");
         assert!(h.is_empty());
         assert_eq!(h.limit(), 0);
+    }
+
+    #[test]
+    fn push_returns_the_discarded_record() {
+        let mut h = History::new(2);
+        assert!(h.push(rec(0x0040_0000)).is_none());
+        assert!(h.push(rec(0x0040_0004)).is_none());
+        assert_eq!(h.push(rec(0x0040_0008)).map(|r| r.cpu.pc), Some(0x0040_0000));
+        assert_eq!(h.iter().map(|r| r.cpu.pc).collect::<Vec<_>>(), vec![0x0040_0004, 0x0040_0008]);
     }
 
     #[test]

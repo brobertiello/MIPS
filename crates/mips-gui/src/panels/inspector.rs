@@ -119,7 +119,14 @@ impl InspectorPanel {
         }
     }
 
-    /// Show `addr` and stop following the PC.
+    /// Whether the panel shows the instruction at the PC (not a pinned one).
+    #[cfg(test)]
+    pub(crate) fn follows_pc(&self) -> bool {
+        self.follow_pc
+    }
+
+    /// Show `addr` and stop following the PC. Only for the user's own choices:
+    /// a selection in the Text Segment (`nav.inspect_addr`), prev/next, the address box.
     fn pin(&mut self, addr: u32) {
         self.pinned = Some(addr);
         self.follow_pc = false;
@@ -794,7 +801,9 @@ mod tests {
 
     #[test]
     fn explains_loads_branches_and_jumps() {
-        let mut h = Harness::new(loaded_machine(sample_program()));
+        // With the full reference text in "What it does", the live values are
+        // further down than a 700-point window shows (only visible text is painted).
+        let mut h = Harness::new(loaded_machine(sample_program())).with_screen_size(1000.0, 2400.0);
         h.machine.cpu.set_reg(4, DATA_BASE);
         h.machine.cpu.set_reg(8, 3);
         h.machine.cpu.set_reg(31, TEXT_BASE + 0x1e);

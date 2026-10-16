@@ -246,7 +246,7 @@ pub(super) static CP0_DOCS: &[RegisterDoc] = &[
     reg(
         "$12 (Status)",
         12,
-        "Processor status and interrupt control. Bit 0 IE: interrupt enable (1 = interrupts allowed). Bit 1 EXL: exception level, set to 1 when an exception or interrupt is taken; while it is 1 no further interrupts are taken; eret clears it. Bit 4 UM: user mode. Bits 15..8 IM7..IM0: interrupt mask, one bit per interrupt line (1 = that line may interrupt); bit 8 is the keyboard and bit 9 the display (these two are also the software interrupt lines), bits 10..15 the other hardware lines. All other bits read as 0. Value at reset: 0x0000ff11 (all lines unmasked, user mode, interrupts enabled). Fully writable with mtc0 $rt, $12.",
+        "Processor status and interrupt control. Bit 0 IE: interrupt enable (1 = interrupts allowed). Bit 1 EXL: exception level, set to 1 when an exception or interrupt is taken; while it is 1 no further interrupts are taken; eret clears it. Bit 4 UM: user mode. Bits 15..8 IM7..IM0: interrupt mask, one bit per interrupt line (1 = that line may interrupt); bit 8 is the keyboard and bit 9 the display (these two are also the software interrupt lines), bits 10..15 the other hardware lines. The other bits have no effect. Value at reset: 0x0000ff11 (all lines unmasked, user mode, interrupts enabled). Fully writable with mtc0 $rt, $12.",
         false,
     ),
     reg(

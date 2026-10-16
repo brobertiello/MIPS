@@ -188,7 +188,9 @@ const NOTICE_SECONDS: f64 = 6.0;
 /// Shown on disabled edit controls.
 const LOCKED_HINT: &str = "Editing is locked while the program runs. Pause (F6) first.";
 
-fn text_id() -> egui::Id {
+/// `Id` of the code `TextEdit` (its caret and undo state live under it).
+/// The find / replace / go-to fields are separate widgets with their own ids.
+pub(crate) fn text_id() -> egui::Id {
     egui::Id::new("mips_editor_text")
 }
 
@@ -207,6 +209,9 @@ fn goto_id() -> egui::Id {
 fn gutter_id() -> egui::Id {
     egui::Id::new("mips_editor_gutter")
 }
+
+/// `id_salt` of the code area's `ScrollArea`.
+const CODE_SCROLL_SALT: &str = "editor_code";
 
 fn to_range(sel: Selection) -> CCursorRange {
     CCursorRange::two(CCursor::new(sel.anchor), CCursor::new(sel.cursor))
@@ -234,6 +239,10 @@ pub struct EditorPanel {
     /// Selection to put into the editor before it is next drawn.
     pending_selection: Option<Selection>,
     pending_scroll: Option<PendingScroll>,
+    /// Show the start of the file (line 1 at the top, caret before its first
+    /// character) the next time the code is drawn: set initially and when the
+    /// shell swaps in another document.
+    reset_view: bool,
     focus_editor: bool,
     /// Scroll to the PC line as the program is stepped.
     follow_pc: bool,
@@ -270,6 +279,7 @@ impl EditorPanel {
             requests: Vec::new(),
             pending_selection: None,
             pending_scroll: None,
+            reset_view: true,
             focus_editor: false,
             follow_pc: true,
             followed_pc_line: None,
@@ -330,7 +340,8 @@ impl EditorPanel {
         self.find.origin = 0;
         self.find.current = None;
         self.pending_selection = None;
-        self.pending_scroll = Some(PendingScroll { line: 0, cols: None, center: false });
+        self.pending_scroll = None;
+        self.reset_view = true;
         self.followed_pc_line = None;
         self.cursor = None;
         self.context = None;
@@ -896,6 +907,18 @@ impl EditorPanel {
                 self.reveal_caret(&cx.doc.text, sel);
             }
         }
+        // egui keeps every scroll offset and caret in its memory, and eframe
+        // saves that memory between sessions. Without this reset, the code area
+        // would open at the previous session's (or previous file's) scroll
+        // offset, e.g. with line 1 hidden above the top edge.
+        let scroll_id = ui.make_persistent_id(egui::IdSalt::new(CODE_SCROLL_SALT));
+        let reset_view = std::mem::take(&mut self.reset_view);
+        if reset_view {
+            ctx.data_mut(|d| d.remove::<egui::scroll_area::State>(scroll_id));
+            let mut state = TextEditState::load(&ctx, text_id()).unwrap_or_default();
+            state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(0))));
+            state.store(&ctx, text_id());
+        }
         if let Some(sel) = self.pending_selection.take() {
             let mut state = TextEditState::load(&ctx, text_id()).unwrap_or_default();
             state.cursor.set_char_range(Some(to_range(sel)));
@@ -930,7 +953,11 @@ impl EditorPanel {
         let content_width = galley.size().x + f32::from(margin.left + margin.right) + 2.0 * char_width;
         let find_active = matches!(self.bar, Bar::Find { .. }) && !self.find.query.is_empty();
 
-        egui::ScrollArea::both().id_salt("editor_code").auto_shrink([false, false]).show(ui, |ui| {
+        let mut scroll_area = egui::ScrollArea::both().id_salt(CODE_SCROLL_SALT).auto_shrink([false, false]);
+        if reset_view {
+            scroll_area = scroll_area.scroll_offset(egui::Vec2::ZERO);
+        }
+        let scrolled = scroll_area.show(ui, |ui| {
             let clip = ui.clip_rect();
             let background = ui.painter().add(Shape::Noop);
             let output = ui
@@ -1172,6 +1199,7 @@ impl EditorPanel {
             }
             output.response.context_menu(|ui| self.context_menu(ui, cx, editable));
         });
+        debug_assert_eq!(scrolled.id, scroll_id, "the reset above must target the code area's ScrollArea");
     }
 
     fn context_menu(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx, editable: bool) {

@@ -463,6 +463,52 @@ mod tests {
         assert_eq!(p.state.match_count(), 0);
     }
 
+    /// Draw `page` in a tall window and return the painted text.
+    fn page_text(h: &mut Harness, p: &mut ReferencePanel, page: Page) -> String {
+        h.screen = egui::vec2(1000.0, 4000.0);
+        p.state.go(page, false);
+        h.frames(2, draw(p));
+        h.painted()
+    }
+
+    #[test]
+    fn pages_show_the_real_docs() {
+        let mut h = Harness::new();
+        let mut p = ReferencePanel::new();
+        // Instruction pages link to the notation explainer.
+        let notation = mips_core::docs::topic("reference-notation").expect("topic exists");
+        let text = page_text(&mut h, &mut p, Page::Instruction(Op::Add));
+        assert!(text.contains(notation.title), "{text}");
+        // Exception pages use docs::exception_docs (description and advice).
+        let ov = mips_core::docs::exception_doc(mips_core::ExceptionCause::Overflow);
+        let text = page_text(&mut h, &mut p, Page::Exception(12));
+        assert!(text.contains("Tracking it down"), "{text}");
+        let first_words: String = ov.advice.split_whitespace().take(3).collect::<Vec<_>>().join(" ");
+        assert!(text.contains(&first_words), "{first_words:?} in {text}");
+        // Pseudo pages show every documented form (blt has a register and an immediate form).
+        let text = page_text(&mut h, &mut p, Page::Pseudo("blt".into()));
+        assert!(text.contains("Form 2:"), "{text}");
+    }
+
+    #[test]
+    fn register_targets_resolve_with_or_without_dollar() {
+        let mut h = Harness::new();
+        let mut p = ReferencePanel::new();
+        for (target, expected) in [
+            ("pc", "pc"),
+            ("$hi", "hi"),
+            ("lo", "lo"),
+            ("$f12", "$f12"),
+            ("f12", "$f12"),
+            ("$12 (Status)", "$12 (Status)"),
+        ] {
+            h.nav.reference = Some(RefTarget::Register(target.into()));
+            h.frames(1, draw(&mut p));
+            let Page::Register(i) = p.state.page else { panic!("{target}: {:?}", p.state.page) };
+            assert_eq!(p.index.as_ref().unwrap().registers[i].name, expected, "{target}");
+        }
+    }
+
     #[test]
     fn history_is_bounded() {
         let mut s = BrowserState::default();
