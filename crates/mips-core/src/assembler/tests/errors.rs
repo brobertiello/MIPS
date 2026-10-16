@@ -13,9 +13,61 @@ fn unknown_instruction_with_suggestion() {
     assert_eq!(d[0].column, Some(4));
     assert_eq!(d[0].severity, Severity::Error);
     assert_eq!(one_error("lii $t0, 4"), "unknown instruction 'lii' - did you mean 'li'?");
-    assert_eq!(one_error("mov $t0, $t1"), "unknown instruction 'mov' - did you mean 'move'?");
+    assert_eq!(
+        one_error("mov $t0, $t1"),
+        "unknown instruction 'mov' - did you mean 'move'? (to load a constant use 'li')"
+    );
     assert_eq!(one_error("frobnicate $t0"), "unknown instruction 'frobnicate'");
     assert!(one_error("main\nnop").contains("add a ':' after it"));
+}
+
+#[test]
+fn words_from_other_assembly_languages_get_mips_advice() {
+    // Plain edit distance would suggest unrelated instructions here
+    // (exit -> ext, push -> ush, ret -> rem, inc -> ins, end -> and).
+    assert_eq!(
+        one_error("exit"),
+        "unknown instruction 'exit' - if 'exit' is meant to be a label, add a ':' after it; to end the program use \
+         'li $v0, 10' followed by 'syscall'"
+    );
+    assert_eq!(
+        one_error("end"),
+        "unknown instruction 'end' - if 'end' is meant to be a label, add a ':' after it; to end the program use \
+         'li $v0, 10' followed by 'syscall'"
+    );
+    assert_eq!(one_error("ret"), "unknown instruction 'ret' - to return from a function use 'jr $ra'");
+    assert_eq!(
+        one_error("push $s0"),
+        "unknown instruction 'push' - MIPS has no push: use 'addi $sp, $sp, -4' followed by 'sw $s0, 0($sp)'"
+    );
+    assert_eq!(
+        one_error("pop $s0"),
+        "unknown instruction 'pop' - MIPS has no pop: use 'lw $s0, 0($sp)' followed by 'addi $sp, $sp, 4'"
+    );
+    assert_eq!(one_error("inc $t3"), "unknown instruction 'inc' - to add 1 use 'addi $t3, $t3, 1'");
+    assert_eq!(one_error("DEC $t3"), "unknown instruction 'DEC' - to subtract 1 use 'addi $t3, $t3, -1'");
+    assert!(one_error("call foo").contains("use 'jal label'"));
+    assert!(one_error("cmp $t0, $t1").contains("MIPS has no compare instruction"));
+    assert!(one_error("jmp foo").contains("did you mean 'j'?"));
+    assert!(!one_error("exit 0").contains("label"));
+}
+
+#[test]
+fn suggestions_are_not_unrelated_near_misses() {
+    // A one-letter word is never a typo of another one-letter instruction.
+    assert_eq!(one_error("x $t0"), "unknown instruction 'x'");
+    // Without operands, a word is more likely a label missing its ':' than
+    // a misspelt instruction that needs operands...
+    assert_eq!(
+        one_error("sum\nnop"),
+        "unknown instruction 'sum' (if 'sum' is meant to be a label, add a ':' after it)"
+    );
+    // ...but instructions that take no operands are still suggested.
+    assert_eq!(one_error("syscal"), "unknown instruction 'syscal' - did you mean 'syscall'?");
+    assert_eq!(one_error("sum $t0, $t1, $t2"), "unknown instruction 'sum' - did you mean 'sub'?");
+    // Labels: 'z' is not a likely typo of 'q'.
+    assert_eq!(one_error("j q\nz: nop"), "label 'q' is not defined");
+    assert_eq!(one_error("j L1\nL2: nop"), "label 'L1' is not defined - did you mean 'L2'?");
 }
 
 #[test]
@@ -72,6 +124,16 @@ fn data_range_errors() {
     assert!(one_error(".data\n.word 0x100000000").contains("does not fit in a word"));
     assert!(one_error(".data\nx: .half x").contains("does not fit in a halfword"));
     assert!(one_error(".data\n.float 1e40").contains("too large for a single-precision float"));
+    // Literals beyond the double range used to become Infinity silently.
+    for src in [".data\n.float 1e400", "li.s $f0, 1e400", ".data\n.float -1e309", "li.s $f0, -1e400"] {
+        assert!(one_error(src).contains("is too large for a single-precision float"), "{src}");
+    }
+    assert_eq!(
+        one_error(".data\n.double 1e309"),
+        "1e309 is too large for a double (the largest is about 1.7976931348623157E308)"
+    );
+    assert!(one_error("li.d $f0, -1e309").contains("-1e309 is too large for a double"));
+    assert!(one_error(".data\n.double 1.5, 2e400:3").contains("2e400 is too large for a double"));
     assert!(one_error(".data\n.float abc").contains("not a valid floating-point number"));
     assert!(one_error(".data\n.word 1:0").contains("repeat count 0 must be at least 1"));
     assert!(one_error(".data\n.space -1").contains("can't be negative"));
@@ -160,6 +222,18 @@ fn wrong_operands() {
     assert!(one_error("jal $t9").contains("use 'jalr'"));
     assert!(one_error("li $t0, $t1").contains("use 'move'"));
     assert!(one_error("lw $t0, $t1").contains("did you mean '($t1)'?"));
+    // A base register without its '$', or without its ')'.
+    let d = errs("sw $ra, 0(sp)");
+    assert_eq!(d[0].message, "'sp' is not a register - did you mean '$sp'? (registers start with '$')");
+    assert_eq!(d[0].column, Some(11));
+    assert_eq!(one_error("lw $t0, 4(t1)"), "'t1' is not a register - did you mean '$t1'? (registers start with '$')");
+    assert!(one_error("lw $t0, label(fp)\nlabel:").contains("did you mean '$fp'?"));
+    let d = errs("lw $t0, 4($t1");
+    assert_eq!(d[0].message, "missing ')' after the base register '$t1'");
+    assert_eq!(d[0].column, Some(10));
+    assert_eq!(one_error("sw $t0, ($sp"), "missing ')' after the base register '$sp'");
+    // A parenthesised label stays an expression.
+    super::asm("li $t0, -(sp)\n.data\nsp: .word 0");
     assert!(one_error("lw 4($t0), $t1").contains("operand 1 of 'lw'"));
     assert!(one_error("li.s $f0, x").contains("not a valid floating-point number"));
     assert!(one_error("add $t0, $t1, 1.5").contains("floating-point number 1.5 can't be used here"));
@@ -172,9 +246,35 @@ fn label_errors() {
     assert_eq!(one_error("add: nop"), "'add' is an instruction name and can't be used as a label");
     assert_eq!(one_error("B: nop"), "'B' is an instruction name and can't be used as a label");
     assert_eq!(one_error("$t0: nop"), "'$t0' is a register name and can't be used as a label");
-    assert_eq!(one_error(".data: nop"), "'.data' is a directive and can't be used as a label");
+    assert_eq!(one_error(".text: nop"), "'.text' is a directive, not a label - remove the ':' after it");
+    assert_eq!(one_error(".word: nop"), "'.word' is a directive, not a label - remove the ':' after it");
     assert!(one_error(".eqv N 1\nN: nop").contains("already defined with '.eqv'"));
     assert!(one_error(".extern x 4\nx: nop").contains("already defined"));
+}
+
+#[test]
+fn segment_directive_with_a_colon_still_switches_segments() {
+    // One error per slip, and no follow-up "put data after a '.data'
+    // directive" for the lines below.
+    let d = errs(".data:\nmsg: .asciiz \"hi\"\n.text:\nmain: li $v0, 4\nla $a0, msg");
+    let errors: Vec<(u32, &str)> =
+        d.iter().filter(|d| d.is_error()).map(|d| (d.loc.line, d.message.as_str())).collect();
+    assert_eq!(
+        errors,
+        [
+            (1, "'.data' is a directive, not a label - remove the ':' after it"),
+            (3, "'.text' is a directive, not a label - remove the ':' after it"),
+        ]
+    );
+    assert_eq!(d[0].column, Some(1));
+    // Also between other labels, and before a statement on the same line.
+    assert_eq!(
+        messages("before: .kdata: after: .word 1\n.ktext: nop"),
+        [
+            "'.kdata' is a directive, not a label - remove the ':' after it",
+            "'.ktext' is a directive, not a label - remove the ':' after it"
+        ]
+    );
 }
 
 #[test]
@@ -207,6 +307,12 @@ fn segment_errors() {
 #[test]
 fn directive_errors() {
     assert_eq!(one_error(".wrod 5"), "unknown directive '.wrod' - did you mean '.word'?");
+    // '.ascii' (no terminating zero) must not win a tie against '.asciiz'.
+    assert_eq!(one_error(".data\n.asciia \"x\""), "unknown directive '.asciia' - did you mean '.asciiz'?");
+    assert_eq!(
+        one_error(".data\n.string \"x\""),
+        "unknown directive '.string' - did you mean '.asciiz'? (it stores the string followed by a zero byte)"
+    );
     assert_eq!(one_error(".frobnicate"), "unknown directive '.frobnicate'");
     assert!(one_error(".globl $t0").contains("expects label names"));
     assert!(one_error(".extern x").contains("needs a name and a size"));

@@ -214,6 +214,58 @@ fn globl_and_ignored_directive_warnings() {
 }
 
 #[test]
+fn gcc_directives_with_at_signs_are_ignored_with_a_warning() {
+    let src = "main: nop\n.type main, @function\n.section .text.startup,\"ax\",@progbits\nlbl: .size main, 4 @ x";
+    let p = asm(src);
+    let warnings: Vec<(u32, &str)> = p.diagnostics.iter().map(|d| (d.loc.line, d.message.as_str())).collect();
+    assert_eq!(
+        warnings,
+        [
+            (2, "'.type' is not supported and was ignored"),
+            (3, "'.section' is not supported and was ignored"),
+            (4, "'.size' is not supported and was ignored"),
+        ]
+    );
+    assert!(p.diagnostics.iter().all(|d| d.severity == Severity::Warning));
+    assert_eq!(p.diagnostics[0].column, Some(1));
+    // The label in front of the ignored directive is still defined.
+    assert_eq!(sym(&p, "lbl"), 0x0040_0004);
+    // Other statements still report the bad character.
+    assert_eq!(messages(".word 1 @ 2\n.typo x, @y"), ["unexpected character '@'", "unexpected character '@'"]);
+}
+
+#[test]
+fn comma_less_lists_with_signed_numbers() {
+    // Like MARS, a sign written against a number but apart from the value
+    // before it starts a new item...
+    let p = asm(".data\na: .word 1 -2\nb2: .word 1, -2\nc: .byte 3 -7 +12 'a' -1\nf: .float 1.5 -2.5");
+    assert_eq!(sym(&p, "b2"), sym(&p, "a") + 8);
+    assert_eq!(data_at(&p, sym(&p, "a"), 8), data_at(&p, sym(&p, "b2"), 8));
+    assert_eq!(data_at(&p, sym(&p, "c"), 5), [3, 0xf9, 12, b'a', 0xff]);
+    let f = sym(&p, "f");
+    assert_eq!(data_at(&p, f, 8), [1.5f32.to_le_bytes(), (-2.5f32).to_le_bytes()].concat());
+    // ...while these stay expressions.
+    let p = asm(".data\na: .word 1 - 2\nb2: .word 1-2\nc: .word c -4\nd: .word (1) -2\ne: .word 5 - 2 -1");
+    assert_eq!(data_at(&p, sym(&p, "a"), 4), (-1i32).to_le_bytes());
+    assert_eq!(data_at(&p, sym(&p, "b2"), 4), (-1i32).to_le_bytes());
+    assert_eq!(data_at(&p, sym(&p, "c"), 4), (sym(&p, "c") - 4).to_le_bytes());
+    assert_eq!(data_at(&p, sym(&p, "d"), 4), (-1i32).to_le_bytes());
+    assert_eq!(sym(&p, "e") - sym(&p, "d"), 4);
+    assert_eq!(data_at(&p, sym(&p, "e"), 8), [3u32.to_le_bytes(), (-1i32).to_le_bytes()].concat());
+}
+
+#[test]
+fn asciz_is_an_alias_of_asciiz() {
+    let p = asm(".data\ns: .asciz \"hi\", \"x\"\nt: .ASCIZ \"y\"");
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    assert_eq!(data_at(&p, sym(&p, "s"), 7), *b"hi\0x\0y\0");
+    assert_eq!(sym(&p, "t"), sym(&p, "s") + 5);
+    // It is a directive name like any other.
+    assert!(messages(".asciz: nop")[0].contains("is a directive"));
+    assert!(messages(".eqv .asciz 1")[0].contains("is a directive"));
+}
+
+#[test]
 fn eqv_substitution() {
     assert_eq!(words(".eqv N 10\nli $t0, N"), words("li $t0, 10"));
     assert_eq!(words(".eqv REG $t1\nadd REG, REG, REG"), words("add $t1, $t1, $t1"));

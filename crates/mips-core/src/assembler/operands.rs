@@ -3,6 +3,7 @@
 use super::AsmError;
 use super::expr::{Expr, parse_expr};
 use super::lexer::{RegTok, TokKind, Token, join_tokens};
+use crate::isa::registers::parse_gpr;
 
 /// A parsed instruction operand.
 #[derive(Clone, Debug, PartialEq)]
@@ -105,9 +106,20 @@ fn starts_value(t: &Token) -> bool {
     )
 }
 
+/// `t next after`: a literal followed by a sign that is written against the
+/// number after it but apart from the literal (`1 -2`). Like MARS, that sign
+/// starts a new signed number rather than a subtraction; `1 - 2`, `1-2` and
+/// `x -2` (after a label) stay expressions.
+fn starts_signed_number(t: &Token, next: &Token, after: Option<&Token>) -> bool {
+    matches!(t.kind, TokKind::Int(_) | TokKind::Float(_) | TokKind::Char(_))
+        && matches!(next.kind, TokKind::Minus | TokKind::Plus)
+        && next.space_before
+        && after.is_some_and(|a| !a.space_before && matches!(a.kind, TokKind::Int(_) | TokKind::Float(_)))
+}
+
 /// Split operand tokens at top-level commas. Like MARS, commas may be left
 /// out where the boundary is unambiguous: after a register (`add $t0 $t1 $t2`)
-/// or between two adjacent values (`.word 1 2 3`).
+/// or between two adjacent values (`.word 1 2 3`, `.word 1 -2`).
 pub(crate) fn split_operands(toks: &[Token]) -> Result<Vec<&[Token]>, AsmError> {
     let mut out = Vec::new();
     let mut start = 0;
@@ -134,7 +146,7 @@ pub(crate) fn split_operands(toks: &[Token]) -> Result<Vec<&[Token]>, AsmError> 
         let split = if t.register().is_some() {
             !matches!(next.kind, TokKind::Comma | TokKind::RParen)
         } else {
-            ends_value(t) && starts_value(next)
+            (ends_value(t) && starts_value(next)) || starts_signed_number(t, next, toks.get(i + 2))
         };
         if split {
             out.push(&toks[start..=i]);
@@ -189,8 +201,27 @@ pub(crate) fn parse_operand(toks: &[Token], is_dollar_label: &dyn Fn(&str) -> bo
             None if reg_tok.text.starts_with('$') && !is_dollar_label(&reg_tok.text) => {
                 return Err(AsmError::new(format!("'{}' is not a register", reg_tok.text), reg_tok.col));
             }
+            // `0(sp)`: a value directly followed by `(name)` can only be
+            // offset(base), so a register name without its '$' is a slip.
+            None if n > 3
+                && ends_value(&toks[n - 4])
+                && reg_tok.is_ident()
+                && parse_gpr(&format!("${}", reg_tok.text)).is_some() =>
+            {
+                return Err(AsmError::new(
+                    format!("'{0}' is not a register - did you mean '${0}'? (registers start with '$')", reg_tok.text),
+                    reg_tok.col,
+                ));
+            }
             None => {}
         }
+    }
+    // `4($t1`: the base register is not followed by ')'.
+    if n >= 2 && toks[n - 2].kind == TokKind::LParen && toks[n - 1].register().is_some() {
+        return Err(AsmError::new(
+            format!("missing ')' after the base register '{}'", toks[n - 1].text),
+            toks[n - 2].col,
+        ));
     }
     Ok(Opnd::Imm(parse_expr(toks, is_dollar_label)?))
 }
@@ -240,6 +271,19 @@ mod tests {
         assert_eq!(split("1, (2 + 3) * 4"), ["1", "(2 + 3) * 4"]);
         assert_eq!(split("foo 4"), ["foo", "4"]);
         assert_eq!(split("x:3, 'a'"), ["x:3", "'a'"]);
+        // A sign against a number but apart from the literal before it starts
+        // a new item (as in MARS); otherwise it is an operator.
+        assert_eq!(split("1 -2"), ["1", "-2"]);
+        assert_eq!(split("1 -2 +3 -4"), ["1", "-2", "+3", "-4"]);
+        assert_eq!(split("1.5 -2.5"), ["1.5", "-2.5"]);
+        assert_eq!(split("'a' -1"), ["'a'", "-1"]);
+        assert_eq!(split("2:3 -1"), ["2:3", "-1"]);
+        assert_eq!(split("1 - 2"), ["1 - 2"]);
+        assert_eq!(split("1-2"), ["1-2"]);
+        assert_eq!(split("1- 2"), ["1- 2"]);
+        assert_eq!(split("x -2"), ["x -2"]);
+        assert_eq!(split("(1) -2"), ["(1) -2"]);
+        assert_eq!(split("1 -x"), ["1 -x"]);
         let toks = lex_line("$t0,,$t1").unwrap();
         assert!(split_operands(&toks).is_err());
         let toks = lex_line("$t0,").unwrap();
