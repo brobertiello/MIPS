@@ -162,16 +162,78 @@ fn console_input_from_a_pipe() {
     let out = cli_with_stdin(&["run", &example("read_input")], "Ada Lovelace\r\n36\r\n");
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(out.stdout, expected_output("read_input"));
+
+    // A final line without a newline is still a line.
+    let out = cli_with_stdin(&["run", &example("read_input")], "Ada Lovelace\n36");
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(out.stdout, expected_output("read_input"));
 }
 
 #[test]
-fn running_out_of_input_is_a_runtime_error() {
+fn reading_past_the_end_of_the_input_is_a_runtime_error() {
     let out = cli(&["run", &example("read_input"), "--input", "Ada"]);
     assert_eq!(out.code, 3, "{out:?}");
-    assert!(out.stderr.contains("waiting for input (enter an integer), but --input has no more"), "{out:?}");
+    assert!(out.stdout.starts_with("What is your name? Ada\nHow old are you? "), "{out:?}");
+    assert!(out.stderr.contains("read_int: end of input reached"), "{out:?}");
+    assert!(out.stderr.contains("at line 65: syscall"), "the error points at the read: {out:?}");
     let out = cli_with_stdin(&["run", &example("read_input")], "");
     assert_eq!(out.code, 3, "{out:?}");
-    assert!(out.stderr.contains("standard input has no more"), "{out:?}");
+    assert!(out.stderr.contains("end of input reached"), "{out:?}");
+}
+
+/// Reads standard input with syscall 14 until it returns 0, then prints the
+/// byte count; then reads a string twice and prints each one in brackets.
+const READ_UNTIL_EOF: &str = "\
+        .data
+buf:    .space 64
+str:    .space 16
+        .text
+main:   li   $s0, 0
+loop:   li   $v0, 14
+        li   $a0, 0
+        la   $a1, buf
+        li   $a2, 64
+        syscall
+        beqz $v0, done
+        addu $s0, $s0, $v0
+        j    loop
+done:   li   $v0, 1
+        move $a0, $s0
+        syscall
+        jal  bracket
+        jal  bracket
+        li   $v0, 10
+        syscall
+bracket: li  $v0, 11
+        li   $a0, '['
+        syscall
+        li   $v0, 8
+        la   $a0, str
+        li   $a1, 16
+        syscall
+        li   $v0, 4
+        syscall
+        li   $v0, 11
+        li   $a0, ']'
+        syscall
+        jr   $ra
+";
+
+#[test]
+fn reads_see_the_end_of_the_input_instead_of_failing() {
+    let path = temp_program("read_until_eof", READ_UNTIL_EOF);
+    // Piped input: `read` returns 0 at the end; read_string then stores "".
+    let out = cli_with_stdin(&["run", &path, "-q"], "ab\ncd");
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(out.stdout, "ab\ncd\n6[][]", "{out:?}");
+
+    // Scripted input behaves the same.
+    let out = cli(&["run", &path, "-q", "--input", "abc\\n"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(out.stdout, "abc\n4[][]", "{out:?}");
+    let out = cli(&["run", &path, "-q", "--input", ""]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(out.stdout, "0[][]", "{out:?}");
 }
 
 #[test]

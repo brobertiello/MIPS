@@ -211,9 +211,12 @@ impl Machine {
         }
     }
 
-    /// Load an assembled program: clear memory, copy text and data, reset the
-    /// registers (`$sp`, `$gp`, Status, PC = entry point), clear console,
-    /// input, history, trace and stats, close files. Breakpoints that no longer
+    /// Load an assembled program: clear memory and reset the MMIO devices,
+    /// copy text and data, reset the registers (`$sp`, `$gp`, Status, PC =
+    /// entry point), clear console, input, history, trace, stats and any
+    /// pending dialog answer, start with fresh syscall state (heap pointer and
+    /// random generators; the generators are seeded from `config.random_seed`
+    /// when they are first used) and close files. Breakpoints that no longer
     /// point at an instruction are dropped. Status becomes `Ready`.
     pub fn load(&mut self, program: Arc<Program>) {
         self.mem.clear();
@@ -293,7 +296,11 @@ impl Machine {
     /// Execute exactly one instruction (recording undo history and trace).
     ///
     /// A pending interrupt is taken instead of executing an instruction (and
-    /// counts as a step of its own).
+    /// counts as a step of its own). A syscall that has to wait for input
+    /// undoes the whole step (including the device tick) and records nothing:
+    /// the machine is exactly as before, except that the status is
+    /// `WaitingForInput`, and the syscall runs again once input arrives.
+    /// Every halt pushes exactly one [`MachineEvent::Halted`].
     pub fn step(&mut self) -> StepOutcome {
         if !matches!(self.status, Status::Ready) {
             return StepOutcome::NotRunnable;
@@ -428,6 +435,21 @@ impl Machine {
     /// waiting on a console read it becomes `Ready` again.
     pub fn push_input(&mut self, text: &str) {
         self.input.push(text);
+        if matches!(&self.status, Status::WaitingForInput(req) if req.is_console()) {
+            self.status = Status::Ready;
+        }
+    }
+
+    /// Declare that no more console input will ever arrive (for batch front
+    /// ends such as the CLI with scripted or piped input). From now on console
+    /// reads use whatever is buffered instead of waiting: a final line without
+    /// `'\n'` counts as a line, `read` on fd 0 returns 0, `read_string` stores
+    /// an empty string and the other reads halt with an "end of input" error
+    /// (see [`FileTable::set_stdin_eof`]). A machine blocked on a console read
+    /// becomes `Ready`, so the read runs again and sees the end of input.
+    /// The flag survives [`Machine::load`] and [`Machine::reset`].
+    pub fn end_input(&mut self) {
+        self.files.set_stdin_eof(true);
         if matches!(&self.status, Status::WaitingForInput(req) if req.is_console()) {
             self.status = Status::Ready;
         }
@@ -723,10 +745,16 @@ impl Machine {
         StepOutcome::Halted
     }
 
-    /// Roll back everything done since the step started, without recording it.
+    /// Roll back everything done since the step started, without recording
+    /// it: the memory/device journal (including the step's device tick), the
+    /// registers (including the Cause mirror), statistics, syscall state,
+    /// console output and consumed input. Nothing is traced or pushed to the
+    /// history and `last_writes` keeps describing the previous step.
     fn abandon_step(&mut self, rec: StepRecord) {
         let undo = self.mem.end_log();
-        self.mem.rollback(undo);
+        if !undo.is_empty() {
+            self.mem.rollback(undo);
+        }
         self.cpu = rec.cpu;
         self.stats = rec.stats;
         // The syscall contract says nothing changes before `NeedsInput`, but
@@ -770,7 +798,11 @@ impl Machine {
                 addr & !3
             )));
         }
-        self.history.push(rec);
+        // A record dropped from a full history (or every record, with
+        // history off) donates its journal buffer to the next step.
+        if let Some(old) = self.history.push(rec) {
+            self.mem.recycle_log(old.mem);
+        }
         self.mem_generation = self.mem.generation();
     }
 

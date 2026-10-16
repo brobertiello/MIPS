@@ -343,8 +343,12 @@ RUN OPTIONS:
     a terminal you type the program's input there; dialog syscalls (50-59) ask
     their questions on standard error and read the answer from the same input:
     answer y/n/c for yes/no/cancel, and type !cancel to press Cancel in an
-    input dialog. File syscalls resolve relative paths against the current
-    directory.
+    input dialog. When the input runs out (end of --input, of a pipe or file,
+    or end-of-file typed at the terminal), reads see the end of the input:
+    read (syscall 14) on fd 0 returns 0, read_string stores an empty string,
+    the other reads stop the program with an \"end of input\" error, and
+    dialogs are cancelled. File syscalls resolve relative paths against the
+    current directory.
 "
     );
     let asm = "\
@@ -363,11 +367,12 @@ EXIT STATUS:
     N     the program finished: exit (syscall 10) gives 0, exit2 (syscall 17)
           gives the value in $a0, running off the end of the program gives 0
     2     the source has assembly errors (all of them are listed)
-    3     runtime error: an exception with no handler, a bad syscall, or the
-          program wanted more input than it was given
+    3     runtime error: an exception with no handler, a bad syscall, or a
+          read after the end of the input
     4     the --max-steps limit was reached (an infinite loop?)
     64    the command line is invalid
     66    the source or input file cannot be read
+    74    writing the output or reading the input failed
 ";
     let title = "mips-cli - assemble and run MIPS32 assembly programs (MARS-compatible)\n\n";
     match topic {

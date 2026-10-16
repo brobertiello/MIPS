@@ -612,7 +612,7 @@ pub(super) static INSTR_DOCS: &[InstrDoc] = &[
         description: "Loads a word like lw and also sets the hidden load-linked flag (LLbit). A later sc (store conditional) succeeds only while the flag is still set, which lets you build atomic read-modify-write sequences.",
         operation: "{rt} = MEM32[{rs} + {imm}]; LLbit = 1",
         example: "retry:  ll   $t0, 0($a0)       # load the counter and set LLbit\n        addi $t0, $t0, 1       # increment it\n        sc   $t0, 0($a0)       # store; $t0 = 1 on success, 0 on failure\n        beq  $t0, $zero, retry # try again if the store failed",
-        notes: "The address must be a multiple of 4 (else AdEL). In this single-processor simulator LLbit is cleared only by an exception, an interrupt or eret between the ll and the sc.",
+        notes: "The address must be a multiple of 4 (else AdEL). In this single-processor simulator LLbit is cleared by an exception, an interrupt or eret between the ll and the sc, and by a successful sc (each ll allows one successful sc).",
     },
     // ---------------------------------------------------------------- stores
     InstrDoc {
@@ -661,7 +661,7 @@ pub(super) static INSTR_DOCS: &[InstrDoc] = &[
         description: "Stores $rt to memory only if the load-linked flag set by an earlier ll is still set, then writes 1 (success) or 0 (failure) into $rt. Used together with ll for atomic updates.",
         operation: "if (LLbit == 1) MEM32[{rs} + {imm}] = {rt}; {rt} = LLbit",
         example: "retry:  ll   $t0, 0($a0)       # load the counter and set LLbit\n        addi $t0, $t0, 1       # increment it\n        sc   $t0, 0($a0)       # store; $t0 = 1 on success, 0 on failure\n        beq  $t0, $zero, retry # try again if the store failed",
-        notes: "The address must be a multiple of 4 (else AdES). LLbit is cleared by exceptions, interrupts and eret. Unlike MARS, where sc always succeeds, the store here needs a preceding ll.",
+        notes: "The address must be a multiple of 4 (else AdES). LLbit is cleared by exceptions, interrupts and eret, and a successful sc consumes it, so a second sc without a new ll fails. Unlike MARS, where sc always succeeds, the store here needs a preceding ll.",
     },
     // ---------------------------------------------------------------- traps
     InstrDoc {

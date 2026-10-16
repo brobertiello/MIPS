@@ -728,3 +728,22 @@ fn examples_assemble() {
     }
     assert!(failures.is_empty(), "{} examples do not assemble:\n\n{}", failures.len(), failures.join("\n\n"));
 }
+
+/// The reference pages describe the rules the CPU actually implements
+/// (DESIGN.md §4.4/§4.5, cross-checked against `cpu::exec`).
+#[test]
+fn reference_matches_the_implemented_rules() {
+    let text = |op: Op| {
+        let d = instr_doc(op);
+        format!("{} {} {}", d.description, d.operation, d.notes)
+    };
+    assert!(text(Op::Sc).contains("successful sc consumes it"), "{}", text(Op::Sc));
+    assert!(text(Op::Ll).contains("by a successful sc"), "{}", text(Op::Ll));
+    assert!(text(Op::CvtWS).contains("toward zero") && text(Op::CvtWD).contains("toward zero"));
+    assert!(text(Op::RoundWS).contains("ties to even") && text(Op::RoundWD).contains("ties to even"));
+    assert!(text(Op::Mtc0).contains("only bits 8 and 9 of Cause"), "{}", text(Op::Mtc0));
+    assert!(text(Op::Div).contains("unchanged if") && text(Op::Divu).contains("unchanged if"));
+    for op in [Op::Jal, Op::Jalr, Op::Bltzal, Op::Bgezal] {
+        assert!(text(op).contains("PC + 4") && text(op).contains("PC + 8"), "{}", text(op));
+    }
+}

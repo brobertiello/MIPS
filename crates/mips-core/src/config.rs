@@ -48,3 +48,19 @@ impl Default for MachineConfig {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The defaults documented in DESIGN.md (§4.7 and the MARS defaults).
+    #[test]
+    fn defaults() {
+        let c = MachineConfig::default();
+        assert!(!c.delay_slots && c.start_at_main && !c.self_modifying_code);
+        assert_eq!(c.history_limit, 50_000);
+        assert_eq!(c.trace_capacity, 512);
+        assert!(c.file_io && c.echo_input);
+        assert_eq!((c.random_seed, c.working_dir), (None, None));
+    }
+}

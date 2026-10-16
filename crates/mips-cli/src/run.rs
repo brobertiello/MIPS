@@ -25,7 +25,9 @@ pub enum Finish {
     Halted(Halt),
     /// `--max-steps` instructions executed without halting.
     StepLimit,
-    /// The program wants input that the input source no longer has.
+    /// The program still waits for console input after the simulator was told
+    /// that the input has ended (a safety net: the read syscalls handle the
+    /// end of input themselves, see `Machine::end_input`).
     InputEnded(IoRequest),
     /// The runner itself failed (writing output, reading input, ...).
     Failed(String),
@@ -194,7 +196,7 @@ impl Runner<'_> {
             return Ok(());
         }
         let mut out = std::io::stdout().lock();
-        out.write_all(text[self.printed..].as_bytes())
+        out.write_all(&text.as_bytes()[self.printed..])
             .and_then(|_| out.flush())
             .map_err(|e| Finish::Failed(format!("cannot write to standard output: {e}")))?;
         self.printed = text.len();
@@ -246,6 +248,17 @@ impl Runner<'_> {
                     self.machine.push_input(&line);
                     Ok(())
                 }
+                // The input source is exhausted and can never deliver more
+                // (scripted text, a pipe or a file, or end-of-file typed at a
+                // terminal): tell the simulator, so the read runs again and
+                // sees the end of input. `read` on fd 0 then returns 0,
+                // read_string stores "", and the other reads stop the program
+                // with an "end of input" runtime error instead of blocking.
+                None if !self.machine.files.stdin_eof() => {
+                    self.machine.end_input();
+                    Ok(())
+                }
+                // Already at end of input and still asked: give up.
                 None => Err(Finish::InputEnded(request)),
             };
         }

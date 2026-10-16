@@ -128,7 +128,10 @@ Entry = `Program::entry_point(config.start_at_main)`.
 ### 4.2 Fetch
 * PC not word-aligned or below `0x00400000` → AdEL exception (BadVAddr = PC).
 * An address is *executable* if the program has a `TextEntry` there, or
-  self-modifying code is on and the memory page is mapped.
+  self-modifying code is on and the word there is non-zero (an all-zero word
+  outside the program counts as never written, so execution still drops off
+  the end). Without self-modifying code, instructions come from a decode
+  cache that is refreshed when memory is edited from outside (debugger pokes).
 * If not executable: if PC equals the end of the user text (one past the last
   `.text` word; or `TEXT_BASE` for an empty program) → `Halt::DroppedOff`;
   otherwise halt with a runtime error "attempt to execute non-instruction at 0x…"
@@ -167,13 +170,19 @@ The CPU keeps `pc` and `npc` (address after `pc`).
   **little-endian** MIPS32 definitions (so `ulw $t0, 0(a)` = `lwr $t0,0(a)` +
   `lwl $t0,3(a)`).
 * `ll` loads and sets `ll_bit`; `sc` stores only if `ll_bit` is set and writes 1
-  to `rt` on success, else 0. Exceptions and `eret` clear `ll_bit`.
+  to `rt` on success, else 0. A successful `sc` consumes the link (clears
+  `ll_bit`), so a second `sc` without a new `ll` fails; a failing `sc` still
+  checks alignment (AdES). Exceptions, interrupts and `eret` clear `ll_bit`.
+  (MARS has no link bit: its `sc` always succeeds.)
 * Traps (`teq` … `tnei`): condition true → Trap exception.
 * `break` → Breakpoint exception (message "break instruction executed (code N)").
 * `syscall` → `syscalls::handle` (see §6); syscall errors always halt.
 * `mfc0 rt, $n`: read CP0 reg n (unmodelled regs read 0). `mtc0 rt, $n`: write
   Status (12), EPC (14) fully; Cause (13) only bits 8–9 (software interrupts);
-  BadVAddr (8) is read-only; other numbers are ignored.
+  BadVAddr (8) is read-only; other numbers are ignored. The software bits are
+  latched in `cpu.cp0[22]` (CP0 22 is implementation-dependent and otherwise
+  unmodelled: programs read it as 0 and cannot write it), so undo restores
+  them with the rest of `CpuState`.
 * `eret`: `pc = EPC`, `npc = EPC+4`, clear Status.EXL and `ll_bit`. No delay slot.
 
 ### 4.5 FPU
@@ -181,6 +190,8 @@ The CPU keeps `pc` and `npc` (address after `pc`).
   pairs, low word in the even register. A double operand naming an odd
   register (only possible via raw `.word`) → Reserved Instruction.
 * `round.w` rounds half to even; `trunc.w` toward zero; `ceil.w`; `floor.w`.
+  `cvt.w.s`/`cvt.w.d` truncate toward zero, as MARS does (Java `(int)` cast;
+  real MIPS would use the FCSR rounding mode, which is not modelled).
   `cvt.w.*`/`round.w.*` etc. with NaN, ±∞ or out-of-range results produce
   `0x7fffffff` (MIPS default "invalid" result).
 * `c.eq/c.lt/c.le.{s,d} cc, fs, ft` set flag `cc` (false if either is NaN).
@@ -205,31 +216,56 @@ When an instruction raises an exception (an `Exception` value, see
 
 **Interrupts.** Before each step, Cause.IP7..2 (bits 10..15) and the
 keyboard/display bits (8, 9) mirror `mem.devices.interrupt_lines()`
-(software bits 8–9 written by `mtc0` are ORed in). If a handler exists,
+(software bits 8–9 latched by `mtc0` in `cp0[22]` are ORed in). If a handler exists,
 Status.IE = 1, Status.EXL = 0 and `(Cause.IP & Status.IM) != 0`, the step
 takes the interrupt instead of executing an instruction: ExcCode = 0, EPC =
 `pc` (BD rules as above), EXL = 1, `pc = 0x80000180`; `stats.interrupts += 1`;
 returns `ExceptionTaken(Interrupt)`. Without a handler interrupts are ignored.
 
 ### 4.7 Stepping, undo and run (Machine API in machine.rs)
+* `load(program)` / `reset()`: clear memory and reset the devices, copy text
+  and data, `CpuState::reset(entry)`, fresh `SysState` (heap pointer, no
+  random generators; generators are seeded from `config.random_seed` on first
+  use, else from the clock, so unseeded runs differ), `files.close_all()`,
+  clear console, input, history, trace, stats, `last_writes` and
+  `dialog_response`; status `Ready`. Breakpoints are kept (those no longer on
+  an instruction are dropped). `delay_slots`/`start_at_main` take effect here.
 * `step()`: if not `Ready` → `NotRunnable`. Otherwise: snapshot a
   `StepRecord { cpu, stats, status }`, `mem.begin_log()`, tick devices,
   check interrupts, fetch/decode/execute, `mem.end_log()` into the record,
   update `last_writes` (byte addresses), push an `ExecRecord` to the trace
   (instructions only, not interrupts), update `stats`, push the record to
-  history (if `history_limit > 0`). A syscall that returns `NeedsInput` leaves
-  every register and PC unchanged, sets `Status::WaitingForInput(req)`, records
-  nothing and returns `NeedsInput`.
+  history (if `history_limit > 0`). A syscall that returns `NeedsInput` rolls
+  the step back completely (`mem.end_log()` + `Memory::rollback`, which also
+  undoes the step's device tick; registers incl. the Cause mirror, stats,
+  console, input), sets `Status::WaitingForInput(req)`, records nothing
+  (trace, history and `last_writes` unchanged) and returns `NeedsInput`; the
+  syscall runs again, with a new tick, once input arrives, so the result is
+  identical to having had the input buffered from the start.
+* Halts: every halt (exit, exit2, dropping off, unhandled exception or
+  reserved instruction, syscall error, fetch error, non-instruction) pushes
+  exactly one `MachineEvent::Halted`. Halts that execute nothing (dropping
+  off, non-instruction, fetch error without handler) are rolled back like a
+  blocked syscall and not recorded, so the next step-back also undoes the
+  last executed instruction.
 * `step_back()`: pop a record and restore CPU, stats, status, memory/devices
   (`Memory::rollback`), syscall state, console length, push consumed input
-  back (`InputBuffer::unread`), pop the trace entry. Works from `Halted` too.
+  back (`InputBuffer::unread`), pop the trace entry, clear `dialog_response`.
+  Works from `Halted` and from `WaitingForInput` (it undoes the step before
+  the blocked one; status becomes what it was then, i.e. `Ready`).
 * `run(n)`: repeat `step()` up to `n` times; before each step except the
   first, stop with `Breakpoint(pc)` if `pc` has a breakpoint. Return the first
   non-`Executed`/`ExceptionTaken` outcome mapped to `RunOutcome`.
 * `push_input(text)`: append to `input`; if waiting on a console read, become
   `Ready`. `respond_dialog(r)`: store in `dialog_response`, become `Ready`.
+  `end_input()`: `files.set_stdin_eof(true)` (no more input will arrive, see
+  §6) and, if waiting on a console read, become `Ready`; batch front ends
+  (the CLI) call it when their input is exhausted.
+* Defaults (`MachineConfig`): `history_limit` 50,000 steps (~620 bytes each,
+  ≈30 MB; 0 disables undo), `trace_capacity` 512.
 * Performance target: ≥ 5 million simple instructions/second in release
-  builds with history on.
+  builds with history on (`cargo test --release -p mips-core --lib --
+  --ignored --nocapture benchmark`).
 
 ---
 
@@ -244,8 +280,13 @@ a bad statement), sorted by location, each with line and (when possible) column.
 ### 5.1 Lexical
 * Comments start with `#`. Statements end at end of line (no `;` separators).
 * Labels: `name:` (identifier `[A-Za-z_.$][A-Za-z0-9_.$]*`, case-sensitive),
-  several per line allowed, may stand alone on a line. A label may not be a
-  register or an instruction/pseudo mnemonic or directive. Duplicates → error.
+  several per line allowed, may stand alone on a line. A label may start with
+  `$` if it is not a register name (operands then refer to it by that name).
+  A label may not be a register, an instruction/pseudo mnemonic (compared
+  case-insensitively, so `Add:` is rejected too), a directive or an `.eqv`
+  name. Duplicates → error.
+* Like MARS, commas between operands may be omitted where unambiguous
+  (`add $t0 $t1 $t2`, `.word 1 2 3`).
 * Mnemonics and directives are case-insensitive. Registers: see
   `isa::registers::parse_gpr/parse_fpr/parse_cp0` (`$` required).
 * Integers: decimal, `0x` hex, `0b` binary, leading `-`/`+`; character
@@ -272,9 +313,9 @@ a bad statement), sorted by location, each with line and (when possible) column.
 | `.ascii "s", …` | bytes, no terminator |
 | `.asciiz "s", …` | bytes + NUL after each string |
 | `.space n` | n zero bytes |
-| `.align n` | align to 2ⁿ (n = 0..3). `.align 0` turns off automatic alignment until the next segment directive |
+| `.align n` | align to 2ⁿ (n = 0..3). `.align 0` turns off automatic alignment until the next segment directive. In `.text`/`.ktext` the padding is `nop` words (`TextEntry`s with word 0) |
 | `.globl sym, …` / `.global` | mark global (warn if never defined) |
-| `.extern sym size` | reserve `size` bytes in `.extern` (word aligned, from `0x10000000`) and define `sym` |
+| `.extern sym size` | reserve `size` bytes (≥ 1) in `.extern` (word aligned, from `0x10000000`; error when the 64 KiB area is full) and define `sym` as a **global** label |
 | `.eqv NAME text` | token substitution of `NAME` by `text` from here on (redefinition → error) |
 | `.macro name [(]%a, %b[)]` … `.end_macro` | macro definition (see 5.4) |
 | `.include "file"` | insert file contents (path relative to the including file / `base_dir`) |
@@ -286,7 +327,13 @@ In `.text`/`.ktext` only instructions and `.word` (raw instruction words,
 emitted as `TextEntry`s) are allowed; other data directives there → error.
 Instructions in a data segment → error. Unknown directive → error.
 `.ent`, `.end`, `.frame`, `.mask`, `.fmask`, `.type`, `.size`, `.section`
-→ ignored with a warning.
+→ ignored with a warning; they are listed by `ignored_directive_names()`, not
+by `directive_names()`.
+
+**Limits** (exceeding one is an error, so runaway macros or huge programs
+cannot hang the app): macro nesting depth 32; at most 250,000 lines produced
+by all macro expansions together; at most 64 MiB of initialised data
+(`.space` does not count) and 4 MiB of code per program.
 
 ### 5.3 Real instructions
 Operands follow `isa::Syntax` for each op. Immediate ranges: `ImmKind::Signed`
@@ -302,7 +349,8 @@ instructions are disabled):
 `c.eq.s $fs, $ft` etc. (cc 0), `movf $rd, $rs` / `movt` (cc 0),
 `movf.s $fd, $fs` etc. (cc 0), `syscall`/`break` without code,
 `lw $t0, ($t1)` (offset 0), `lw $t0, 8` (absolute address that fits 16 bits:
-base `$zero`).
+base `$zero`). `nop` is also accepted with pseudo-instructions off: it is the
+word 0 (`sll $zero, $zero, 0`), a basic instruction in MARS.
 
 ### 5.4 Macros
 MARS semantics. `.macro name` (no params), `.macro name(%a, %b)` or
@@ -376,8 +424,8 @@ an expansion is followed by a `nop`, and offsets account for it.
 | `mfc1.d $rt, $fs` / `mtc1.d` | `mfc1 $rt, $fs` + `mfc1 $rt+1, $fs+1` (fs even) |
 
 `pseudo_mnemonics()` must list exactly the pseudo mnemonics accepted. With
-`allow_pseudo = false`, any pseudo-instruction or extended form → error
-"pseudo-instruction … not allowed (enable in settings)".
+`allow_pseudo = false`, any pseudo-instruction or extended form except `nop`
+→ error "pseudo-instruction … not allowed (enable in settings)".
 
 ### 5.6 Output
 `Program` (program.rs): `files[0]` is the main file; `text` sorted by address,
@@ -386,6 +434,12 @@ comment removed, whitespace collapsed, operands separated by `", "`, after
 `.eqv`/macro substitution) and `expansion_index/len`; `data` chunks;
 `symbols` sorted by address then name (labels only, including `.extern`);
 `diagnostics` = warnings.
+
+`assemble(src, opts)` returns the `Program` or every diagnostic (errors and
+warnings, sorted by location). `assemble_report(src, opts)` returns an
+`AsmReport { program: Option<Program>, diagnostics, files }`: the same, plus
+the source-file list (index = `SourceLoc::file`) even when assembly failed,
+so front ends can name `.include`d files in error messages.
 
 ---
 
@@ -408,19 +462,19 @@ needs input must return `NeedsInput(req)` **before changing anything**.
 | 6 | read_float | read a line → `$f0` |
 | 7 | read_double | read a line → `$f0/$f1` |
 | 8 | read_string | `$a0` buffer, `$a1` = n: consume one line; store at most n−1 chars, including the `'\n'` if it fits, then NUL. n = 1 → only NUL; n < 1 → nothing |
-| 9 | sbrk | `$a0` bytes (≥ 0, else error) → `$v0` = old heap pointer; heap pointer advances by `$a0` rounded up to a multiple of 4 |
+| 9 | sbrk | `$a0` bytes (≥ 0, else error) → `$v0` = old heap pointer; heap pointer advances by `$a0` rounded up to a multiple of 4 (error if it would pass the stack region, `HEAP_LIMIT`) |
 | 10 | exit | `Exit(0)` |
 | 11 | print_char | low byte of `$a0` |
 | 12 | read_char | next input char → `$v0` (request `ReadChar`) |
-| 13 | open | `$a0` path, `$a1` flags (0 read, 1 write/create/truncate, 9 append/create) → fd ≥ 3 or −1. Relative paths resolve against `config.working_dir`. `config.file_io = false` → −1 |
-| 14 | read | `$a0` fd, `$a1` buf, `$a2` max → bytes read, 0 at EOF, −1 on error. fd 0 reads console input (`ReadFile`) |
-| 15 | write | `$a0` fd, `$a1` buf, `$a2` len → bytes written or −1; fd 1 and 2 print to the console |
+| 13 | open | `$a0` path, `$a1` flags (0 read, 1 write/create/truncate, 9 append/create) → fd ≥ 3 or −1 (at most 29 files open). Relative paths resolve against `config.working_dir`. `config.file_io = false` → −1 |
+| 14 | read | `$a0` fd, `$a1` buf, `$a2` max → bytes read, 0 at EOF, −1 on error. fd 0 reads console input up to and including `'\n'` or `max` bytes (`ReadFile`) |
+| 15 | write | `$a0` fd, `$a1` buf, `$a2` len (≤ 16 MiB, else error) → bytes written or −1; fd 1 and 2 print to the console |
 | 16 | close | `$a0` fd |
 | 17 | exit2 | `Exit($a0)` |
 | 30 | time | ms since Unix epoch: low word → `$a0`, high → `$a1` |
 | 31 | midi out | no sound; returns immediately |
 | 32 | sleep | `Sleep($a0 ms)` |
-| 33 | midi out sync | `Sleep($a1 ms)` (duration) |
+| 33 | midi out sync | no sound; `Sleep($a1 ms)` (duration; 1000 ms when negative, as MARS) |
 | 34 | print hex | `$a0` as `0x%08x` |
 | 35 | print binary | `$a0` as 32 binary digits |
 | 36 | print unsigned | `$a0` as unsigned decimal |
@@ -438,9 +492,21 @@ needs input must return `NeedsInput(req)` **before changing anything**.
 | 56–59 | MessageDialogInt/Float/Double/String | `$a0` msg + value in `$a1` (int) / `$f12` (float) / `$f12` (double) / `$a1` (string address) |
 
 Anything else → error "invalid or unimplemented syscall service N".
-Random generators: one per id, independent, seeded from `config.random_seed`
-(mixed with the id) or the clock; implemented with a small std-only PRNG
-(e.g. xoshiro/SplitMix64) held in `SysState` so undo restores them.
+Random generators: one per id, independent, a bit-exact `java.util.Random`
+(48-bit LCG) so a program seeded with syscall 40 prints the same numbers as
+in MARS. An unseeded generator is seeded on first use from
+`config.random_seed` (mixed with the id) or, without a seed, from clock
+entropy captured when the `SysState` was created (each load/reset). They are
+held in `SysState` so undo restores them.
+
+File-syscall failures return −1 (as MARS) and push a `MachineEvent::Info`
+explaining why; file effects are not undoable.
+
+**End of input** (`FileTable::set_stdin_eof(true)`, normally via
+`Machine::end_input()`; the GUI never sets it): console reads no longer wait.
+A final line without `'\n'` counts as a line; `read` on fd 0 returns 0;
+`read_string` stores an empty string; `read_int`/`read_float`/`read_double`/
+`read_char` halt with "…: end of input reached (no more input to read)".
 
 **Java-style float text** (`2`/`3`/`57`/`58`): NaN → `NaN`, ±∞ → `Infinity`
 /`-Infinity`; if `1e-3 ≤ |x| < 1e7` print shortest round-trip decimal with
@@ -452,9 +518,12 @@ Zero → `0.0` / `-0.0`.
 * `0xffff0000` receiver control: bit 0 ready (read-only), bit 1 interrupt enable (rw).
 * `0xffff0004` receiver data: low byte = key; reading clears ready.
 * `0xffff0008` transmitter control: bit 0 ready (read-only), bit 1 interrupt enable (rw).
-* `0xffff000c` transmitter data: writing the low byte appends that char to the
-  display (`'\x0c'` form feed clears it) and makes the transmitter not-ready
-  for 5 instructions (ticks).
+* `0xffff000c` transmitter data: writing the low byte appends that char
+  (Latin-1) to the display (`'\x0c'` form feed clears it) and makes the
+  transmitter not-ready for 5 instructions (ticks). A char written while the
+  transmitter is busy is still shown (MARS would drop the pending one) and
+  restarts the delay. The display keeps the most recent text only (at most
+  64 KiB).
 * Typed keys queue (`push_key`); when the receiver is empty, a tick moves the
   next queued key into it and sets ready.
 * `interrupt_lines()`: bit 8 while (rx ready && rx IE); bit 9 when the
@@ -670,9 +739,15 @@ Keyboard & Display.
   expansions, exceptions/handlers, delay slots, undo round-trips: run N
   steps, step back N, state equals the initial state).
 * `mips-cli`: `mips-cli run <file.asm> [--delay-slots] [--no-main]
-  [--max-steps N (default 50_000_000)] [--input TEXT] [--seed N] [--regs]
-  [--stats] [--trace] [--self-modifying] [--no-pseudo]`; console output to
-  stdout, input from `--input` or stdin, dialogs on stdin/stderr; exit code =
-  program exit code, 2 assembly error, 3 runtime error, 4 step limit.
-  `mips-cli asm <file.asm> [--format hex|bin|listing]` prints machine code.
-  `mips-cli --help`.
+  [--max-steps N (default 50_000_000)] [--input TEXT | --input-file PATH]
+  [--seed N] [--regs] [--stats] [--trace] [--self-modifying] [--no-pseudo]
+  [-q|--quiet]`; console output to stdout, input from `--input`/`--input-file`
+  or stdin, dialogs on stdin/stderr; exit code = program exit code, 2
+  assembly error, 3 runtime error, 4 step limit (64 usage, 66 unreadable
+  file, 74 I/O error). Input is handed to the machine one line at a time
+  (CRLF → LF; a final line without newline gets one); consumed input is echoed
+  into the transcript unless stdin is a terminal. When the input is exhausted
+  the CLI calls `machine.end_input()` (§6 "End of input"), so reads see end of
+  input instead of blocking. Undo history is off (`history_limit: 0`).
+  `mips-cli asm <file.asm> [--format hex|bin|listing] [--delay-slots]
+  [--no-pseudo]` prints machine code. `mips-cli --help`.

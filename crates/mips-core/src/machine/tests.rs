@@ -89,6 +89,90 @@ fn reset_restores_the_loaded_state_and_keeps_breakpoints() {
     assert_eq!(m.breakpoints.iter().copied().collect::<Vec<_>>(), vec![at(3)]);
 }
 
+/// Allocates heap, draws a random number into `$s0`, opens a file for
+/// writing (path in .data), prints to the display, then blocks in read_int.
+fn stateful_program(path: &str) -> Program {
+    let mut name = path.as_bytes().to_vec();
+    name.push(0);
+    ProgramBuilder::new(code![
+        ri(Addiu, A0, ZERO, 64),
+        ri(Addiu, V0, ZERO, 9),
+        syscall(), // sbrk 64
+        ri(Addiu, A0, ZERO, 3),
+        ri(Addiu, V0, ZERO, 41),
+        syscall(), // random int from generator 3
+        r3(Addu, S0, A0, ZERO),
+        li(A0, DATA_BASE),
+        ri(Addiu, A1, ZERO, 1),
+        ri(Addiu, V0, ZERO, 13),
+        syscall(), // open for writing
+        li(T0, crate::layout::TRANSMITTER_DATA),
+        ri(Addiu, T1, ZERO, b'Z' as i32),
+        ls(Sw, T1, 0, T0),
+        ri(Addiu, V0, ZERO, 5),
+        syscall(), // read_int: blocks
+    ])
+    .data(DATA_BASE, &name)
+    .build()
+}
+
+/// Asserts that `m` holds a freshly loaded program with nothing left over
+/// from an earlier run.
+fn assert_fresh(m: &Machine) {
+    assert_eq!(m.status, Status::Ready);
+    assert_eq!(m.cpu, CpuState::reset(TEXT_BASE));
+    assert_eq!(m.sys, SysState::new(), "fresh heap pointer and no random generators");
+    assert!(m.sys.generator_ids().is_empty());
+    assert_eq!(m.files.open_count(), 0, "files are closed");
+    assert_eq!(m.dialog_response, None);
+    assert!(m.input.is_empty(), "typed input is discarded");
+    assert_eq!(m.mem.devices, Devices::default(), "devices are reset");
+    assert!(m.console.is_empty() && m.history.is_empty() && m.trace.is_empty() && m.last_writes.is_empty());
+    assert_eq!(m.stats, Stats::default());
+}
+
+#[test]
+fn load_and_reset_start_a_fresh_run() {
+    let path = std::env::temp_dir().join(format!("mips-core-reset-test-{}.txt", std::process::id()));
+    let path_text = path.to_string_lossy().into_owned();
+    let seeded = MachineConfig { random_seed: Some(99), ..MachineConfig::default() };
+    let mut m = machine_with(stateful_program(&path_text), seeded);
+    assert_fresh(&m);
+    assert_eq!(m.run(100), RunOutcome::NeedsInput);
+    let first_random = r(&m, S0);
+    assert_ne!(m.sys, SysState::new());
+    assert_eq!(m.files.open_count(), 1);
+    assert_eq!(m.mem.devices.display_text(), "Z");
+    m.mem.devices.push_key(b'q');
+    m.input.push("12");
+    m.dialog_response = Some(DialogResponse::Ack);
+
+    m.reset();
+    assert_fresh(&m);
+    assert_eq!(m.run(100), RunOutcome::NeedsInput);
+    assert_eq!(r(&m, S0), first_random, "the generators are seeded from config.random_seed again");
+
+    // Loading another program starts fresh as well.
+    m.dialog_response = Some(DialogResponse::Ack);
+    m.input.push("7\n");
+    m.load(Arc::new(stateful_program(&path_text)));
+    assert_fresh(&m);
+    assert_eq!(m.run(100), RunOutcome::NeedsInput);
+    assert_eq!(r(&m, S0), first_random);
+
+    // Without a seed every run draws new numbers.
+    let mut m = machine(stateful_program(&path_text));
+    assert_eq!(m.run(100), RunOutcome::NeedsInput);
+    let unseeded = r(&m, S0);
+    m.reset();
+    assert_fresh(&m);
+    assert_eq!(m.run(100), RunOutcome::NeedsInput);
+    assert_ne!(r(&m, S0), unseeded, "a reset re-seeds unseeded generators from the clock");
+    m.unload();
+    assert_eq!(m.files.open_count(), 0);
+    let _ = std::fs::remove_file(&path);
+}
+
 #[test]
 fn unload_returns_to_idle() {
     let mut m = machine(ProgramBuilder::new(code![nop()]).build());
@@ -468,6 +552,96 @@ fn syscall_errors_halt_and_are_undoable() {
     assert_eq!(m.status, Status::Ready);
     assert_eq!(m.cpu.pc, at(2));
     assert_eq!(m.stats.syscalls, 0);
+}
+
+/// A named program and a check of the halt it must end with.
+type HaltCase = (&'static str, Program, fn(&Halt) -> bool);
+
+/// Every way a program can halt, with the halt it produces.
+fn halting_programs() -> Vec<HaltCase> {
+    vec![
+        ("exit", ProgramBuilder::new(code![ri(Addiu, V0, ZERO, 10), syscall(), nop()]).build(), |h| {
+            *h == Halt::Exited { code: 0 }
+        }),
+        (
+            "exit2",
+            ProgramBuilder::new(code![ri(Addiu, A0, ZERO, 7), ri(Addiu, V0, ZERO, 17), syscall(), nop()]).build(),
+            |h| *h == Halt::Exited { code: 7 },
+        ),
+        ("dropped off", ProgramBuilder::new(code![nop(), nop()]).build(), |h| *h == Halt::DroppedOff { pc: at(2) }),
+        (
+            "unhandled exception",
+            ProgramBuilder::new(code![li(T0, 0x7FFF_FFFF), r3(Add, T1, T0, T0)]).build(),
+            |h| matches!(h, Halt::Error(e) if e.cause == Some(ExceptionCause::Overflow)),
+        ),
+        (
+            "reserved instruction",
+            ProgramBuilder::new(code![nop(), 0xFC00_0000]).build(),
+            |h| matches!(h, Halt::Error(e) if e.cause == Some(ExceptionCause::ReservedInstruction)),
+        ),
+        (
+            "syscall error",
+            ProgramBuilder::new(code![li(V0, 9999), syscall()]).handler(skip_handler()).build(),
+            |h| matches!(h, Halt::Error(e) if e.cause == Some(ExceptionCause::Syscall)),
+        ),
+        (
+            "fetch error (out of range)",
+            ProgramBuilder::new(code![rs_only(Jr, ZERO)]).build(),
+            |h| matches!(h, Halt::Error(e) if e.cause == Some(ExceptionCause::AddressLoad) && e.pc == 0),
+        ),
+        (
+            "fetch error (misaligned)",
+            ProgramBuilder::new(code![li(T0, at(4) + 2), rs_only(Jr, T0)]).build(),
+            |h| matches!(h, Halt::Error(e) if e.cause == Some(ExceptionCause::AddressLoad) && e.pc == at(4) + 2),
+        ),
+        (
+            "non-instruction",
+            ProgramBuilder::new(code![li(T0, DATA_BASE), rs_only(Jr, T0)]).handler(skip_handler()).build(),
+            |h| matches!(h, Halt::Error(e) if e.cause.is_none() && e.pc == DATA_BASE),
+        ),
+    ]
+}
+
+fn halted_events(m: &mut Machine) -> Vec<Halt> {
+    m.drain_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            MachineEvent::Halted(h) => Some(h),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn every_halt_pushes_exactly_one_halted_event() {
+    for (name, program, expected) in halting_programs() {
+        // Through run().
+        let mut m = machine(program.clone());
+        assert_eq!(m.run(100), RunOutcome::Halted, "{name}");
+        let Status::Halted(halt) = m.status.clone() else { panic!("{name}: {:?}", m.status) };
+        assert!(expected(&halt), "{name}: {halt:?}");
+        assert_eq!(halted_events(&mut m), vec![halt.clone()], "{name}");
+        assert_eq!(m.step(), StepOutcome::NotRunnable, "{name}");
+        assert_eq!(m.run(10), RunOutcome::NotRunnable, "{name}");
+        assert!(halted_events(&mut m).is_empty(), "{name}: halted again");
+
+        // Through step(), and again after stepping back over the halt.
+        let mut m = machine(program);
+        let mut halts = 0;
+        for _ in 0..100 {
+            match m.step() {
+                StepOutcome::Halted => halts += 1,
+                StepOutcome::NotRunnable => break,
+                _ => {}
+            }
+        }
+        assert_eq!(halts, 1, "{name}");
+        assert_eq!(halted_events(&mut m), vec![halt.clone()], "{name}");
+        if m.step_back() {
+            assert_eq!(m.run(100), RunOutcome::Halted, "{name}");
+            assert_eq!(halted_events(&mut m), vec![halt], "{name}: once per halt");
+        }
+    }
 }
 
 // ===================================================================== interrupts
@@ -904,6 +1078,209 @@ fn respond_dialog_resumes_a_dialog() {
     m.status = Status::WaitingForInput(IoRequest::Message { message: "hi".into(), kind: MessageKind::Information });
     m.respond_dialog(DialogResponse::Ack);
     assert!(m.is_runnable());
+}
+
+/// Everything observable about a machine (except memory generations).
+#[derive(Debug, PartialEq)]
+struct State {
+    cpu: CpuState,
+    stats: Stats,
+    status: Status,
+    console: String,
+    input: String,
+    trace: Vec<ExecRecord>,
+    history: usize,
+    devices: Devices,
+    data: Vec<u32>,
+    sys: SysState,
+    last_writes: Vec<u32>,
+    dialog_response: Option<DialogResponse>,
+}
+
+impl State {
+    fn of(m: &Machine) -> Self {
+        State {
+            cpu: m.cpu,
+            stats: m.stats,
+            status: m.status.clone(),
+            console: m.console.text().to_string(),
+            input: m.input.pending(),
+            trace: m.trace.to_vec(),
+            history: m.history.len(),
+            devices: m.mem.devices.clone(),
+            data: (0..8).map(|i| m.mem.peek_u32(DATA_BASE + 4 * i)).collect(),
+            sys: m.sys.clone(),
+            last_writes: m.last_writes.clone(),
+            dialog_response: m.dialog_response.clone(),
+        }
+    }
+}
+
+/// Stores to memory, writes a character to the display right before reading
+/// an integer (so the transmitter counts down busy ticks across the read),
+/// then inspects the transmitter: its ready bit depends on exactly how many
+/// ticks happened.
+fn blocking_read_program() -> Program {
+    ProgramBuilder::new(code![
+        li(T0, crate::layout::TRANSMITTER_DATA), // 0-1
+        li(S1, DATA_BASE),                       // 2-3
+        ri(Addiu, T1, ZERO, b'A' as i32),        // 4
+        ls(Sw, T1, 0, S1),                       // 5
+        ri(Addiu, V0, ZERO, 5),                  // 6
+        ls(Sw, T1, 0, T0),                       // 7: transmitter busy for 5 ticks
+        syscall(),                               // 8: read_int (blocks without input)
+        r3(Addu, S0, V0, ZERO),                  // 9
+        ls(Sw, S0, 4, S1),                       // 10
+        ls(Lw, T2, -4, T0),                      // 11: transmitter control (4th tick since 7)
+    ])
+    .build()
+}
+
+#[test]
+fn a_blocked_read_changes_nothing_and_resumes_like_buffered_input() {
+    // Reference run: the input is there from the start. A key typed just
+    // before the read reaches the receiver on the read's tick.
+    let mut buffered = machine(blocking_read_program());
+    buffered.push_input("42\n");
+    step_n(&mut buffered, 8);
+    buffered.mem.devices.push_key(b'k');
+    assert_eq!(buffered.run(100), RunOutcome::Halted);
+
+    // Same program, but the read blocks first.
+    let mut m = machine(blocking_read_program());
+    step_n(&mut m, 8);
+    m.mem.devices.push_key(b'k');
+    assert!(m.mem.devices.needs_tick(), "the blocked step ticks the devices");
+    let before = State::of(&m);
+    let events = m.events.len();
+    assert_eq!(m.step(), StepOutcome::NeedsInput);
+    let mut blocked = State::of(&m);
+    assert_eq!(blocked.status, Status::WaitingForInput(IoRequest::ReadInt));
+    blocked.status = Status::Ready;
+    assert_eq!(blocked, before, "registers, memory, devices, stats, trace, history and console are unchanged");
+    assert_eq!(m.events.len(), events);
+    assert_eq!(m.mem.devices.transmitter_busy_ticks(), 5, "the blocked step's tick was undone");
+    assert_eq!(m.mem.devices.queued_keys(), b"k", "the key delivered by that tick is queued again");
+    assert!(!m.mem.devices.receiver_ready());
+    assert_eq!(m.step(), StepOutcome::NotRunnable);
+    assert_eq!(m.run(10), RunOutcome::NotRunnable);
+
+    m.push_input("42\n");
+    assert_eq!(m.run(100), RunOutcome::Halted);
+    assert_eq!(State::of(&m), State::of(&buffered));
+    assert_eq!(r(&m, S0), 42);
+    assert_eq!(r(&m, T2), 0, "the transmitter is still busy: exactly 4 ticks since the write");
+    assert_eq!(m.mem.devices.transmitter_busy_ticks(), 1);
+    assert_eq!(m.mem.peek_u32(DATA_BASE + 4), 42);
+    assert!(m.mem.devices.receiver_ready());
+}
+
+#[test]
+fn a_blocked_dialog_changes_nothing() {
+    let mut m = machine(
+        ProgramBuilder::new(code![
+            li(S1, DATA_BASE),
+            r3(Addu, A0, S1, ZERO),
+            ri(Addiu, V0, ZERO, 50),
+            syscall(), // 4: ConfirmDialog
+            ls(Sw, A0, 0, S1),
+        ])
+        .data(DATA_BASE, b"Sure?\0")
+        .build(),
+    );
+    step_n(&mut m, 4);
+    let before = State::of(&m);
+    assert_eq!(m.step(), StepOutcome::NeedsInput);
+    assert_eq!(m.pending_request(), Some(&IoRequest::Confirm { message: "Sure?".into() }));
+    let mut blocked = State::of(&m);
+    blocked.status = Status::Ready;
+    assert_eq!(blocked, before);
+    m.respond_dialog(DialogResponse::Confirm(ConfirmChoice::Cancel));
+    assert_eq!(m.run(10), RunOutcome::Halted);
+    assert_eq!(m.mem.peek_u32(DATA_BASE), 2, "Cancel = 2");
+}
+
+#[test]
+fn step_back_works_while_waiting_for_input() {
+    let mut m = machine(
+        ProgramBuilder::new(code![
+            ri(Addiu, T0, ZERO, 3),
+            ri(Addiu, V0, ZERO, 5),
+            syscall(), // 2: read_int
+            r3(Addu, S0, V0, T0),
+        ])
+        .build(),
+    );
+    assert_eq!(m.run(100), RunOutcome::NeedsInput);
+    assert_eq!(m.status, Status::WaitingForInput(IoRequest::ReadInt));
+    assert_eq!((m.cpu.pc, m.history.len()), (at(2), 2));
+
+    // Undo the instruction before the read; the machine is Ready, as it was
+    // before that instruction.
+    assert!(m.step_back());
+    assert_eq!(m.status, Status::Ready);
+    assert_eq!((m.cpu.pc, r(&m, V0), r(&m, T0)), (at(1), 0, 3));
+    assert_eq!((m.stats.instructions, m.trace.len(), m.history.len()), (1, 1, 1));
+
+    // Forward again: the read blocks again, then completes with input.
+    assert_eq!(m.step(), StepOutcome::Executed);
+    assert_eq!(m.step(), StepOutcome::NeedsInput);
+    m.push_input("4\n");
+    assert_eq!(m.run(100), RunOutcome::Halted);
+    assert_eq!(r(&m, S0), 7);
+
+    // Blocked on the very first instruction: nothing to undo, still waiting.
+    let mut m = machine(ProgramBuilder::new(code![syscall()]).build());
+    m.cpu.set_reg(V0 as usize, 12);
+    assert_eq!(m.run(10), RunOutcome::NeedsInput);
+    assert!(!m.step_back());
+    assert_eq!(m.status, Status::WaitingForInput(IoRequest::ReadChar));
+
+    // Waiting for a dialog: step back also forgets a pending answer.
+    let mut m = machine(ProgramBuilder::new(code![li(A0, DATA_BASE), ri(Addiu, V0, ZERO, 55), syscall()]).build());
+    assert_eq!(m.run(10), RunOutcome::NeedsInput);
+    assert!(matches!(m.status, Status::WaitingForInput(IoRequest::Message { .. })));
+    m.dialog_response = Some(DialogResponse::Ack);
+    assert!(m.step_back());
+    assert_eq!((m.status.clone(), m.cpu.pc, m.dialog_response.clone()), (Status::Ready, at(2), None));
+}
+
+#[test]
+fn end_input_lets_blocked_reads_finish() {
+    // read_string, then read_int: a final line without '\n' is accepted, and
+    // the read after it fails instead of blocking.
+    let program = || {
+        ProgramBuilder::new(code![
+            li(A0, DATA_BASE),
+            ri(Addiu, A1, ZERO, 16),
+            ri(Addiu, V0, ZERO, 8),
+            syscall(), // 4: read_string
+            ri(Addiu, V0, ZERO, 5),
+            syscall(), // 6: read_int
+        ])
+        .build()
+    };
+    let mut m = machine(program());
+    m.push_input("Ada");
+    assert_eq!(m.run(100), RunOutcome::NeedsInput, "an unterminated line is not a line yet");
+    m.end_input();
+    assert!(m.files.stdin_eof());
+    assert!(m.is_runnable());
+    assert_eq!(m.run(100), RunOutcome::Halted);
+    assert_eq!(m.mem.read_cstring(DATA_BASE, 16).unwrap(), b"Ada\n");
+    let e = halt_error(&m);
+    assert_eq!(e.pc, at(6));
+    assert!(e.message.contains("end of input"), "{}", e.message);
+
+    // Ending the input does not answer a dialog, and survives a reset.
+    let mut m = machine(program());
+    m.status = Status::WaitingForInput(IoRequest::Confirm { message: "?".into() });
+    m.end_input();
+    assert!(!m.is_runnable());
+    m.reset();
+    assert!(m.files.stdin_eof());
+    assert_eq!(m.run(100), RunOutcome::Halted, "nothing to read: read_string stores \"\" and read_int fails");
+    assert_eq!(m.mem.read_cstring(DATA_BASE, 16).unwrap(), b"");
 }
 
 #[test]
