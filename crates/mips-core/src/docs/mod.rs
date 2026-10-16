@@ -98,8 +98,24 @@ pub struct RegisterDoc {
     pub number: u32,
     /// What it is conventionally used for.
     pub usage: &'static str,
-    /// Preserved across function calls (callee-saved).
+    /// Whether its value survives a function call: `true` for the
+    /// callee-saved registers (and `$zero`, which never changes). For the
+    /// registers outside the caller/callee-saved convention this alone says
+    /// nothing useful: show [`RegisterDoc::convention`] instead.
     pub preserved: bool,
+}
+
+impl RegisterDoc {
+    /// The register's place in the calling convention: `Some(true)` for a
+    /// callee-saved register (a function that changes it must restore it),
+    /// `Some(false)` for a caller-saved one (any call may change it), and
+    /// `None` for registers the convention says nothing about: `$zero` (a
+    /// constant), `$k0`/`$k1` (exception handlers may change them at any
+    /// moment), `pc` and the coprocessor-0 registers. Views should show no
+    /// "preserved" verdict for `None`.
+    pub fn convention(&self) -> Option<bool> {
+        if registers::outside_convention(self.name) { None } else { Some(self.preserved) }
+    }
 }
 
 /// A tutorial / concept page.

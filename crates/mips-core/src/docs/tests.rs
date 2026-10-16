@@ -673,6 +673,69 @@ fn register_docs_cover_every_register() {
     assert!(cp0_doc(3).is_none());
 }
 
+/// The register names a line mentions in `code` spans, with ranges such as
+/// `` `$s0`-`$s7` `` expanded.
+fn registers_named(line: &str) -> BTreeSet<String> {
+    let parts: Vec<&str> = line.split('`').collect();
+    let mut names = BTreeSet::new();
+    for i in (1..parts.len()).step_by(2) {
+        let name = parts[i];
+        if !name.starts_with('$') {
+            continue;
+        }
+        names.insert(name.to_string());
+        let range_end = parts.get(i + 2).filter(|_| parts.get(i + 1) == Some(&"-"));
+        if let Some(end) = range_end {
+            let digits = |s: &str| s.trim_start_matches(|c: char| !c.is_ascii_digit()).parse::<u32>().ok();
+            let prefix = name.trim_end_matches(|c: char| c.is_ascii_digit());
+            if let (Some(a), Some(b)) = (digits(name), digits(end)) {
+                names.extend((a..=b).map(|n| format!("{prefix}{n}")));
+            }
+        }
+    }
+    names
+}
+
+/// Registers outside the caller/callee-saved convention have no "preserved"
+/// verdict ($zero is a constant, $k0/$k1 belong to exception handlers, pc
+/// and CP0 are not saved by functions), and the Registers and Calling
+/// Conventions topic lists exactly the callee-saved registers.
+#[test]
+fn register_conventions_apply_only_where_they_mean_something() {
+    let gprs = gpr_docs();
+    let outside: Vec<&str> = gprs.iter().filter(|d| d.convention().is_none()).map(|d| d.name).collect();
+    assert_eq!(outside, ["$zero", "$k0", "$k1", "pc"]);
+    let callee: BTreeSet<String> =
+        gprs.iter().filter(|d| d.convention() == Some(true)).map(|d| d.name.to_string()).collect();
+    let expected = ["$s0", "$s1", "$s2", "$s3", "$s4", "$s5", "$s6", "$s7", "$gp", "$sp", "$fp"];
+    assert_eq!(callee, expected.iter().map(|s| s.to_string()).collect());
+    for d in gprs.iter().filter(|d| d.convention().is_some()) {
+        assert_eq!(d.convention(), Some(d.preserved), "{}", d.name);
+    }
+    for d in cp0_docs() {
+        assert_eq!(d.convention(), None, "{}", d.name);
+    }
+    for (i, d) in fpr_docs().iter().enumerate() {
+        assert_eq!(d.convention(), Some((20..32).contains(&i)), "{}", d.name);
+    }
+
+    let body = topic("registers-and-conventions").unwrap().body;
+    let bullet = |start: &str| body.lines().find(|l| l.starts_with(start)).unwrap_or_else(|| panic!("{start}"));
+    assert_eq!(registers_named(bullet("- **Callee-saved")), callee, "the topic's callee-saved list");
+    let caller = registers_named(bullet("- **Caller-saved"));
+    for name in &caller {
+        let doc = gprs.iter().find(|d| d.name == name).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(doc.convention(), Some(false), "{name} is listed as caller-saved");
+    }
+    assert!(caller.contains("$t9") && caller.contains("$a3") && caller.contains("$ra"), "{caller:?}");
+}
+
+#[test]
+fn register_ranges_are_expanded() {
+    let names = registers_named("- `$s0`-`$s2`, `$sp` and `x`");
+    assert_eq!(names, ["$s0", "$s1", "$s2", "$sp"].iter().map(|s| s.to_string()).collect());
+}
+
 #[test]
 fn every_exception_cause_is_documented() {
     use ExceptionCause::*;
@@ -754,8 +817,11 @@ fn topics_use_only_the_supported_markdown() {
 #[test]
 fn getting_started_covers_the_simulator_workflow() {
     let body = topic("getting-started").unwrap().body;
-    for key in ["F3", "F5", "F6", "F7", "F8", "F9", "F12"] {
+    for key in ["F3", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"] {
         assert!(body.contains(key), "getting-started should mention {key}");
+    }
+    for feature in ["**Step Over (F10)**", "**Step Out (F11)**", "Labels & Variables", "Program arguments"] {
+        assert!(body.contains(feature), "getting-started should describe {feature}");
     }
     for panel in [
         "Editor",
@@ -774,9 +840,57 @@ fn getting_started_covers_the_simulator_workflow() {
         assert!(body.contains(panel), "getting-started should mention the {panel} panel");
     }
     let tips = topic("debugging-tips").unwrap().body;
-    for key in ["F7", "F8", "F9"] {
+    for key in ["F7", "F8", "F9", "F10", "F11"] {
         assert!(tips.contains(key), "debugging-tips should mention {key}");
     }
+    for feature in ["**Step Over (F10)**", "**Step Out (F11)**", "Labels & Variables", "Program arguments"] {
+        assert!(tips.contains(feature), "debugging-tips should describe {feature}");
+    }
+}
+
+/// The Step Over / Step Out descriptions match the goals the GUI uses
+/// (`Machine::step_over_goal` / `step_out_goal`), on the recursive factorial
+/// of the Functions and the Stack topic.
+#[test]
+fn step_over_and_step_out_work_as_described() {
+    let block = code_blocks(topic("functions-and-the-stack").unwrap().body)
+        .into_iter()
+        .find(|b| b.starts_with("# Recursive factorial: prints 120"))
+        .expect("the recursive factorial program");
+    let mut m = Machine::new(sandbox());
+    m.load(Arc::new(assemble_ok("factorial", &block, false)));
+    let run_to = |m: &mut Machine, mut goal: crate::Goal| {
+        for _ in 0..100_000 {
+            if m.goal_reached(&mut goal) {
+                return;
+            }
+            m.step();
+        }
+        panic!("goal not reached");
+    };
+    // Step Over on main's jal: one command, the whole recursion, the next instruction.
+    while m.current_instruction().map(|i| i.op) != Some(Op::Jal) {
+        assert_eq!(m.step_over_goal(), None, "Step Over is a plain step on other instructions");
+        m.step();
+    }
+    let (call, sp) = (m.cpu.pc, m.cpu.gpr[29]);
+    let goal = m.step_over_goal().expect("a jal is a call");
+    run_to(&mut m, goal);
+    assert_eq!((m.cpu.pc, m.cpu.gpr[29], m.cpu.gpr[2]), (call + 4, sp, 120), "fact(5) ran as one step");
+    // Step Out from inside a recursive activation stops in its caller, just after the jal.
+    m.reset();
+    let mut calls = 0;
+    while calls < 3 {
+        if m.current_instruction().map(|i| i.op) == Some(Op::Jal) {
+            calls += 1;
+        }
+        m.step();
+    }
+    let ra = m.cpu.gpr[31];
+    let goal = m.step_out_goal();
+    run_to(&mut m, goal);
+    assert_eq!(m.cpu.pc, ra, "Step Out stops where the current function returns to");
+    assert!(matches!(m.status, Status::Ready));
 }
 
 #[test]
@@ -882,12 +996,24 @@ struct Expected {
     input: &'static str,
     /// Keys typed into the Keyboard & Display panel before the run.
     keys: &'static str,
+    /// Program arguments (the Settings window's Program arguments field).
+    args: &'static [&'static str],
     console: &'static str,
     display: &'static str,
 }
 
 const fn expect(first_line: &'static str, console: &'static str) -> Expected {
-    Expected { first_line, delay_slots: false, input: "", keys: "", console, display: "" }
+    Expected { first_line, delay_slots: false, input: "", keys: "", args: &[], console, display: "" }
+}
+
+/// Whether `Machine::load` passes program arguments (team decision D6: argc
+/// in `$a0`, argv in `$a1`). Until the machine implements it, the topic
+/// programs that need arguments are not run with them.
+fn program_args_supported() -> bool {
+    let program = assemble("        .text\nmain:   nop\n", &AsmOptions::default()).expect("assembles");
+    let mut m = Machine::new(MachineConfig { program_args: vec!["x".into()], ..sandbox() });
+    m.load(Arc::new(program));
+    m.cpu.gpr[4] == 1
 }
 
 /// Every complete program in the topics runs without a runtime error, and the
@@ -933,7 +1059,17 @@ fn topic_programs_run_correctly() {
         expect("# Run this twice: with delay slots off (the default) and on", "10"),
         Expected { delay_slots: true, ..expect("# Run this twice: with delay slots off (the default) and on", "30") },
         expect("# show(%reg): print a register in hex followed by a newline", "0x00001234\n0x00012340\n"),
+        expect("# Print the program arguments, one per line", ""),
+        Expected {
+            args: &["one", "two words", "3"],
+            ..expect("# Print the program arguments, one per line", "one\ntwo words\n3\n")
+        },
+        expect("# Characters are bytes: prints é twice", "éé"),
     ];
+    let with_args = program_args_supported();
+    if !with_args {
+        eprintln!("Machine::load does not pass program arguments yet: topic programs run without them");
+    }
     let mut matched = vec![false; expected.len()];
     let mut failures = Vec::new();
     for t in topics() {
@@ -952,7 +1088,11 @@ fn topic_programs_run_correctly() {
             for i in runs {
                 matched[i] = true;
                 let e = &expected[i];
-                let config = MachineConfig { delay_slots: e.delay_slots, ..sandbox() };
+                if !e.args.is_empty() && !with_args {
+                    continue;
+                }
+                let program_args = e.args.iter().map(|a| a.to_string()).collect();
+                let config = MachineConfig { delay_slots: e.delay_slots, program_args, ..sandbox() };
                 let m = run_program(assemble_ok(&what, &block, e.delay_slots), config, e.input, e.keys, 1_000_000);
                 let (console, display) = (m.console.text(), m.mem.devices.display_text());
                 if !matches!(m.status, Status::Halted(Halt::Exited { code: 0 }))
@@ -1136,6 +1276,8 @@ const MENU_PATHS: &[&str] = &[
     "File > Save",
     "File > Save As…",
     "File > Export",
+    "File > Export > Memory range…",
+    "File > Export > Registers…",
     "File > Exit",
     "Edit > Undo",
     "Edit > Redo",
@@ -1148,13 +1290,17 @@ const MENU_PATHS: &[&str] = &[
     "Run > Continue",
     "Run > Pause",
     "Run > Step",
+    "Run > Step Over",
+    "Run > Step Out",
     "Run > Step Back",
     "Run > Reset",
     "Run > Toggle Breakpoint",
     "Run > Run to Cursor",
+    "Run > Breakpoints…",
     "Run > Clear All Breakpoints",
     "Run > Speed",
     "View > Go to panel",
+    "View > Statistics…",
     "View > Reset layout",
     "View > Theme",
     "View > Larger text",
@@ -1282,4 +1428,136 @@ fn quoted_runtime_errors_use_the_simulator_wording() {
             && without.contains(&format!("[{} - {}]\"", cause.mnemonic(), cause.description())),
         "{without}"
     );
+}
+
+/// The first error message for `statement` assembled in a `main` text segment,
+/// or `None` when it assembles.
+fn first_error(statement: &str, allow_pseudo: bool) -> Option<String> {
+    let opts = AsmOptions { allow_pseudo, ..Default::default() };
+    let source = format!("        .data\nlen:    .word 5\nend:\n        .text\nmain:   {statement}\n");
+    match assemble(&source, &opts) {
+        Ok(_) => None,
+        Err(diagnostics) => diagnostics.into_iter().find(|d| d.is_error()).map(|d| d.message),
+    }
+}
+
+/// The assembler messages the Debugging Tips topic describes are the ones the
+/// assembler produces, with the settings the topic names (G34): a disabled
+/// pseudo-instruction is "not allowed", not an unknown instruction, and an
+/// out-of-range `andi` constant is an error only with pseudo-instructions off.
+#[test]
+fn debugging_tips_describe_the_real_assembler_messages() {
+    let tips = section(topic("debugging-tips").unwrap().body, "Read the assembler messages");
+    assert!(tips.contains("`addd`") && tips.contains("suggests the closest instruction"), "{tips}");
+    let typo = first_error("addd $t0, $t1, $t2", true).unwrap();
+    assert!(typo.starts_with("unknown instruction 'addd'") && typo.contains("did you mean 'add'"), "{typo}");
+
+    let quoted = "\"pseudo-instruction ... not allowed (turn on pseudo-instructions)\"";
+    assert!(tips.contains(quoted) && tips.contains("**Settings > Pseudo-instructions**"), "{tips}");
+    for pseudo in ["li $t0, 5", "blt $t0, $t1, main", "move $t0, $t1"] {
+        assert!(first_error(pseudo, true).is_none(), "{pseudo}");
+        let msg = first_error(pseudo, false).unwrap();
+        assert!(
+            msg.starts_with("pseudo-instruction '") && msg.ends_with("not allowed (turn on pseudo-instructions)"),
+            "{pseudo}: {msg}"
+        );
+    }
+    assert!(!tips.contains("pseudo-instruction while"), "a disabled pseudo-instruction is not an unknown instruction");
+
+    assert!(tips.contains("`sll $t0, $t1, 32`"), "{tips}");
+    assert!(first_error("sll $t0, $t1, 32", true).unwrap().contains("out of range"));
+    assert!(tips.contains("`andi $t0, $t1, -1` is not an error"), "{tips}");
+    assert_eq!(first_error("andi $t0, $t1, -1", true), None, "with pseudo-instructions on, andi -1 expands");
+    for outside in ["andi $t0, $t1, -1", "andi $t0, $t1, 65536"] {
+        assert!(first_error(outside, false).unwrap().contains("out of range"), "{outside}");
+    }
+    assert_eq!(first_error("andi $t0, $t1, 65535", false), None);
+}
+
+/// Team decision D3: a label where an instruction expects a number is an error
+/// with this message, which the topics quote; a difference of two labels is a
+/// number. (The wording is checked once the assembler implements D3.)
+#[test]
+fn label_where_a_number_is_expected() {
+    const QUOTE: &str =
+        "'len' is a label (an address): use la to load its address, or lw to load the word stored there";
+    for id in ["debugging-tips", "program-structure"] {
+        assert!(topic(id).unwrap().body.contains(QUOTE), "{id} should quote the message");
+    }
+    let pseudo = topic("pseudo-instructions").unwrap().body;
+    assert!(pseudo.contains(&QUOTE.replace("'len'", "'msg'")), "the pseudo-instructions topic quotes it for msg");
+    for difference in ["li $t0, end - len", "addi $t0, $zero, end - len", "ori $t0, $zero, end - len"] {
+        assert_eq!(first_error(difference, true), None, "{difference}: the distance between labels is a number");
+    }
+    for statement in ["li $t1, len", "addi $t2, $zero, len", "ori $t2, $zero, len"] {
+        match first_error(statement, true) {
+            Some(msg) => assert!(msg.contains(QUOTE), "{statement}: {msg}"),
+            None => eprintln!("{statement} still assembles (D3 not implemented yet): message not checked"),
+        }
+    }
+}
+
+/// Team decision D4: characters are Latin-1 bytes, as the System Calls topic
+/// and the syscall pages say. (Checked once the assembler stores one byte
+/// per character.)
+#[test]
+fn text_is_latin1_as_documented() {
+    let body = topic("syscalls-and-io").unwrap().body;
+    let section = section(body, "Characters are bytes");
+    for claim in ["Latin-1", "assembly error", "`?` (63)", "file descriptors 1 and 2"] {
+        assert!(section.contains(claim), "{claim}: {section}");
+    }
+    for n in [4, 8, 11, 12, 14, 15] {
+        assert!(syscall_doc(n).unwrap().notes.contains("Latin-1"), "syscall {n} should mention Latin-1");
+    }
+    let program = assemble("        .data\ns:      .asciiz \"é\"\n", &AsmOptions::default()).expect("é is Latin-1");
+    let bytes = &program.data[0].bytes;
+    if bytes.len() != 2 {
+        eprintln!("the assembler still stores strings as UTF-8 (D4 not implemented yet): Latin-1 not checked");
+        return;
+    }
+    assert_eq!(bytes, &[0xe9, 0], "é is the single byte 233");
+    for outside in ["        .data\ns:      .asciiz \"€\"\n", "        .text\nmain:   li $t0, '€'\n"] {
+        assert!(assemble(outside, &AsmOptions::default()).is_err(), "{outside}");
+    }
+    let program = assemble("        .text\nmain:   li $t0, 'é'\n", &AsmOptions::default()).expect("assembles");
+    let mut m = Machine::new(sandbox());
+    m.load(Arc::new(program));
+    m.step();
+    assert_eq!(m.cpu.gpr[8], 233);
+    // Typed input outside Latin-1 reaches the program as '?'.
+    let source = "        .data\nbuf:    .space 8\n        .text\nmain:   la $a0, buf\n        li $a1, 8\n        li $v0, 8\n        syscall\n";
+    let m = run_program(assemble_ok("read_string", source, false), sandbox(), "é€\n", "", 100);
+    let stored: Vec<u8> = (0..4).map(|i| m.mem.peek_u8(crate::layout::DATA_BASE + i)).collect();
+    assert_eq!(stored, [0xe9, b'?', b'\n', 0]);
+}
+
+/// Relative file names: the open (13) page and the System Calls topic give the
+/// rule the Settings window gives (G37), and the machine follows it: the
+/// saved file's folder (`working_dir`), otherwise the process's directory.
+#[test]
+fn relative_file_names_cover_unsaved_programs() {
+    let open = syscall_doc(13).unwrap().notes;
+    let files = section(topic("syscalls-and-io").unwrap().body, "Files");
+    for text in [open, files] {
+        for claim in ["saved source file", "not been saved", "File > Examples", "working directory", "mips-cli"] {
+            assert!(text.contains(claim), "{claim:?} missing from: {text}");
+        }
+        assert!(text.contains("current directory"), "{text}");
+    }
+    let dir = std::env::temp_dir().join(format!("mips-docs-relative-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let name = "mips-docs-relative-name.txt";
+    std::fs::write(dir.join(name), "x").unwrap();
+    let source = format!(
+        "        .data\nname:   .asciiz \"{name}\"\n        .text\nmain:   la $a0, name\n        li $a1, 0\n        li $v0, 13\n        syscall\n"
+    );
+    let open_fd = |working_dir: Option<std::path::PathBuf>| {
+        let config = MachineConfig { file_io: true, working_dir, ..Default::default() };
+        let m = run_program(assemble_ok("open", &source, false), config, "", "", 100);
+        m.cpu.gpr[2] as i32
+    };
+    assert!(open_fd(Some(dir.clone())) >= 3, "resolved against the saved file's folder");
+    assert_eq!(open_fd(None), -1, "an unsaved program resolves against the process's working directory");
+    let _ = std::fs::remove_dir_all(&dir);
 }

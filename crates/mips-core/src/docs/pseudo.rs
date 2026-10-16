@@ -61,7 +61,7 @@ pub(super) static PSEUDO_DOCS: &[PseudoDoc] = &[
     PseudoDoc {
         mnemonic: "li",
         syntax: "li $rt, imm",
-        summary: "Load a 32-bit constant into a register",
+        summary: "Load a 32-bit constant into a register (a number: for the address of a label use la)",
         expansion: "# imm in -32768..32767:\naddiu $rt, $zero, imm\n# imm in 32768..65535:\nori $rt, $zero, imm\n# any other 32-bit value:\nlui $at, hi(imm)\nori $rt, $at, lo(imm)",
         example: "li   $t0, 100000       # too big for 16 bits: lui $at, 1 + ori $t0, $at, 0x86a0",
     },

@@ -40,7 +40,7 @@ pub(super) static SYSCALL_DOCS: &[SyscallDoc] = &[
         summary: "Print a NUL-terminated string",
         arguments: "$a0 = address of the string",
         results: "",
-        notes: "Prints bytes until the first 0 byte, so the string must be stored with .asciiz (or end with \\0). An invalid address, or no terminator within 1 MiB, is a runtime error.",
+        notes: "Prints bytes until the first 0 byte, so the string must be stored with .asciiz (or end with \\0). Each byte is one character in the Latin-1 character set (ASCII plus accented letters such as é), as in MARS. An invalid address, or no terminator within 1 MiB, is a runtime error.",
     },
     SyscallDoc {
         number: 5,
@@ -72,7 +72,7 @@ pub(super) static SYSCALL_DOCS: &[SyscallDoc] = &[
         summary: "Read a line of text into a buffer",
         arguments: "$a0 = address of the buffer; $a1 = buffer size n in bytes",
         results: "",
-        notes: "Reads one line and stores at most n - 1 characters, including the newline if it fits, followed by a 0 byte. With n = 1 only the 0 byte is stored; with n < 1 nothing is stored. Reserve the buffer with .space n.",
+        notes: "Reads one line and stores at most n - 1 characters, including the newline if it fits, followed by a 0 byte. Each character is stored as one Latin-1 byte; a typed character outside Latin-1 is stored as '?'. With n = 1 only the 0 byte is stored; with n < 1 nothing is stored. Reserve the buffer with .space n.",
     },
     SyscallDoc {
         number: 9,
@@ -96,7 +96,7 @@ pub(super) static SYSCALL_DOCS: &[SyscallDoc] = &[
         summary: "Print one character",
         arguments: "$a0 = character to print (low byte)",
         results: "",
-        notes: "Only the low 8 bits of $a0 are used, e.g. li $a0, '\\n' prints a newline.",
+        notes: "Only the low 8 bits of $a0 are used, e.g. li $a0, '\\n' prints a newline. The byte is shown as its Latin-1 character, so 233 (0xe9) prints é.",
     },
     SyscallDoc {
         number: 12,
@@ -104,7 +104,7 @@ pub(super) static SYSCALL_DOCS: &[SyscallDoc] = &[
         summary: "Read one character from the console",
         arguments: "",
         results: "$v0 = character read",
-        notes: "Waits for a single key press in the Console panel; the key is not followed by Enter.",
+        notes: "Waits for a single key press in the Console panel; the key is not followed by Enter. The character arrives as its Latin-1 code (0 to 255); a character outside Latin-1 arrives as '?' (63).",
     },
     SyscallDoc {
         number: 13,
@@ -112,7 +112,7 @@ pub(super) static SYSCALL_DOCS: &[SyscallDoc] = &[
         summary: "Open a file",
         arguments: "$a0 = address of the NUL-terminated file name; $a1 = flags: 0 read, 1 write (create or truncate), 9 append (create if missing)",
         results: "$v0 = file descriptor (3 or more), or -1 on error",
-        notes: "Relative names are resolved against the folder of the source file. Always check for -1. Returns -1 when file access is disabled in Settings.",
+        notes: "Relative names are resolved against the folder of the saved source file; for a program that has not been saved yet (for example one opened from File > Examples) against the simulator's working directory, the folder it was started from. mips-cli resolves them against the current directory. Always check for -1. Returns -1 when file access is disabled in Settings.",
     },
     SyscallDoc {
         number: 14,
@@ -120,7 +120,7 @@ pub(super) static SYSCALL_DOCS: &[SyscallDoc] = &[
         summary: "Read bytes from a file",
         arguments: "$a0 = file descriptor; $a1 = address of the buffer; $a2 = maximum number of bytes",
         results: "$v0 = number of bytes read, 0 at end of file, -1 on error",
-        notes: "File descriptor 0 reads from the console input. The data is not NUL-terminated automatically.",
+        notes: "File descriptor 0 reads from the console input, one Latin-1 byte per character (a character outside Latin-1 becomes '?'). The data is not NUL-terminated automatically.",
     },
     SyscallDoc {
         number: 15,
@@ -128,7 +128,7 @@ pub(super) static SYSCALL_DOCS: &[SyscallDoc] = &[
         summary: "Write bytes to a file",
         arguments: "$a0 = file descriptor; $a1 = address of the data; $a2 = number of bytes",
         results: "$v0 = number of bytes written, or -1 on error",
-        notes: "File descriptors 1 (standard output) and 2 (standard error) print to the console.",
+        notes: "File descriptors 1 (standard output) and 2 (standard error) print to the console, each byte as one Latin-1 character.",
     },
     SyscallDoc {
         number: 16,

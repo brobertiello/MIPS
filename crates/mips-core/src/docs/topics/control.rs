@@ -29,7 +29,7 @@ Many expansions need a scratch register, and `$at` (register 1, the assembler te
 ## The most useful pseudo-instructions
 
 - `li $rt, imm` loads any 32-bit constant: one `addiu` or `ori` when the constant fits in 16 bits, otherwise `lui` followed by `ori`.
-- `la $rt, label` loads the address of a label with `lui` and `ori`.
+- `la $rt, label` loads the address of a label with `lui` and `ori`. Keep the two apart: `li` takes a number and `la` an address, so `li $t0, msg` with a label `msg` is an error ("'msg' is a label (an address): use la to load its address, or lw to load the word stored there"). The same goes for the other instructions that take a number, such as `addi` and `ori`. The distance between two labels, such as `end - start`, is a number, so `li $t0, end - start` is fine.
 - `move $rd, $rs` copies a register (`addu $rd, $zero, $rs`).
 - `nop` does nothing (`sll $zero, $zero, 0`, the all-zero word).
 - `not`, `neg` and `abs` invert, negate and take the absolute value.
@@ -85,6 +85,7 @@ A few short forms are just alternative spellings of a real instruction and work 
 
 - A pseudo-instruction may become several instructions, so it takes several steps (F7 presses) to execute, and the addresses of later instructions move accordingly.
 - Breakpoints and branch targets always refer to the first instruction of an expansion.
+- As in MARS, an instruction or pseudo-instruction name can also be used as a label, as in `b:` or `div:`: the colon tells the assembler that it is a label. Only register names and directives are refused. Such labels are legal but confusing (`b b` branches to the label `b`), so prefer descriptive names.
 - With branch delay slots enabled, a branch at the end of an expansion has its delay slot filled by your next instruction, and branches inside an expansion get a `nop` automatically.
 "##;
 
