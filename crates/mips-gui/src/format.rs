@@ -134,11 +134,14 @@ pub fn parse_value(s: &str) -> Option<u32> {
     None
 }
 
-/// Parse an address (hex with or without `0x`, or decimal with a leading `#`... any
-/// form accepted by [`parse_value`]; bare hex digits are also accepted).
+/// Parse an address. Bare digits are hexadecimal (`10010000` = `0x10010000`);
+/// otherwise any form accepted by [`parse_value`].
 pub fn parse_address(s: &str) -> Option<u32> {
     let t = s.trim();
-    parse_value(t).or_else(|| u32::from_str_radix(t, 16).ok())
+    if !t.is_empty() && t.chars().all(|c| c.is_ascii_hexdigit()) {
+        return u32::from_str_radix(t, 16).ok();
+    }
+    parse_value(t)
 }
 
 #[cfg(test)]
