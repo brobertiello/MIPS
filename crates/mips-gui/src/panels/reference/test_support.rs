@@ -20,6 +20,8 @@ pub struct Harness {
     pub nav: Nav,
     pub actions: Vec<Action>,
     pub screen: egui::Vec2,
+    /// Every text painted in the last frame (only visible text is painted).
+    pub texts: Vec<String>,
     frame: u32,
 }
 
@@ -36,6 +38,7 @@ impl Harness {
             nav: Nav::default(),
             actions: Vec::new(),
             screen: egui::vec2(1000.0, 700.0),
+            texts: Vec::new(),
             frame: 0,
         }
     }
@@ -50,7 +53,7 @@ impl Harness {
             events,
             ..Default::default()
         };
-        let output = self.ctx.run_ui(input, |ui| {
+        let mut output = self.ctx.run_ui(input, |ui| {
             let mut cx = PanelCtx {
                 machine: &mut self.machine,
                 doc: &mut self.doc,
@@ -62,7 +65,16 @@ impl Harness {
             };
             draw(ui, &mut cx);
         });
+        self.texts.clear();
+        for clipped in std::mem::take(&mut output.shapes) {
+            collect_text(&clipped.shape, &mut self.texts);
+        }
         output.drop_without_applying_deltas();
+    }
+
+    /// The texts painted in the last frame, one per line.
+    pub fn painted(&self) -> String {
+        self.texts.join("\n")
     }
 
     /// Run `n` frames without input.
@@ -70,6 +82,14 @@ impl Harness {
         for _ in 0..n {
             self.frame(Vec::new(), &mut draw);
         }
+    }
+}
+
+fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
+    match shape {
+        egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect_text(s, out)),
+        _ => {}
     }
 }
 

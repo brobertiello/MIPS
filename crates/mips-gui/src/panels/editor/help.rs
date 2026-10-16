@@ -60,7 +60,11 @@ impl HelpTarget {
             HelpTarget::Directive(d) => Some(RefTarget::Directive(d.clone())),
             HelpTarget::Gpr(n) => Some(RefTarget::Register(format!("${}", registers::gpr_name(*n)))),
             HelpTarget::Fpr(n) => Some(RefTarget::Register(format!("${}", registers::fpr_name(*n)))),
-            HelpTarget::Cp0(_) => Some(RefTarget::Topic("exceptions-and-interrupts".into())),
+            // Modelled CP0 registers have their own page, e.g. `$12 (Status)`.
+            HelpTarget::Cp0(n) => Some(match docs::cp0_doc(*n) {
+                Some(d) => RefTarget::Register(d.name.to_string()),
+                None => RefTarget::Topic("exceptions-and-interrupts".into()),
+            }),
             HelpTarget::Macro { .. } | HelpTarget::Eqv { .. } | HelpTarget::MacroParam(_) => {
                 Some(RefTarget::Topic("macros-and-eqv".into()))
             }
@@ -465,6 +469,9 @@ mod tests {
     fn references() {
         assert_eq!(HelpTarget::Instruction(Op::Add).reference(), Some(RefTarget::Instruction(Op::Add)));
         assert_eq!(HelpTarget::Gpr(8).reference(), Some(RefTarget::Register("$t0".into())));
+        assert_eq!(HelpTarget::Fpr(12).reference(), Some(RefTarget::Register("$f12".into())));
+        assert_eq!(HelpTarget::Cp0(12).reference(), Some(RefTarget::Register("$12 (Status)".into())));
+        assert_eq!(HelpTarget::Cp0(3).reference(), Some(RefTarget::Topic("exceptions-and-interrupts".into())));
         assert_eq!(HelpTarget::Label { name: "x".into(), line: 1 }.reference(), None);
         assert_eq!(HelpTarget::Label { name: "x".into(), line: 4 }.definition_line(), Some(4));
         assert_eq!(HelpTarget::Fpr(4).display_name(), "$f4");

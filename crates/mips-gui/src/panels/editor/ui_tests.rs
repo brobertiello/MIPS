@@ -343,6 +343,87 @@ fn opening_another_document_forgets_the_undo_history() {
     assert_eq!(panel.doc_identity.as_ref().map(|(p, _, _)| p.clone()), Some(Some("renamed.asm".into())));
 }
 
+/// `count` numbered comment lines.
+fn numbered_lines(count: usize, word: &str) -> String {
+    (1..=count).map(|i| format!("# {word} {i}\n")).collect()
+}
+
+/// The `Id` egui stores the code area's scroll state under.
+fn code_scroll_id(h: &mut Harness) -> egui::Id {
+    let mut id = None;
+    h.frame(vec![], |ui, _| id = Some(ui.make_persistent_id(egui::IdSalt::new(CODE_SCROLL_SALT))));
+    id.unwrap()
+}
+
+fn code_scroll_offset(h: &Harness, id: egui::Id) -> egui::Vec2 {
+    egui::scroll_area::State::load(&h.ctx, id).map_or(egui::Vec2::ZERO, |s| s.offset)
+}
+
+fn caret(h: &Harness) -> Option<Selection> {
+    editor_selection(&h.ctx)
+}
+
+#[test]
+fn starts_at_line_one_even_with_a_restored_scroll_offset() {
+    // eframe restores egui's memory from the last session, including the
+    // code area's scroll offset and the caret.
+    let mut h = Harness::new(&numbered_lines(200, "line"));
+    let id = code_scroll_id(&mut h);
+    let mut restored = egui::scroll_area::State::default();
+    restored.offset = vec2(0.0, 20.0);
+    restored.store(&h.ctx, id);
+    let mut state = TextEditState::default();
+    state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(1500))));
+    state.store(&h.ctx, text_id());
+
+    let mut panel = EditorPanel::new();
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(code_scroll_offset(&h, id), egui::Vec2::ZERO, "line 1 must be at the top");
+    assert_eq!(caret(&h), Some(Selection::caret(0)));
+    // The text starts at the top edge of the code area (line 1 fully visible).
+    draw(&mut h, &mut panel, vec![]);
+    let text = h.ctx.read_response(text_id()).expect("editor drawn");
+    assert_eq!(text.rect.top(), text.interact_rect.top(), "{:?} vs {:?}", text.rect, text.interact_rect);
+
+    // Later frames keep the user's own scrolling.
+    restored.offset = vec2(0.0, 300.0);
+    restored.store(&h.ctx, id);
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(code_scroll_offset(&h, id), vec2(0.0, 300.0));
+}
+
+#[test]
+fn a_new_document_starts_at_line_one() {
+    let mut h = Harness::new(&numbered_lines(300, "first"));
+    let id = code_scroll_id(&mut h);
+    let mut panel = EditorPanel::new();
+    draw(&mut h, &mut panel, vec![]);
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(-50.0, -400.0),
+        modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    };
+    for _ in 0..5 {
+        draw(&mut h, &mut panel, vec![egui::Event::PointerMoved(pos2(400.0, 300.0)), wheel.clone()]);
+    }
+    for _ in 0..30 {
+        draw(&mut h, &mut panel, vec![]);
+    }
+    assert!(code_scroll_offset(&h, id).y > 100.0, "{:?}", code_scroll_offset(&h, id));
+    focus_at(&mut h, &mut panel, 2000);
+
+    // The shell opens another file (File > Open / New / an example).
+    h.doc = Document::new(numbered_lines(250, "second"), Some("b.asm".into()));
+    draw(&mut h, &mut panel, vec![]);
+    assert_eq!(code_scroll_offset(&h, id), egui::Vec2::ZERO, "no animation: line 1 shows at once");
+    assert_eq!(caret(&h), Some(Selection::caret(0)));
+    for _ in 0..30 {
+        draw(&mut h, &mut panel, vec![]);
+    }
+    assert_eq!(code_scroll_offset(&h, id), egui::Vec2::ZERO);
+}
+
 /// Screen position of 1-based `line`, 0-based character `col` (unscrolled view).
 fn text_pos(h: &Harness, line: usize, col: usize) -> egui::Pos2 {
     let gutter = h.ctx.read_response(gutter_id()).expect("gutter drawn").rect;

@@ -10,7 +10,7 @@ use super::isa_info::syntax_template;
 use crate::panels::RefTarget;
 use mips_core::ExceptionCause;
 use mips_core::assembler::{directive_names, pseudo_mnemonics};
-use mips_core::docs::{self, InstrDoc, PseudoDoc, RegisterDoc};
+use mips_core::docs::{self, ExceptionDoc, InstrDoc, PseudoDoc, RegisterDoc};
 use mips_core::isa::registers::{CP0_VISIBLE, cp0_name, gpr_name, parse_fpr, parse_gpr};
 use mips_core::isa::{Category, Op};
 
@@ -272,41 +272,68 @@ pub fn reg_ref(r: &RegEntry) -> RegRef {
     }
 }
 
-/// Find the register page for a name such as `$sp`, `$29`, `$s8`, `$f12`,
-/// `hi`, `Status` or `$12 (Status)`.
+/// The modelled CP0 register called `name` (`Status`, `epc`, ...).
+fn cp0_by_name(name: &str) -> Option<usize> {
+    CP0_VISIBLE.iter().copied().find(|&n| cp0_name(n).eq_ignore_ascii_case(name.trim()))
+}
+
+/// Find the register page for a name, with or without `$`: `$sp`, `sp`,
+/// `$29`, `$s8`, `$f12`, `f12`, `hi`, `$lo`, `PC`, `Status`, `$12 (Status)`,
+/// `FCC3` / `cc3`.
+///
+/// A plain number is a general-purpose register (`$12` is `$t4`, as in
+/// assembly code); coprocessor-0 registers are named (`Status`) or written
+/// with the name in parentheses (`$12 (Status)`, as the docs list them).
 pub fn match_register(target: &str, regs: &[RegEntry]) -> Option<usize> {
     let t = target.trim();
     if t.is_empty() {
         return None;
     }
-    if let Some(i) =
-        regs.iter().position(|r| r.name.eq_ignore_ascii_case(t) || first_token(&r.name).eq_ignore_ascii_case(t))
-    {
+    // The documented name itself (`$t0`, `$12 (Status)`, `FCC3`, `hi`).
+    if let Some(i) = regs.iter().position(|r| r.name.eq_ignore_ascii_case(t)) {
         return Some(i);
     }
-    let bare = t.trim_start_matches('$').to_ascii_lowercase();
-    let with_dollar = format!("${bare}");
     let refs: Vec<RegRef> = regs.iter().map(reg_ref).collect();
-    let wanted = match bare.as_str() {
-        "hi" => Some(RegRef::Hi),
-        "lo" => Some(RegRef::Lo),
-        "pc" => Some(RegRef::Pc),
-        _ => None,
+    let find = |want: RegRef| refs.iter().position(|r| *r == want);
+    let (head, paren) = match t.split_once('(') {
+        Some((head, rest)) => (head.trim(), Some(rest.trim_end_matches(')').trim())),
+        None => (t, None),
     };
-    if let Some(w) = wanted {
-        return refs.iter().position(|r| *r == w);
+    let bare = head.trim_start_matches('$').to_ascii_lowercase();
+    // `$12 (Status)` / `12 (status)`: the name in parentheses decides.
+    if let Some(name) = paren {
+        if let Some(n) = cp0_by_name(name) {
+            return find(RegRef::Cp0(n));
+        }
+        if let Ok(n) = bare.parse::<usize>() {
+            return find(RegRef::Cp0(n));
+        }
     }
+    match bare.as_str() {
+        "hi" => return find(RegRef::Hi),
+        "lo" => return find(RegRef::Lo),
+        "pc" => return find(RegRef::Pc),
+        _ => {}
+    }
+    let with_dollar = format!("${bare}");
     if let Some(n) = parse_gpr(&with_dollar) {
-        return refs.iter().position(|r| *r == RegRef::Gpr(n));
+        return find(RegRef::Gpr(n));
     }
     if let Some(n) = parse_fpr(&with_dollar) {
         return refs.iter().position(|r| matches!(r, RegRef::Fprs(v) if v.contains(&n)));
     }
-    if bare.chars().all(|c| c.is_ascii_alphabetic()) {
-        let cp0 = CP0_VISIBLE.iter().find(|&&n| cp0_name(n).eq_ignore_ascii_case(&bare))?;
-        return refs.iter().position(|r| *r == RegRef::Cp0(*cp0));
+    if let Some(n) = cp0_by_name(&bare) {
+        return find(RegRef::Cp0(n));
     }
-    None
+    // FPU condition flags: `fcc3`, `cc3` (one entry per flag, or one for all).
+    if let Some(digit) = bare.strip_prefix("fcc").or_else(|| bare.strip_prefix("cc"))
+        && digit.parse::<u8>().is_ok_and(|n| n < 8)
+    {
+        let name = format!("fcc{digit}");
+        return regs.iter().position(|r| r.name.eq_ignore_ascii_case(&name)).or_else(|| find(RegRef::Fcc));
+    }
+    // The first part of a documented name, e.g. `$f0` for `$f0-$f3`.
+    regs.iter().position(|r| first_token(&r.name).eq_ignore_ascii_case(head))
 }
 
 /// The documentation of `op`, if the docs module provides it.
@@ -315,23 +342,46 @@ pub fn instr_doc(op: Op) -> Option<&'static InstrDoc> {
     (d.op == op).then_some(d)
 }
 
-/// Every exception cause the simulator knows, in code order.
+/// Every exception cause the simulator knows, in code order: the documented
+/// ones (`docs::exception_docs`), plus any cause the docs do not cover.
 pub fn exception_causes() -> Vec<ExceptionCause> {
-    (0..32).filter_map(ExceptionCause::from_code).collect()
+    let mut causes: Vec<ExceptionCause> = docs::exception_docs().iter().map(|d| d.cause).collect();
+    for cause in (0..32).filter_map(ExceptionCause::from_code) {
+        if !causes.contains(&cause) {
+            causes.push(cause);
+        }
+    }
+    causes.sort_by_key(|c| c.code());
+    causes
 }
 
-/// Pseudo-instruction mnemonics with all their documented forms, in order of first appearance.
+/// The documentation of exception `cause`, if any.
+pub fn exception_doc(cause: ExceptionCause) -> Option<&'static ExceptionDoc> {
+    docs::exception_docs().iter().find(|d| d.cause == cause)
+}
+
+/// Every documented form of the pseudo-instruction `mnemonic`.
+pub fn pseudo_forms(mnemonic: &str) -> Vec<&'static PseudoDoc> {
+    docs::pseudo_docs_for(mnemonic).collect()
+}
+
+/// Pseudo-instruction mnemonics with all their documented forms, in order of
+/// first appearance in the docs, then any mnemonic the assembler accepts that
+/// the docs do not describe (with no forms).
 pub fn pseudo_groups() -> Vec<(String, Vec<&'static PseudoDoc>)> {
     let mut out: Vec<(String, Vec<&'static PseudoDoc>)> = Vec::new();
     for d in docs::pseudo_docs() {
         let m = d.mnemonic.to_ascii_lowercase();
-        match out.iter_mut().find(|(k, _)| *k == m) {
-            Some((_, v)) => v.push(d),
-            None => out.push((m, vec![d])),
+        if !out.iter().any(|(k, _)| *k == m) {
+            let forms = pseudo_forms(&m);
+            out.push((m, forms));
         }
     }
-    if out.is_empty() {
-        out = pseudo_mnemonics().iter().map(|m| (m.to_string(), Vec::new())).collect();
+    for m in pseudo_mnemonics() {
+        let m = m.to_ascii_lowercase();
+        if !out.iter().any(|(k, _)| *k == m) {
+            out.push((m, Vec::new()));
+        }
     }
     out
 }
@@ -475,14 +525,18 @@ impl RefIndex {
 
         for cause in exception_causes() {
             let code = cause.code();
-            entries.push(Entry::new(
-                Page::Exception(code),
-                Group::Exceptions,
-                "",
-                format!("{code:>2} {}", cause.mnemonic()),
-                cause.description().into(),
-                vec![cause.mnemonic().to_ascii_lowercase(), code.to_string()],
-            ));
+            let body = exception_doc(cause).map_or([""; 2], |d| [d.description, d.advice]);
+            entries.push(
+                Entry::new(
+                    Page::Exception(code),
+                    Group::Exceptions,
+                    "",
+                    format!("{code:>2} {}", cause.mnemonic()),
+                    cause.description().into(),
+                    vec![cause.mnemonic().to_ascii_lowercase(), code.to_string()],
+                )
+                .body(&body),
+            );
         }
 
         for (i, t) in docs::topics().iter().enumerate() {
@@ -615,6 +669,79 @@ mod tests {
         assert_eq!(find("epc"), Some("$14 (EPC)"));
         assert_eq!(find("$t9"), None);
         assert_eq!(find(""), None);
+    }
+
+    /// Lookups against the real register docs (`docs::gpr_docs` / `fpr_docs` / `cp0_docs`).
+    #[test]
+    fn register_lookup_with_the_real_docs() {
+        let idx = RefIndex::build();
+        let regs = &idx.registers;
+        let find = |t: &str| match_register(t, regs).map(|i| regs[i].name.as_str());
+        for (target, page) in [
+            ("pc", "pc"),
+            ("$pc", "pc"),
+            ("PC", "pc"),
+            ("hi", "hi"),
+            ("$HI", "hi"),
+            ("lo", "lo"),
+            ("$lo", "lo"),
+            ("$t0", "$t0"),
+            ("t0", "$t0"),
+            ("$8", "$t0"),
+            ("$12", "$t4"),
+            ("$s8", "$fp"),
+            ("29", "$sp"),
+            ("$f12", "$f12"),
+            ("f12", "$f12"),
+            ("$F13", "$f13"),
+            ("$12 (Status)", "$12 (Status)"),
+            ("12 (status)", "$12 (Status)"),
+            ("$12(Status)", "$12 (Status)"),
+            ("Status", "$12 (Status)"),
+            ("cause", "$13 (Cause)"),
+            ("$14 (EPC)", "$14 (EPC)"),
+            ("BadVAddr", "$8 (BadVAddr)"),
+            ("$8 (BadVAddr)", "$8 (BadVAddr)"),
+            ("FCC3", "FCC3"),
+            ("fcc0", "FCC0"),
+            ("cc7", "FCC7"),
+        ] {
+            assert_eq!(find(target), Some(page), "{target:?}");
+        }
+        for unknown in ["$f32", "$40", "cc8", "nope", "$"] {
+            assert_eq!(find(unknown), None, "{unknown:?}");
+        }
+        // Every documented register is reachable by its own name and its page shows live values.
+        for (i, r) in regs.iter().enumerate() {
+            assert_eq!(match_register(&r.name, regs), Some(i), "{}", r.name);
+            assert_ne!(reg_ref(r), RegRef::Unknown, "{}", r.name);
+        }
+        assert!(matches!(idx.resolve(&RefTarget::Register("$12 (Status)".into())), Resolved::Page(Page::Register(_))));
+    }
+
+    #[test]
+    fn exceptions_and_pseudo_forms_come_from_the_docs() {
+        let idx = RefIndex::build();
+        // Every documented cause has an entry whose search text includes its advice.
+        for d in docs::exception_docs() {
+            let i = idx.find(&Page::Exception(d.cause.code())).expect("exception entry");
+            assert!(exception_causes().contains(&d.cause));
+            if let Some(word) = d.advice.split_whitespace().find(|w| w.len() > 6) {
+                let word = word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+                assert!(idx.entries[i].body_lc.contains(&word), "{word}");
+            }
+        }
+        let codes: Vec<u32> = exception_causes().iter().map(|c| c.code()).collect();
+        assert!(codes.windows(2).all(|w| w[0] < w[1]), "in code order: {codes:?}");
+        // Pseudo pages group every form of a mnemonic, as `pseudo_docs_for` does.
+        for (m, forms) in pseudo_groups() {
+            assert_eq!(forms.len(), docs::pseudo_docs_for(&m).count(), "{m}");
+            assert!(idx.find(&Page::Pseudo(m.clone())).is_some(), "{m}");
+        }
+        assert!(pseudo_forms("BLT").len() >= 2, "register and immediate forms of blt");
+        for m in pseudo_mnemonics() {
+            assert!(pseudo_groups().iter().any(|(k, _)| k == m), "{m} has a page");
+        }
     }
 
     #[test]

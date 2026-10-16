@@ -90,10 +90,14 @@ pub(crate) struct Harness {
     pub(crate) run: RunInfo,
     pub(crate) nav: Nav,
     pub(crate) actions: Vec<Action>,
+    /// Size of the simulated window, in points.
+    screen: egui::Vec2,
     /// Simulated time, advanced one 60 Hz frame per drawn frame.
     time: f64,
     /// Every text painted in the last frame with its screen rectangle.
     texts: Vec<(String, egui::Rect)>,
+    /// Every run of text painted in the last frame with the colour it was painted in.
+    pub(crate) colored: Vec<(String, egui::Color32)>,
 }
 
 impl Harness {
@@ -107,12 +111,21 @@ impl Harness {
             run: RunInfo::default(),
             nav: Nav::default(),
             actions: Vec::new(),
+            screen: vec2(1000.0, 700.0),
             time: 0.0,
             texts: Vec::new(),
+            colored: Vec::new(),
         }
     }
 
-    /// Draw `frames` frames of a 1000×700 window, calling `draw` in each.
+    /// Use a `width` × `height` window instead of the default 1000×700
+    /// (only text inside the window is painted, so long views need a tall one).
+    pub(crate) fn with_screen_size(mut self, width: f32, height: f32) -> Self {
+        self.screen = vec2(width, height);
+        self
+    }
+
+    /// Draw `frames` frames of the window, calling `draw` in each.
     /// Returns all text painted in the last frame, one galley per line.
     pub(crate) fn frames(&mut self, frames: usize, mut draw: impl FnMut(&mut egui::Ui, &mut PanelCtx)) -> String {
         for _ in 0..frames {
@@ -189,7 +202,7 @@ impl Harness {
     fn frame(&mut self, events: Vec<egui::Event>, draw: &mut impl FnMut(&mut egui::Ui, &mut PanelCtx)) {
         self.time += 1.0 / 60.0;
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))),
+            screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), self.screen)),
             time: Some(self.time),
             events,
             ..Default::default()
@@ -209,20 +222,34 @@ impl Harness {
         });
         output.textures_delta.clear();
         self.texts.clear();
+        self.colored.clear();
         for clipped in &output.shapes {
-            collect_text(&clipped.shape, &mut self.texts);
+            collect_text(&clipped.shape, &mut self.texts, &mut self.colored);
         }
     }
 }
 
-fn collect_text(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+fn collect_text(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>, colored: &mut Vec<(String, egui::Color32)>) {
     match shape {
         egui::Shape::Text(t) => {
             out.push((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2())));
+            let text = &t.galley.job.text;
+            for section in &t.galley.job.sections {
+                let run = text.get(section.byte_range.start.0..section.byte_range.end.0).unwrap_or_default();
+                if run.trim().is_empty() {
+                    continue;
+                }
+                let color = match t.override_text_color {
+                    Some(c) => c,
+                    None if section.format.color == egui::Color32::PLACEHOLDER => t.fallback_color,
+                    None => section.format.color,
+                };
+                colored.push((run.to_string(), color));
+            }
         }
         egui::Shape::Vec(shapes) => {
             for s in shapes {
-                collect_text(s, out);
+                collect_text(s, out, colored);
             }
         }
         _ => {}

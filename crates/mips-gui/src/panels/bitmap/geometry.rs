@@ -5,8 +5,7 @@ use crate::format::parse_address;
 use crate::settings::BitmapSettings;
 use eframe::egui::{Color32, Vec2};
 use mips_core::layout::{DATA_BASE, GP_INIT, HEAP_BASE, MMIO_BASE};
-use mips_core::memory::{Memory, PAGE_SIZE};
-use mips_core::mmio::Devices;
+use mips_core::memory::Memory;
 
 /// Unit sizes offered in the configuration bar (pixels per unit).
 pub const UNIT_SIZES: [u32; 6] = [1, 2, 4, 8, 16, 32];
@@ -153,33 +152,12 @@ pub fn fit_size(available: Vec2, w: u32, h: u32) -> Vec2 {
 }
 
 /// Read every displayed word and convert it to a colour, row by row.
-/// Pages that were never written are skipped (they read as black), so an
-/// empty display costs one lookup per 4 KiB page.
+/// `Memory::peek_words` looks each 4 KiB page up once (pages never written
+/// read as black) and reads the MMIO device registers without side effects.
 pub fn render_pixels(mem: &Memory, geo: &Geometry) -> Vec<Color32> {
-    let count = geo.unit_count() as usize;
-    let mut out = Vec::with_capacity(count);
-    let mut addr = geo.base;
-    while out.len() < count {
-        let offset_in_page = (addr as usize) & (PAGE_SIZE - 1);
-        let run = ((PAGE_SIZE - offset_in_page) / 4).max(1).min(count - out.len());
-        let page_end = addr.wrapping_add(run as u32 * 4 - 1);
-        let touches_devices =
-            Devices::contains(addr) || Devices::contains(page_end) || overlaps_devices(addr, page_end);
-        if !mem.is_mapped(addr) && !touches_devices {
-            out.extend(std::iter::repeat_n(Color32::BLACK, run));
-        } else {
-            for i in 0..run as u32 {
-                out.push(word_to_color(mem.peek_u32(addr.wrapping_add(i * 4))));
-            }
-        }
-        addr = addr.wrapping_add(run as u32 * 4);
-    }
-    out
-}
-
-/// Whether `[first, last]` (no wrap-around) contains the device registers.
-fn overlaps_devices(first: u32, last: u32) -> bool {
-    first <= last && first < Devices::END && last >= Devices::BASE
+    let mut words = vec![0u32; geo.unit_count() as usize];
+    mem.peek_words(geo.base, &mut words);
+    words.into_iter().map(word_to_color).collect()
 }
 
 #[cfg(test)]
@@ -330,5 +308,29 @@ mod tests {
         assert_eq!(px[4], Color32::from_rgb(0, 0, 2));
         assert_eq!(px[4095], Color32::from_rgb(0, 0, 3));
         assert_eq!(px.iter().filter(|c| **c != Color32::BLACK).count(), 3);
+    }
+
+    /// The block read (`Memory::peek_words`) shows exactly what reading each
+    /// unit's word on its own would: across pages, over the MMIO device
+    /// registers and wrapping past the top of memory.
+    #[test]
+    fn rendering_matches_word_by_word_reads() {
+        let mut mem = Memory::new();
+        mem.poke_u32(MMIO_BASE + 0x20, 0x00ab_cdef);
+        mem.poke_u32(0x0000_0010, 0x0000_7f00); // after wrapping around
+        mem.devices.push_key(b'k');
+        mem.devices.tick();
+        for (unit, size, base) in [(1, 256, MMIO_BASE), (4, 256, DATA_BASE + 0xff0), (8, 512, GP_INIT)] {
+            let g = Geometry::from_settings(&settings(unit, size, base));
+            let px = render_pixels(&mem, &g);
+            assert_eq!(px.len(), g.unit_count() as usize);
+            for (i, color) in px.iter().enumerate() {
+                let addr = g.base.wrapping_add(4 * i as u32);
+                assert_eq!(*color, word_to_color(mem.peek_u32(addr)), "unit {i} at {addr:#010x}");
+            }
+        }
+        let mmio = render_pixels(&mem, &Geometry::from_settings(&settings(1, 256, MMIO_BASE)));
+        assert_eq!(mmio[0x20 / 4], Color32::from_rgb(0xab, 0xcd, 0xef));
+        assert_eq!(mmio[(0x1_0000 + 0x10) / 4], Color32::from_rgb(0, 0x7f, 0));
     }
 }
