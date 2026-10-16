@@ -3,7 +3,10 @@
 //! Before each instruction the machine snapshots the register file and
 //! statistics; while it executes, memory journals overwritten bytes and the
 //! syscall layer records console/input/system-state changes. Undoing a step
-//! replays that record in reverse.
+//! replays that record in reverse (see `Machine::step_back`).
+//!
+//! The history is a bounded stack: once `limit` records are stored, the oldest
+//! is discarded for every new one, so long runs keep the most recent steps.
 
 use crate::cpu::CpuState;
 use crate::machine::Status;
@@ -34,6 +37,8 @@ pub struct StepRecord {
 }
 
 impl StepRecord {
+    /// A record of the state before a step; the memory journal, syscall and
+    /// console notes are filled in while the step executes.
     pub fn new(cpu: CpuState, stats: Stats, status: Status) -> Self {
         Self {
             cpu,
@@ -68,6 +73,7 @@ impl StepRecord {
 }
 
 /// Bounded stack of [`StepRecord`]s; the oldest are discarded past the limit.
+/// A limit of 0 disables recording entirely.
 #[derive(Clone, Debug)]
 pub struct History {
     records: VecDeque<StepRecord>,
@@ -75,10 +81,12 @@ pub struct History {
 }
 
 impl History {
+    /// An empty history that keeps at most `limit` records.
     pub fn new(limit: usize) -> Self {
         Self { records: VecDeque::new(), limit }
     }
 
+    /// Record a step, discarding the oldest record when full (ignored when the limit is 0).
     pub fn push(&mut self, rec: StepRecord) {
         if self.limit == 0 {
             return;
@@ -89,14 +97,17 @@ impl History {
         self.records.push_back(rec);
     }
 
+    /// Remove and return the newest record.
     pub fn pop(&mut self) -> Option<StepRecord> {
         self.records.pop_back()
     }
 
+    /// The newest record.
     pub fn last(&self) -> Option<&StepRecord> {
         self.records.back()
     }
 
+    /// Number of steps that can currently be undone.
     pub fn len(&self) -> usize {
         self.records.len()
     }
@@ -105,18 +116,81 @@ impl History {
         self.records.is_empty()
     }
 
+    /// Forget every record.
     pub fn clear(&mut self) {
         self.records.clear();
     }
 
+    /// Maximum number of records kept.
     pub fn limit(&self) -> usize {
         self.limit
     }
 
+    /// Change the limit, discarding the oldest records if there are too many.
     pub fn set_limit(&mut self, limit: usize) {
         self.limit = limit;
         while self.records.len() > limit {
             self.records.pop_front();
         }
+        if self.records.capacity() > 2 * limit.max(16) {
+            self.records.shrink_to_fit();
+        }
+    }
+
+    /// Records from oldest to newest.
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &StepRecord> + ExactSizeIterator {
+        self.records.iter()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(pc: u32) -> StepRecord {
+        StepRecord::new(CpuState::reset(pc), Stats::default(), Status::Ready)
+    }
+
+    #[test]
+    fn bounded_stack() {
+        let mut h = History::new(3);
+        for pc in 0..5u32 {
+            h.push(rec(0x0040_0000 + 4 * pc));
+        }
+        assert_eq!(h.len(), 3);
+        assert_eq!(h.last().map(|r| r.cpu.pc), Some(0x0040_0010));
+        assert_eq!(h.iter().next().map(|r| r.cpu.pc), Some(0x0040_0008));
+        assert_eq!(h.pop().map(|r| r.cpu.pc), Some(0x0040_0010));
+        h.set_limit(1);
+        assert_eq!(h.len(), 1);
+        assert_eq!(h.last().map(|r| r.cpu.pc), Some(0x0040_000c));
+        h.clear();
+        assert!(h.is_empty());
+        assert_eq!(h.pop().map(|r| r.cpu.pc), None);
+    }
+
+    #[test]
+    fn zero_limit_disables_recording() {
+        let mut h = History::new(0);
+        h.push(rec(0x0040_0000));
+        assert!(h.is_empty());
+        assert_eq!(h.limit(), 0);
+    }
+
+    #[test]
+    fn notes_keep_first_values() {
+        let mut r = rec(0x0040_0000);
+        r.note_console(5);
+        r.note_console(9);
+        assert_eq!(r.console_len, Some(5));
+        r.note_input("ab");
+        r.note_input("c\n");
+        assert_eq!(r.input_consumed, "abc\n");
+        let mut sys = SysState::new();
+        let start = sys.heap_ptr;
+        r.note_sys(&sys);
+        sys.heap_ptr += 16;
+        r.note_sys(&sys);
+        assert_eq!(r.sys.as_ref().map(|s| s.heap_ptr), Some(start));
     }
 }
