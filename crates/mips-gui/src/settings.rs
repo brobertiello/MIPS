@@ -89,6 +89,10 @@ pub struct Settings {
     pub highlight_changes: bool,
     /// Show the welcome tips on startup.
     pub show_welcome: bool,
+    /// Switch to the Text Segment tab after an explicit Assemble (F3) succeeds.
+    pub show_text_after_assemble: bool,
+    /// Clear the Messages panel at the start of every assembly.
+    pub clear_log_on_assemble: bool,
 }
 
 impl Default for Settings {
@@ -112,6 +116,8 @@ impl Default for Settings {
             show_line_numbers: true,
             highlight_changes: true,
             show_welcome: true,
+            show_text_after_assemble: true,
+            clear_log_on_assemble: true,
         }
     }
 }

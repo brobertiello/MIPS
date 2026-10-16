@@ -1,0 +1,305 @@
+//! Commands issued by the menu bar, toolbar, keyboard shortcuts and
+//! windows, plus the snapshot of machine state that decides which commands
+//! are currently available.
+
+use crate::export::ExportKind;
+use crate::panels::{Action, Tab};
+use crate::settings::ThemePref;
+use crate::shortcuts;
+use crate::status_bar::StatusKind;
+use eframe::egui::KeyboardShortcut;
+
+/// Something the user asked the shell to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    /// A panel-level action (files, execution, navigation).
+    Act(Action),
+    /// File › Exit.
+    Exit,
+    /// File › Export.
+    Export(ExportKind),
+    /// View › Reset layout.
+    ResetLayout,
+    /// View › panel checkbox: close an open tab or re-open a closed one.
+    ToggleTab(Tab),
+    /// Open one of the shell's windows.
+    OpenWindow(ShellWindow),
+    /// Edit menu commands, forwarded to the editor.
+    Editor(EditorCommand),
+    /// F9: toggle a breakpoint on the editor's cursor line or the current instruction.
+    ToggleBreakpointHere,
+    /// Run › Run to cursor.
+    RunToCursor,
+    /// View › Theme.
+    SetTheme(ThemePref),
+    /// View › text size.
+    FontSize(FontChange),
+    /// File › Open Recent › Clear.
+    ClearRecent,
+    /// Toolbar / Run › Speed.
+    SetSpeed(u32),
+    /// Flip one of the quick settings.
+    Toggle(SettingToggle),
+}
+
+/// The shell's non-dock windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellWindow {
+    Settings,
+    About,
+    Shortcuts,
+    Welcome,
+}
+
+/// Editing commands handled by the editor panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorCommand {
+    Undo,
+    Redo,
+    Find,
+    Replace,
+    GotoLine,
+    ToggleComment,
+}
+
+impl EditorCommand {
+    pub const ALL: [EditorCommand; 6] = [
+        EditorCommand::Undo,
+        EditorCommand::Redo,
+        EditorCommand::Find,
+        EditorCommand::Replace,
+        EditorCommand::GotoLine,
+        EditorCommand::ToggleComment,
+    ];
+
+    /// The editor's keyboard shortcut for this command.
+    pub fn shortcut(self) -> KeyboardShortcut {
+        match self {
+            EditorCommand::Undo => shortcuts::UNDO,
+            EditorCommand::Redo => shortcuts::REDO,
+            EditorCommand::Find => shortcuts::FIND,
+            EditorCommand::Replace => shortcuts::REPLACE,
+            EditorCommand::GotoLine => shortcuts::GOTO_LINE,
+            EditorCommand::ToggleComment => shortcuts::TOGGLE_COMMENT,
+        }
+    }
+
+    /// Menu label.
+    pub fn label(self) -> &'static str {
+        match self {
+            EditorCommand::Undo => "Undo",
+            EditorCommand::Redo => "Redo",
+            EditorCommand::Find => "Find…",
+            EditorCommand::Replace => "Replace…",
+            EditorCommand::GotoLine => "Go to line…",
+            EditorCommand::ToggleComment => "Toggle comment",
+        }
+    }
+
+    /// Whether the command acts on the text the editor is focused on
+    /// (undo/redo/comment) rather than opening one of the editor's bars.
+    pub fn needs_text_focus(self) -> bool {
+        matches!(self, EditorCommand::Undo | EditorCommand::Redo | EditorCommand::ToggleComment)
+    }
+}
+
+/// View › text size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontChange {
+    Larger,
+    Smaller,
+    Reset,
+}
+
+/// Boolean settings offered directly in the Settings menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingToggle {
+    DelaySlots,
+    Pseudo,
+    StartAtMain,
+    AutoAssemble,
+    SelfModifying,
+    RegNames,
+    HighlightChanges,
+}
+
+/// What the menus and toolbar need to know to enable their items.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiState {
+    /// Continuous execution is active.
+    pub running: bool,
+    /// A program is loaded (not idle).
+    pub loaded: bool,
+    /// The program finished or crashed.
+    pub halted: bool,
+    /// The program is blocked on input.
+    pub waiting: bool,
+    /// Step back has something to undo.
+    pub can_undo: bool,
+    /// Undo history is enabled (history limit > 0).
+    pub history_enabled: bool,
+    /// The editor contains some text.
+    pub has_source: bool,
+    /// Run/Step assemble modified source automatically.
+    pub auto_assemble: bool,
+    /// Number of breakpoints set.
+    pub breakpoints: usize,
+    /// Delay slots are simulated.
+    pub delay_slots: bool,
+    /// Run speed (instructions/second, 0 = max).
+    pub speed: u32,
+    /// The status chip.
+    pub status: StatusKind,
+    /// The editor's cursor line is known (for Run to cursor).
+    pub cursor_known: bool,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        Self {
+            running: false,
+            loaded: false,
+            halted: false,
+            waiting: false,
+            can_undo: false,
+            history_enabled: true,
+            has_source: false,
+            auto_assemble: true,
+            breakpoints: 0,
+            delay_slots: false,
+            speed: 0,
+            status: StatusKind::Idle,
+            cursor_known: false,
+        }
+    }
+}
+
+impl UiState {
+    /// There is a program to execute (or one will be assembled automatically).
+    fn executable(&self) -> bool {
+        self.loaded || (self.auto_assemble && self.has_source)
+    }
+
+    pub fn can_run(&self) -> bool {
+        !self.running && !self.halted && self.executable()
+    }
+
+    /// "Continue" once execution has started, "Run" before.
+    pub fn run_label(&self) -> &'static str {
+        match self.status {
+            StatusKind::Paused | StatusKind::PausedAtBreakpoint | StatusKind::WaitingForInput => "Continue",
+            _ => "Run",
+        }
+    }
+
+    pub fn run_disabled_reason(&self) -> &'static str {
+        if self.running {
+            "The program is already running."
+        } else if self.halted {
+            "The program has finished. Press Reset (F12) to run it again."
+        } else {
+            "Assemble a program first (F3)."
+        }
+    }
+
+    pub fn can_pause(&self) -> bool {
+        self.running
+    }
+
+    pub fn can_step(&self) -> bool {
+        !self.running && !self.halted && !self.waiting && self.executable()
+    }
+
+    pub fn step_disabled_reason(&self) -> &'static str {
+        if self.running {
+            "Pause the program (F6) before stepping."
+        } else if self.halted {
+            "The program has finished. Press Reset (F12) to start again, or Step Back (F8)."
+        } else if self.waiting {
+            "The program is waiting for input: type it in the Console (or answer the dialog)."
+        } else {
+            "Assemble a program first (F3)."
+        }
+    }
+
+    pub fn can_step_back(&self) -> bool {
+        !self.running && self.can_undo
+    }
+
+    pub fn step_back_disabled_reason(&self) -> &'static str {
+        if self.running {
+            "Pause the program (F6) before stepping back."
+        } else if !self.history_enabled {
+            "Step back is off: set a history limit above 0 in Settings."
+        } else {
+            "Nothing to undo yet: no instruction has been executed."
+        }
+    }
+
+    pub fn can_reset(&self) -> bool {
+        self.loaded
+    }
+
+    pub fn can_export(&self) -> bool {
+        self.loaded || self.has_source
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ready() -> UiState {
+        UiState { loaded: true, has_source: true, status: StatusKind::Ready, ..Default::default() }
+    }
+
+    #[test]
+    fn idle_with_source_can_auto_assemble() {
+        let s = UiState { has_source: true, ..Default::default() };
+        assert!(s.can_run() && s.can_step());
+        assert!(!s.can_reset());
+        let s = UiState { has_source: true, auto_assemble: false, ..Default::default() };
+        assert!(!s.can_run() && !s.can_step());
+        assert_eq!(s.run_disabled_reason(), "Assemble a program first (F3).");
+    }
+
+    #[test]
+    fn running_disables_stepping() {
+        let s = UiState { running: true, status: StatusKind::Running, ..ready() };
+        assert!(!s.can_run() && s.can_pause() && !s.can_step() && !s.can_step_back());
+        assert!(s.step_disabled_reason().contains("Pause"));
+    }
+
+    #[test]
+    fn halted_and_waiting() {
+        let s = UiState { halted: true, can_undo: true, status: StatusKind::Finished(0), ..ready() };
+        assert!(!s.can_run() && !s.can_step() && s.can_step_back() && s.can_reset());
+        assert!(s.run_disabled_reason().contains("Reset"));
+        let s = UiState { waiting: true, status: StatusKind::WaitingForInput, ..ready() };
+        assert!(s.can_run() && !s.can_step());
+        assert_eq!(s.run_label(), "Continue");
+        assert!(s.step_disabled_reason().contains("waiting"));
+    }
+
+    #[test]
+    fn step_back_reasons() {
+        let s = UiState { history_enabled: false, ..ready() };
+        assert!(!s.can_step_back());
+        assert!(s.step_back_disabled_reason().contains("history limit"));
+        assert!(ready().step_back_disabled_reason().contains("Nothing to undo"));
+        assert_eq!(ready().run_label(), "Run");
+        let paused = UiState { status: StatusKind::PausedAtBreakpoint, ..ready() };
+        assert_eq!(paused.run_label(), "Continue");
+    }
+
+    #[test]
+    fn editor_commands_map_to_editor_shortcuts() {
+        assert_eq!(EditorCommand::Find.shortcut(), shortcuts::FIND);
+        assert_eq!(EditorCommand::ToggleComment.shortcut(), shortcuts::TOGGLE_COMMENT);
+        assert!(EditorCommand::Undo.needs_text_focus());
+        assert!(!EditorCommand::GotoLine.needs_text_focus());
+        for c in EditorCommand::ALL {
+            assert!(!c.label().is_empty());
+        }
+    }
+}
