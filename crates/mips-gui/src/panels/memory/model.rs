@@ -123,6 +123,23 @@ impl RowData {
         (self.written >> (i & 15)) & 1 != 0
     }
 
+    /// Little-endian doubleword `i` (0..2) of the row: word `2i` is its low
+    /// half, as `ldc1`/`sdc1` and `.double` store it.
+    pub fn double(&self, i: usize) -> u64 {
+        let i = (i & 1) * 2;
+        u64::from(self.word(i)) | u64::from(self.word(i + 1)) << 32
+    }
+
+    /// Address of doubleword `i`.
+    pub fn double_addr(&self, i: usize) -> u32 {
+        self.addr.wrapping_add(((i & 1) * 8) as u32)
+    }
+
+    /// Whether any byte of doubleword `i` was written recently.
+    pub fn double_written(&self, i: usize) -> bool {
+        (self.written >> ((i & 1) * 8)) & 0xff != 0
+    }
+
     /// The 16 bytes as printable characters (`.` for anything else).
     pub fn ascii(&self) -> String {
         self.bytes.iter().map(|&b| format::printable(b)).collect()
@@ -149,6 +166,27 @@ pub fn word_cell_chars(fmt: NumFormat) -> usize {
         NumFormat::Ascii => 4,
         NumFormat::Float => 14,
     }
+}
+
+/// Width of a double cell in characters (`-1.2345678901234567e-100`).
+pub const DOUBLE_CELL_CHARS: usize = 24;
+
+/// Text of a double cell: the 64-bit pattern as an IEEE-754 double.
+pub fn double_cell_text(bits: u64) -> String {
+    format::double_text(f64::from_bits(bits))
+}
+
+/// The doubleword at `addr` (low word at `addr`, high word at `addr + 4`),
+/// read without side effects.
+pub fn peek_u64(mem: &Memory, addr: u32) -> u64 {
+    u64::from(mem.peek_u32(addr)) | u64::from(mem.peek_u32(addr.wrapping_add(4))) << 32
+}
+
+/// The 8-byte-aligned doubleword containing the word at `addr`: its address
+/// and value. Word `addr` is its low half when `addr` is a multiple of 8.
+pub fn double_around(mem: &Memory, addr: u32) -> (u32, u64) {
+    let base = addr & !7;
+    (base, peek_u64(mem, base))
 }
 
 /// Text of a byte cell. Bytes cannot be floats, so `Float` shows hex.
@@ -415,6 +453,17 @@ mod tests {
         assert!(row.byte_written(4));
         assert!(!row.byte_written(5));
         assert!(row.byte_written(15));
+        // Doublewords: low word first, as `.double` stores them.
+        assert_eq!(row.double(0), 0x0000_006f_6c6c_6548);
+        assert_eq!(row.double(1), 0xdead_beef_0000_0000);
+        assert_eq!(row.double_addr(1), DATA_BASE + 8);
+        assert!(row.double_written(0) && row.double_written(1));
+        let mut mem = Memory::new();
+        mem.poke_u32(DATA_BASE + 8, 0x9999_999a);
+        mem.poke_u32(DATA_BASE + 12, 0x3fb9_9999);
+        assert_eq!(f64::from_bits(peek_u64(&mem, DATA_BASE + 8)), 0.1);
+        assert_eq!(double_around(&mem, DATA_BASE + 12), (DATA_BASE + 8, 0.1f64.to_bits()));
+        assert_eq!(double_around(&mem, DATA_BASE + 8).0, DATA_BASE + 8);
     }
 
     #[test]
@@ -447,6 +496,10 @@ mod tests {
         assert_eq!(byte_cell_text(0x0a, NumFormat::Ascii), ".");
         assert_eq!(byte_cell_text(0x0a, NumFormat::Float), "0a");
         assert_eq!(byte_cell_text(5, NumFormat::Binary), "00000101");
+        assert_eq!(double_cell_text(0.1f64.to_bits()), "0.1");
+        for v in [f64::MIN, f64::MIN_POSITIVE, -f64::EPSILON, -1.2345678901234567e-100, f64::NEG_INFINITY, f64::NAN] {
+            assert!(double_cell_text(v.to_bits()).chars().count() <= DOUBLE_CELL_CHARS, "{v}");
+        }
         assert!(right_aligned(NumFormat::Signed));
         assert!(!right_aligned(NumFormat::Hex));
     }

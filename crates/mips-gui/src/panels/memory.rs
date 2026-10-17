@@ -2,7 +2,8 @@
 //!
 //! Three views share one toolbar:
 //! * **Words** - rows of 16 bytes shown as four little-endian words in
-//!   `settings.mem_format`, plus an ASCII column and notes (labels, `$sp`, ...);
+//!   `settings.mem_format` (or, with the **Double** format, as two 8-byte
+//!   doubles, low word first), plus an ASCII column and notes (labels, `$sp`, ...);
 //! * **Bytes** - the same rows as 16 individual bytes;
 //! * **Stack** - one word per row from `$sp` upward, with `$sp+N` offsets and
 //!   the frame pointer marked.
@@ -42,11 +43,38 @@ pub enum ViewMode {
 enum MemKey {
     Word(u32),
     Byte(u32),
+    /// The 8-byte double at this (8-aligned) address, in the Double format.
+    Double(u32),
 }
 
-/// Formats offered by the memory format selector.
-const MEM_FORMATS: [NumFormat; 5] =
-    [NumFormat::Hex, NumFormat::Signed, NumFormat::Unsigned, NumFormat::Float, NumFormat::Ascii];
+/// Formats offered by the memory format selector (besides **Double**, which
+/// is the Float format shown 8 bytes at a time; see [`double_view`]).
+pub(crate) const MEM_FORMATS: [NumFormat; 6] =
+    [NumFormat::Hex, NumFormat::Signed, NumFormat::Unsigned, NumFormat::Binary, NumFormat::Float, NumFormat::Ascii];
+
+/// Label of the Double choice in the format selector.
+pub(crate) const DOUBLE_LABEL: &str = "Double";
+
+/// Where the Double choice is remembered (in egui's persisted memory, so it
+/// survives restarts like `settings.mem_format` does).
+fn double_id() -> egui::Id {
+    egui::Id::new("memory_double_format")
+}
+
+/// Whether the Memory panel shows doubles: the Double choice is on and the
+/// memory format is still Float (choosing any other format, here or in the
+/// Settings window, turns it off).
+pub(crate) fn double_view(ctx: &egui::Context, mem_format: NumFormat) -> bool {
+    mem_format == NumFormat::Float && ctx.data_mut(|d| d.get_persisted::<bool>(double_id())).unwrap_or(false)
+}
+
+/// Turn the Double format on (which also selects Float) or off.
+pub(crate) fn set_double_view(ctx: &egui::Context, mem_format: &mut NumFormat, on: bool) {
+    if on {
+        *mem_format = NumFormat::Float;
+    }
+    ctx.data_mut(|d| d.insert_persisted(double_id(), on));
+}
 
 /// Rows of context kept above a go-to / navigation target.
 const TARGET_CONTEXT_ROWS: usize = 3;
@@ -170,19 +198,33 @@ impl MemoryPanel {
             }
             ui.separator();
 
+            let ctx = ui.ctx().clone();
             let fmt = &mut cx.settings.mem_format;
-            let combo = egui::ComboBox::from_id_salt("memory_format").selected_text(fmt.label()).width(84.0).show_ui(
-                ui,
-                |ui| {
+            let double = double_view(&ctx, *fmt);
+            let selected = if double { DOUBLE_LABEL } else { fmt.label() };
+            let combo =
+                egui::ComboBox::from_id_salt("memory_format").selected_text(selected).width(84.0).show_ui(ui, |ui| {
                     for f in MEM_FORMATS {
-                        ui.selectable_value(fmt, f, f.label());
+                        if ui.selectable_label(!double && *fmt == f, f.label()).clicked() {
+                            *fmt = f;
+                            set_double_view(&ctx, fmt, false);
+                        }
+                        if f == NumFormat::Float
+                            && ui
+                                .selectable_label(double, DOUBLE_LABEL)
+                                .on_hover_text("IEEE-754 double precision: 8 bytes per value, low word first.")
+                                .clicked()
+                        {
+                            set_double_view(&ctx, fmt, true);
+                        }
                     }
-                },
-            );
+                });
             combo.response.on_hover_text(
                 "How values are shown. Hex: raw bits; Decimal: signed (two's complement); Unsigned; \
-                 Float: IEEE-754 single precision; ASCII: the bytes as characters. \
-                 Bytes cannot be floats, so the byte view shows hex for Float.",
+                 Binary: every bit (easiest to read in the Bytes view); Float: IEEE-754 single precision; \
+                 Double: IEEE-754 double precision, two words per value (in the Words view); \
+                 ASCII: the bytes as characters. Bytes cannot be floats, so the byte view shows hex for \
+                 Float and Double.",
             );
             ui.separator();
 
@@ -402,6 +444,7 @@ impl MemoryPanel {
         let text = match key {
             MemKey::Word(a) => values::edit_text(mem.peek_u32(a), fmt),
             MemKey::Byte(a) => values::byte_edit_text(mem.peek_u8(a), fmt),
+            MemKey::Double(a) => values::double_edit_text(model::peek_u64(mem, a)),
         };
         self.edit = Some(InlineEdit::new(key, text));
     }
@@ -439,6 +482,20 @@ impl MemoryPanel {
                 values::parse_byte_input(&edit.text, fmt).map(|b| {
                     cx.machine.mem.poke_u8(a, b);
                     format!("Memory byte at {} set to 0x{b:02x} ({b}).", format::hex32(a))
+                }),
+            ),
+            MemKey::Double(a) => (
+                a,
+                values::parse_f64_input(&edit.text).map(|bits| {
+                    cx.machine.mem.poke_u32(a, bits as u32);
+                    cx.machine.mem.poke_u32(a.wrapping_add(4), (bits >> 32) as u32);
+                    format!(
+                        "Memory doubleword at {} set to {} (0x{bits:016x}; low word {}, high word {}).",
+                        format::hex32(a),
+                        format::double_text(f64::from_bits(bits)),
+                        format::hex32(bits as u32),
+                        format::hex32((bits >> 32) as u32)
+                    )
                 }),
             ),
         };
@@ -660,6 +717,80 @@ mod tests {
         edit(&mut h, &mut panel, MemKey::Word(DATA_BASE), "1");
         let msg = &h.log.entries.last().unwrap().text;
         assert!(msg.contains("0x10010000") && !msg.contains("Text Segment"), "{msg}");
+    }
+
+    #[test]
+    fn the_format_list_matches_what_the_grid_can_show() {
+        // Every register/settings format is offered here too (Binary included), plus Double.
+        for f in NumFormat::ALL {
+            assert!(MEM_FORMATS.contains(&f), "{f:?} missing from the Memory panel's format list");
+        }
+        let mut h = Harness::new();
+        let mut panel = MemoryPanel::new();
+        panel.set_mode(ViewMode::Bytes);
+        h.settings.mem_format = NumFormat::Binary;
+        h.frame(vec![], |ui, cx| panel.ui(ui, cx));
+        assert!(h.painted("01001000"), "'H' as bits: {:?}", h.texts);
+    }
+
+    #[test]
+    fn double_format_shows_and_edits_doubles() {
+        let mut h = Harness::new();
+        let mut panel = MemoryPanel::new();
+        // `tenth: .double 0.1` at .data+16 (low word first).
+        h.machine.mem.poke_u32(DATA_BASE + 16, 0x9999_999a);
+        h.machine.mem.poke_u32(DATA_BASE + 20, 0x3fb9_9999);
+        assert!(!double_view(&h.ctx, h.settings.mem_format));
+        set_double_view(&h.ctx, &mut h.settings.mem_format, true);
+        assert_eq!(h.settings.mem_format, NumFormat::Float, "Double is the Float format, 8 bytes wide");
+        h.frame(vec![], |ui, cx| panel.ui(ui, cx));
+        assert!(h.painted("Double"), "the selector names it");
+        assert!(h.painted("0.1"), "{:?}", h.texts);
+        assert!(h.painted("+8"), "two doubles per row: {:?}", h.texts);
+        h.hover_sweep(|ui, cx| panel.ui(ui, cx));
+
+        edit(&mut h, &mut panel, MemKey::Double(DATA_BASE + 24), "-2.5");
+        assert_eq!(model::peek_u64(&h.machine.mem, DATA_BASE + 24), (-2.5f64).to_bits());
+        assert!(h.log.entries.last().unwrap().text.contains("doubleword at 0x10010018 set to -2.5"));
+        edit(&mut h, &mut panel, MemKey::Double(DATA_BASE + 24), "0x3ff0000000000000");
+        assert_eq!(model::peek_u64(&h.machine.mem, DATA_BASE + 24), 1.0f64.to_bits());
+        // The editor starts with the current value, which round-trips.
+        h.frame(vec![], |ui, cx| panel.begin_edit(ui, cx, MemKey::Double(DATA_BASE + 16)));
+        assert_eq!(panel.edit.as_ref().map(|e| e.text.as_str()), Some("0.1"));
+        panel.edit = None;
+
+        // Choosing another format (here or in the Settings window) leaves Double.
+        h.settings.mem_format = NumFormat::Hex;
+        assert!(!double_view(&h.ctx, h.settings.mem_format));
+        h.frame(vec![], |ui, cx| panel.ui(ui, cx));
+        assert!(h.painted("9999999a"), "{:?}", h.texts);
+        // ...and picking Float again does not bring Double back by itself.
+        set_double_view(&h.ctx, &mut h.settings.mem_format, false);
+        h.settings.mem_format = NumFormat::Float;
+        assert!(!double_view(&h.ctx, h.settings.mem_format));
+    }
+
+    #[test]
+    fn word_tooltips_offer_the_double_reading() {
+        let mut h = Harness::new();
+        let mut panel = MemoryPanel::new();
+        h.machine.mem.poke_u32(DATA_BASE + 16, 0x9999_999a);
+        h.machine.mem.poke_u32(DATA_BASE + 20, 0x3fb9_9999);
+        h.frame(vec![], |ui, cx| panel.ui(ui, cx));
+        // The high word of `.double 0.1` reads as 0.1 together with the word before it.
+        h.frame(vec![], |ui, cx| {
+            let fd = grid::FrameData::new(ui, cx);
+            let pair = model::double_around(&cx.machine.mem, DATA_BASE + 20);
+            grid::word_tooltip(ui, &fd, DATA_BASE + 20, 0x3fb9_9999, false, &[], pair);
+        });
+        assert!(h.painted("Double (with previous word)"), "{:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "0.1"), "{:?}", h.texts);
+        h.frame(vec![], |ui, cx| {
+            let fd = grid::FrameData::new(ui, cx);
+            let pair = model::double_around(&cx.machine.mem, DATA_BASE + 16);
+            grid::word_tooltip(ui, &fd, DATA_BASE + 16, 0x9999_999a, false, &[], pair);
+        });
+        assert!(h.painted("Double (with next word)"), "{:?}", h.texts);
     }
 
     #[test]

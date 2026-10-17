@@ -7,7 +7,7 @@ use crate::panels::{Action, MessageLog, Nav, PanelCtx, RunInfo};
 use crate::settings::Settings;
 use eframe::egui;
 use mips_core::layout::{DATA_BASE, SP_INIT, TEXT_BASE};
-use mips_core::program::{DataChunk, SourceLoc, Symbol, TextEntry};
+use mips_core::program::{DataChunk, DataItem, DataKind, SourceLoc, Symbol, TextEntry};
 use mips_core::{Machine, MachineConfig, Program};
 use std::sync::Arc;
 
@@ -24,6 +24,8 @@ pub struct Harness {
     pub run: RunInfo,
     pub nav: Nav,
     pub actions: Vec<Action>,
+    /// Every text painted in the last frame.
+    pub texts: Vec<String>,
     time: f64,
 }
 
@@ -45,11 +47,19 @@ pub fn sample_program() -> Program {
     let mut bytes = b"Hello\0\0\0".to_vec();
     bytes.extend([1u8, 0, 0, 0, 2, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]);
     let sym = |name: &str, addr: u32| Symbol { name: name.to_string(), addr, global: false, loc: SourceLoc::new(0, 1) };
+    let item = |addr: u32, kind: DataKind, size: u32, label: &str| DataItem {
+        addr,
+        kind,
+        size,
+        labels: vec![label.to_string()],
+        loc: SourceLoc::new(0, 1),
+    };
     Program {
         files: Vec::new(),
         text,
         data: vec![DataChunk { addr: DATA_BASE, bytes }],
         symbols: vec![sym("main", TEXT_BASE), sym("msg", DATA_BASE), sym("arr", DATA_BASE + 8)],
+        data_items: vec![item(DATA_BASE, DataKind::Asciiz, 6, "msg"), item(DATA_BASE + 8, DataKind::Word, 12, "arr")],
         diagnostics: Vec::new(),
     }
 }
@@ -99,6 +109,7 @@ impl Harness {
             run,
             nav: Nav::default(),
             actions: Vec::new(),
+            texts: Vec::new(),
             time: 0.0,
         }
     }
@@ -113,7 +124,7 @@ impl Harness {
             ..Default::default()
         };
         let Self { ctx, machine, doc, settings, log, run, nav, actions, .. } = self;
-        let output = ctx.run_ui(input, |ui| {
+        let mut output = ctx.run_ui(input, |ui| {
             let mut cx = PanelCtx {
                 machine: &mut *machine,
                 doc: &mut *doc,
@@ -125,7 +136,16 @@ impl Harness {
             };
             draw(ui, &mut cx);
         });
+        self.texts.clear();
+        for clipped in std::mem::take(&mut output.shapes) {
+            collect_text(&clipped.shape, &mut self.texts);
+        }
         output.drop_without_applying_deltas();
+    }
+
+    /// Whether some text painted in the last frame contains `needle`.
+    pub fn painted(&self, needle: &str) -> bool {
+        self.texts.iter().any(|t| t.contains(needle))
     }
 
     /// Move the pointer over a grid of points covering the screen, a couple of
@@ -143,6 +163,14 @@ impl Harness {
             y += 9.0;
         }
         self.frame(vec![egui::Event::PointerGone], &mut draw);
+    }
+}
+
+fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
+    match shape {
+        egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect_text(s, out)),
+        _ => {}
     }
 }
 

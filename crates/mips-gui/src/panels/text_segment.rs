@@ -1048,7 +1048,6 @@ mod tests {
             assert!(shown.contains("next to execute"), "PC {pc:#x}: {shown}");
         }
         assert!(h.nav.inspect_addr.is_none());
-        drop(both);
         assert!(inspector.follows_pc(), "programmatic navigation must not pin the Inspector");
         assert_eq!(text.selected, None, "nothing is selected until the user clicks");
 
@@ -1060,7 +1059,6 @@ mod tests {
             });
         };
         h.click_text("0x00400018", false, &mut both);
-        drop(both);
         assert_eq!(text.selected, Some(TEXT_BASE + 24));
         assert!(!inspector.follows_pc());
     }

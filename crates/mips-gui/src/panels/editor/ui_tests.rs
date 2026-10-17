@@ -522,8 +522,28 @@ fn f1_opens_the_reference_page_or_searches_for_the_word() {
     assert_eq!(f1_at(&mut h, "$v0"), vec![Action::ShowReference(RefTarget::Register("$v0".into()))]);
     // No page of its own: search the Reference for the word instead.
     assert_eq!(f1_at(&mut h, "frob"), vec![Action::ShowReference(RefTarget::Search("frobnicate".into()))]);
-    assert_eq!(f1_at(&mut h, "main"), vec![Action::ShowReference(RefTarget::Search("main".into()))]);
     assert_eq!(f1_at(&mut h, "print"), vec![Action::ShowReference(RefTarget::Search("print".into()))]);
+    // On a label's own definition there is nothing to look up: a notice says what it is.
+    assert_eq!(f1_at(&mut h, "main"), vec![]);
+    assert!(panel.notice.as_ref().is_some_and(|(n, _)| n.contains("main is a label, defined on this line")));
+}
+
+#[test]
+fn f1_on_a_name_the_program_defines_goes_to_its_definition() {
+    let src = ".eqv N 4\n.macro done\n    li $v0, 10\n.end_macro\nmain:   li $t0, N\n        j main\n        done\n";
+    let mut h = Harness::new(src);
+    let mut panel = EditorPanel::new();
+    let mut f1_at = |h: &mut Harness, needle: &str| {
+        h.actions.clear();
+        focus_at(h, &mut panel, src.rfind(needle).unwrap() + 1);
+        draw(h, &mut panel, vec![key(Key::F1, Modifiers::NONE)]);
+        std::mem::take(&mut h.actions)
+    };
+    // Not a fuzzy Reference search for "main" (which used to open the div page).
+    assert_eq!(f1_at(&mut h, "main"), vec![Action::GotoSource(SourceLoc::new(0, 5))]);
+    assert_eq!(f1_at(&mut h, "N\n"), vec![Action::GotoSource(SourceLoc::new(0, 1))]);
+    assert_eq!(f1_at(&mut h, "done\n"), vec![Action::GotoSource(SourceLoc::new(0, 2))]);
+    assert!(panel.notice.as_ref().is_some_and(|(n, _)| n.contains("done is a macro defined on line 2")));
 }
 
 #[test]

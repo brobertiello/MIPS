@@ -8,21 +8,27 @@ use std::cmp::Ordering;
 pub(crate) enum SortKey {
     Name,
     Address,
+    /// What the label names: code, or the directive that declared the data.
+    Type,
     Segment,
     Global,
     Line,
 }
 
 impl SortKey {
-    /// Every column, in display order.
-    pub(crate) const ALL: [SortKey; 5] =
-        [SortKey::Name, SortKey::Address, SortKey::Segment, SortKey::Global, SortKey::Line];
+    /// Every sortable column, in display order (the Value column, between
+    /// Type and Segment, cannot be sorted). The table lays its columns out
+    /// in `symbols::COLUMNS`.
+    #[cfg(test)]
+    pub(crate) const ALL: [SortKey; 6] =
+        [SortKey::Name, SortKey::Address, SortKey::Type, SortKey::Segment, SortKey::Global, SortKey::Line];
 
     /// Column title.
     pub(crate) fn title(self) -> &'static str {
         match self {
             SortKey::Name => "Name",
             SortKey::Address => "Address",
+            SortKey::Type => "Type",
             SortKey::Segment => "Segment",
             SortKey::Global => "Global",
             SortKey::Line => "Line",
@@ -34,6 +40,9 @@ impl SortKey {
         match self {
             SortKey::Name => "The label's name, as written before the colon.",
             SortKey::Address => "The address the label stands for.",
+            SortKey::Type => {
+                "What the label names: code, or the data directive that declared it (.word ×3 = three words)."
+            }
             SortKey::Segment => "The memory segment the address is in (.text code, .data data, ...).",
             SortKey::Global => "Declared with .globl, making it visible to other files.",
             SortKey::Line => "The source line where the label is defined.",
@@ -58,7 +67,7 @@ impl KindFilter {
         match self {
             KindFilter::All => "All labels",
             KindFilter::Code => "Code labels",
-            KindFilter::Data => "Data labels",
+            KindFilter::Data => "Variables (data labels)",
         }
     }
 
@@ -95,18 +104,32 @@ fn cmp_ignore_case(a: &str, b: &str) -> Ordering {
     a.chars().flat_map(char::to_lowercase).cmp(b.chars().flat_map(char::to_lowercase)).then_with(|| a.cmp(b))
 }
 
+/// Whether the filter text matches the label's type (`types[i]`): a filter
+/// starting with `.` such as `.word` or `.asciiz` lists the variables
+/// declared with that directive; `code` lists code labels.
+fn matches_type(type_text: &str, query: &str) -> bool {
+    let q = query.trim().to_ascii_lowercase();
+    (q.starts_with('.') || q == "code") && type_text.to_ascii_lowercase().starts_with(&q)
+}
+
 /// Indices into `symbols` of the labels to show, filtered and sorted.
-/// Ties are broken by name and then address so the order is stable.
-/// `Global` ascending lists `.globl` labels first.
+/// `types[i]` is the Type column text of symbol `i` (missing entries count
+/// as empty). Ties are broken by name and then address so the order is
+/// stable. `Global` ascending lists `.globl` labels first.
 pub(crate) fn build_view(
     symbols: &[Symbol],
+    types: &[String],
     query: &str,
     kind: KindFilter,
     key: SortKey,
     ascending: bool,
 ) -> Vec<usize> {
-    let mut rows: Vec<usize> =
-        (0..symbols.len()).filter(|&i| kind.accepts(&symbols[i]) && matches_query(&symbols[i], query)).collect();
+    let type_of = |i: usize| types.get(i).map_or("", String::as_str);
+    let mut rows: Vec<usize> = (0..symbols.len())
+        .filter(|&i| {
+            kind.accepts(&symbols[i]) && (matches_query(&symbols[i], query) || matches_type(type_of(i), query))
+        })
+        .collect();
     rows.sort_by(|&a, &b| {
         let (x, y) = (&symbols[a], &symbols[b]);
         let by_name = || cmp_ignore_case(&x.name, &y.name).then_with(|| x.addr.cmp(&y.addr));
@@ -114,6 +137,7 @@ pub(crate) fn build_view(
         let order = match key {
             SortKey::Name => by_name(),
             SortKey::Address => by_addr(),
+            SortKey::Type => type_of(a).cmp(type_of(b)).then_with(by_addr),
             SortKey::Segment => x.segment().cmp(&y.segment()).then_with(by_addr),
             SortKey::Global => y.global.cmp(&x.global).then_with(by_name),
             SortKey::Line => x.loc.cmp(&y.loc).then_with(by_name),
@@ -181,11 +205,11 @@ mod tests {
         assert!(is_code(&s[0]));
         assert!(is_code(&s[5]));
         assert!(!is_code(&s[3]));
-        let code = build_view(&s, "", KindFilter::Code, SortKey::Address, true);
+        let code = build_view(&s, &[], "", KindFilter::Code, SortKey::Address, true);
         assert_eq!(names(&s, &code), ["main", "loop", "Done", "handler"]);
-        let data = build_view(&s, "", KindFilter::Data, SortKey::Address, true);
+        let data = build_view(&s, &[], "", KindFilter::Data, SortKey::Address, true);
         assert_eq!(names(&s, &data), ["msg", "array"]);
-        assert_eq!(build_view(&s, "", KindFilter::All, SortKey::Address, true).len(), 6);
+        assert_eq!(build_view(&s, &[], "", KindFilter::All, SortKey::Address, true).len(), 6);
     }
 
     #[test]
@@ -201,25 +225,40 @@ mod tests {
         assert!(!matches_query(&s[1], "0x1001"));
         assert!(!matches_query(&s[1], "0x"));
         assert!(!matches_query(&s[1], "1001"));
-        let rows = build_view(&s, "o", KindFilter::All, SortKey::Name, true);
+        let rows = build_view(&s, &[], "o", KindFilter::All, SortKey::Name, true);
         assert_eq!(names(&s, &rows), ["Done", "loop"]);
     }
 
     #[test]
     fn sorting() {
         let s = symbols();
-        let by_name = build_view(&s, "", KindFilter::All, SortKey::Name, true);
+        let by_name = build_view(&s, &[], "", KindFilter::All, SortKey::Name, true);
         assert_eq!(names(&s, &by_name), ["array", "Done", "handler", "loop", "main", "msg"]);
-        let by_name_desc = build_view(&s, "", KindFilter::All, SortKey::Name, false);
+        let by_name_desc = build_view(&s, &[], "", KindFilter::All, SortKey::Name, false);
         assert_eq!(names(&s, &by_name_desc), ["msg", "main", "loop", "handler", "Done", "array"]);
-        let by_line = build_view(&s, "", KindFilter::All, SortKey::Line, true);
+        let by_line = build_view(&s, &[], "", KindFilter::All, SortKey::Line, true);
         assert_eq!(names(&s, &by_line), ["msg", "array", "main", "loop", "Done", "handler"]);
-        let by_global = build_view(&s, "", KindFilter::All, SortKey::Global, true);
+        let by_global = build_view(&s, &[], "", KindFilter::All, SortKey::Global, true);
         assert_eq!(names(&s, &by_global)[..2], ["array", "main"]);
-        let by_segment = build_view(&s, "", KindFilter::All, SortKey::Segment, true);
+        let by_segment = build_view(&s, &[], "", KindFilter::All, SortKey::Segment, true);
         assert_eq!(names(&s, &by_segment), ["main", "loop", "Done", "msg", "array", "handler"]);
-        assert_eq!(SortKey::ALL.len(), 5);
+        assert_eq!(SortKey::ALL.len(), 6);
         assert!(SortKey::ALL.iter().all(|k| !k.title().is_empty() && !k.tooltip().is_empty()));
+    }
+
+    #[test]
+    fn types_sort_and_filter() {
+        let s = symbols();
+        let types: Vec<String> =
+            ["code", "code", "code", ".asciiz", ".word ×4", "code"].iter().map(|t| t.to_string()).collect();
+        let by_type = build_view(&s, &types, "", KindFilter::All, SortKey::Type, true);
+        assert_eq!(names(&s, &by_type), ["msg", "array", "main", "loop", "Done", "handler"]);
+        let words = build_view(&s, &types, ".word", KindFilter::All, SortKey::Address, true);
+        assert_eq!(names(&s, &words), ["array"]);
+        let code = build_view(&s, &types, "code", KindFilter::All, SortKey::Address, true);
+        assert_eq!(code.len(), 4);
+        // Missing types count as empty.
+        assert_eq!(build_view(&s, &types[..2], ".asciiz", KindFilter::All, SortKey::Name, true).len(), 0);
     }
 
     #[test]

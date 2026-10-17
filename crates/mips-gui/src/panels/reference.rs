@@ -114,9 +114,15 @@ impl BrowserState {
             Resolved::Search(text) => {
                 self.search = text;
                 self.refresh_scores(index);
-                if let Some(best) = index.best_match(&self.search) {
+                // Open a page only when the text names it (a mnemonic or its
+                // start); a word that merely occurs in some description is
+                // listed with the other matches, without jumping to an
+                // unrelated page.
+                if let Some(best) = index.named_match(&self.search) {
                     let page = index.entries[best].page.clone();
                     self.go(page, true);
+                } else {
+                    self.reveal = REVEAL_FRAMES;
                 }
                 self.focus_search = true;
             }
@@ -442,6 +448,21 @@ mod tests {
         p.state.go_back();
         p.state.go_forward();
         assert_eq!(p.state.back.len(), visited);
+    }
+
+    #[test]
+    fn a_search_request_for_a_loose_word_lists_matches_without_jumping() {
+        let mut h = Harness::new();
+        let mut p = ReferencePanel::new();
+        h.nav.reference = Some(RefTarget::Instruction(Op::Lw));
+        h.frames(1, draw(&mut p));
+        // "main" only occurs in descriptions (the div page mentions "remainder").
+        h.nav.reference = Some(RefTarget::Search("main".into()));
+        h.frames(2, draw(&mut p));
+        assert_eq!(p.state.page, Page::Instruction(Op::Lw), "the page stays");
+        assert_eq!(p.state.search, "main");
+        assert!(p.state.match_count() > 0);
+        assert!(h.painted().contains("matches"), "{}", h.painted());
     }
 
     #[test]

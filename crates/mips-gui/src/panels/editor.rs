@@ -408,10 +408,12 @@ impl EditorPanel {
     }
 
     /// F1: open the reference for the instruction / directive / register at
-    /// the caret; for any other word (a label, a misspelt mnemonic, a word in
-    /// a comment), search the reference for it.
+    /// the caret. On a name the program defines (a label, a macro, an `.eqv`
+    /// constant) jump to its definition instead, which is what that name
+    /// means; for any other word (a misspelt mnemonic, a word in a comment)
+    /// search the reference for it.
     fn reference_at_caret(&mut self, ctx: &egui::Context, cx: &mut PanelCtx, now: f64) {
-        let (target, word) = editor_selection(ctx)
+        let (target, word, caret_line) = editor_selection(ctx)
             .map(|sel| {
                 let text = &cx.doc.text;
                 let (line, col) = ops::line_col(text, sel.cursor);
@@ -424,9 +426,27 @@ impl EditorPanel {
                     .or_else(|| at.checked_sub(1).and_then(|b| help::target_at(line_text, b, Some(&names))))
                     .map(|(t, _)| t);
                 let word = help::word_at(line_text, at).map(str::to_string);
-                (target, word)
+                (target, word, Some(line as u32 + 1))
             })
             .unwrap_or_default();
+        if let Some(t) = &target
+            && let Some(def) = t.definition_line()
+        {
+            let what = match t {
+                HelpTarget::Macro { .. } => "a macro",
+                HelpTarget::Eqv { .. } => "a constant (.eqv)",
+                _ => "a label",
+            };
+            let name = t.display_name();
+            let hint = "F1 on an instruction, directive or register opens its Reference page.";
+            if caret_line == Some(def) {
+                self.set_notice(format!("{name} is {what}, defined on this line. {hint}"), now);
+            } else {
+                cx.act(Action::GotoSource(SourceLoc::new(0, def)));
+                self.set_notice(format!("{name} is {what} defined on line {def}: here is its definition. {hint}"), now);
+            }
+            return;
+        }
         match (target.as_ref().and_then(HelpTarget::reference), word) {
             (Some(r), _) => cx.act(Action::ShowReference(r)),
             (None, Some(word)) => cx.act(Action::ShowReference(RefTarget::Search(word))),

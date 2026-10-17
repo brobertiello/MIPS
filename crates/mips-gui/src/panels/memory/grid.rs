@@ -8,8 +8,9 @@
 //! vertically, yet scrolls horizontally with the columns.
 
 use super::model::{
-    ROW_BYTES, RowData, byte_cell_chars, byte_cell_text, describe_pointer, label_with_offset, labels_in_range,
-    nearest_label, right_aligned, row_address, window_rows, word_cell_chars, word_cell_text,
+    DOUBLE_CELL_CHARS, ROW_BYTES, RowData, byte_cell_chars, byte_cell_text, describe_pointer, double_around,
+    double_cell_text, label_with_offset, labels_in_range, nearest_label, right_aligned, row_address, window_rows,
+    word_cell_chars, word_cell_text,
 };
 use super::{MemKey, MemoryPanel, ViewMode};
 use crate::format::{self, NumFormat};
@@ -49,6 +50,8 @@ pub(super) struct FrameData<'a> {
     pub pal: Palette,
     pub m: Metrics,
     pub fmt: NumFormat,
+    /// The word view shows 8-byte doubles (the Double format).
+    pub double: bool,
     pub cpu: CpuState,
     pub program: Option<Arc<Program>>,
     pub heap_ptr: u32,
@@ -73,6 +76,7 @@ impl<'a> FrameData<'a> {
             pal,
             m: Metrics::new(ui),
             fmt: cx.settings.mem_format,
+            double: super::double_view(ui.ctx(), cx.settings.mem_format),
             cpu,
             program: cx.machine.program.clone(),
             heap_ptr: cx.machine.sys.heap_ptr,
@@ -224,7 +228,7 @@ struct GridCols {
     width: f32,
 }
 
-fn grid_cols(mode: ViewMode, fmt: NumFormat, cw: f32) -> GridCols {
+fn grid_cols(mode: ViewMode, fmt: NumFormat, double: bool, cw: f32) -> GridCols {
     let pad = cw * 0.5;
     let mut x = pad;
     let addr = (x, 10.0 * cw);
@@ -239,6 +243,12 @@ fn grid_cols(mode: ViewMode, fmt: NumFormat, cw: f32) -> GridCols {
             if i == 7 {
                 x += 0.8 * cw;
             }
+        }
+    } else if double {
+        let w = DOUBLE_CELL_CHARS as f32 * cw;
+        for _ in 0..2 {
+            cells.push((x, w));
+            x += w + 1.2 * cw;
         }
     } else {
         let w = word_cell_chars(fmt) as f32 * cw;
@@ -263,7 +273,7 @@ fn sub_rect(row: Rect, (x, w): (f32, f32)) -> Rect {
 pub(super) fn show(panel: &mut MemoryPanel, ui: &mut egui::Ui, cx: &mut PanelCtx) {
     let fd = FrameData::new(ui, cx);
     let mode = panel.mode;
-    let cols = grid_cols(mode, fd.fmt, fd.m.cw);
+    let cols = grid_cols(mode, fd.fmt, fd.double, fd.m.cw);
     let rows = window_rows(panel.window_base);
     let scroll = panel.scroll_to_row.take();
     let header_font = fd.m.font.clone();
@@ -271,6 +281,8 @@ pub(super) fn show(panel: &mut MemoryPanel, ui: &mut egui::Ui, cx: &mut PanelCtx
     let muted = fd.pal.muted;
     let header_bg = fd.header_bg;
     let fmt = fd.fmt;
+    // Doubles are numbers: right-aligned like floats.
+    let right = right_aligned(fmt) || (fd.double && mode == ViewMode::Words);
     let out = virtual_table(
         ui,
         "memory_grid",
@@ -283,11 +295,11 @@ pub(super) fn show(panel: &mut MemoryPanel, ui: &mut egui::Ui, cx: &mut PanelCtx
         |painter, rect| {
             let cell = |c: (f32, f32)| sub_rect(rect, c);
             paint_cell_text(painter, cell(cols.addr), "Address", &header_font, muted, false);
-            let step = if cols.cells.len() == 4 { 4 } else { 1 };
+            let step = 16 / cols.cells.len();
             for (i, &c) in cols.cells.iter().enumerate() {
                 // Wide enough for "+c" even in the narrow ASCII byte view.
                 let c = (c.0, c.1.max(2.0 * header_cw));
-                paint_cell_text(painter, cell(c), &format!("+{:x}", i * step), &header_font, muted, right_aligned(fmt));
+                paint_cell_text(painter, cell(c), &format!("+{:x}", i * step), &header_font, muted, right);
             }
             paint_cell_text(painter, cell(cols.ascii), "ASCII", &header_font, muted, false);
             paint_cell_text(
@@ -342,6 +354,12 @@ fn draw_row(
             for (i, &col) in cols.cells.iter().enumerate() {
                 let cell = sub_rect(rect, col);
                 editor = editor.or(draw_byte_cell(panel, ui, cx, fd, &painter, cell, &row, i));
+            }
+        }
+        _ if fd.double => {
+            for (i, &col) in cols.cells.iter().enumerate() {
+                let cell = sub_rect(rect, col);
+                editor = editor.or(draw_double_cell(panel, ui, cx, fd, &painter, cell, &row, i));
             }
         }
         _ => {
@@ -455,7 +473,8 @@ pub(super) fn draw_word_cell(
     if resp.hovered() {
         painter.rect_stroke(outline, 2.0, Stroke::new(1.0, fd.pal.muted), StrokeKind::Inside);
     }
-    let resp = resp.on_hover_ui(|ui| word_tooltip(ui, fd, addr, value, written, extra));
+    let pair = double_around(&cx.machine.mem, addr);
+    let resp = resp.on_hover_ui(|ui| word_tooltip(ui, fd, addr, value, written, extra, pair));
     if resp.clicked() {
         panel.selected = Some(addr);
     }
@@ -464,6 +483,117 @@ pub(super) fn draw_word_cell(
     }
     resp.context_menu(|ui| word_menu(panel, ui, cx, fd, addr, value));
     None
+}
+
+/// Draw one double cell (word view in the Double format): the 8 bytes at
+/// `row.double_addr(i)`, low word first. Returns where to put the editor if
+/// this double is being edited.
+#[allow(clippy::too_many_arguments)]
+fn draw_double_cell(
+    panel: &mut MemoryPanel,
+    ui: &mut egui::Ui,
+    cx: &mut PanelCtx,
+    fd: &FrameData,
+    painter: &egui::Painter,
+    cell: Rect,
+    row: &RowData,
+    i: usize,
+) -> Option<(Rect, f32)> {
+    let addr = row.double_addr(i);
+    let bits = row.double(i);
+    let written = row.double_written(i);
+    let key = MemKey::Double(addr);
+    let outline = cell.expand2(vec2(fd.m.cw * 0.3, 0.0));
+    if panel.edit.as_ref().is_some_and(|e| e.key == key) {
+        let width = outline.width().max(fd.m.cw * 26.0);
+        return Some((Rect::from_min_size(outline.min, vec2(width, outline.height())), width));
+    }
+    if written {
+        painter.rect_filled(outline, 2.0, fd.pal.changed_bg);
+    }
+    let text = double_cell_text(bits);
+    paint_cell_text(painter, cell, &text, &fd.m.font, fd.value_color(written, bits == 0), true);
+    if !labels_in_range(fd.symbols(), addr, addr as u64 + 8).is_empty() {
+        paint_label_mark(painter, outline, fd.pal.syn_label);
+    }
+    paint_pointer_outlines(painter, fd, outline, addr, 8);
+    if panel.selected.is_some_and(|s| s & !7 == addr) {
+        painter.rect_stroke(outline.expand(1.0), 2.0, Stroke::new(2.0, fd.pal.pc_marker), StrokeKind::Outside);
+    }
+
+    let resp = ui.interact(outline, ui.id().with(("mem_double", addr)), Sense::click());
+    if resp.hovered() {
+        painter.rect_stroke(outline, 2.0, Stroke::new(1.0, fd.pal.muted), StrokeKind::Inside);
+    }
+    let resp = resp.on_hover_ui(|ui| double_tooltip(ui, fd, addr, bits, written));
+    if resp.clicked() {
+        panel.selected = Some(addr);
+    }
+    if resp.double_clicked() {
+        panel.begin_edit(ui, cx, key);
+    }
+    resp.context_menu(|ui| {
+        if ui
+            .add_enabled(fd.editable, egui::Button::new("Edit double"))
+            .on_disabled_hover_text("Pause the program to edit memory.")
+            .clicked()
+        {
+            panel.begin_edit(ui, cx, key);
+            ui.close();
+        }
+        ui.separator();
+        if ui.button(format!("Copy address ({})", format::hex32(addr))).clicked() {
+            ui.ctx().copy_text(format::hex32(addr));
+            ui.close();
+        }
+        if ui.button(format!("Copy value ({text})")).clicked() {
+            ui.ctx().copy_text(text.clone());
+            ui.close();
+        }
+        if ui.button(format!("Copy bits (0x{bits:016x})")).clicked() {
+            ui.ctx().copy_text(format!("0x{bits:016x}"));
+            ui.close();
+        }
+    });
+    None
+}
+
+/// Tooltip for a double: value, both words, bytes and the IEEE-754 fields.
+fn double_tooltip(ui: &mut egui::Ui, fd: &FrameData, addr: u32, bits: u64, written: bool) {
+    ui.set_max_width(460.0);
+    let mut title = format!("Double at {}  ({})", format::hex32(addr), Segment::of(addr).name());
+    if let Some((name, off)) = nearest_label(fd.symbols(), addr, 4096) {
+        title.push_str(&format!("  -  {}", label_with_offset(name, off)));
+    }
+    ui.label(RichText::new(title).strong());
+    let (lo, hi) = (bits as u32, (bits >> 32) as u32);
+    egui::Grid::new("mem_double_tip").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
+        let rows = [
+            ("Double", format::double_text(f64::from_bits(bits))),
+            ("Bits", format!("0x{bits:016x}")),
+            ("Low word", format!("{} at {}", format::hex32(lo), format::hex32(addr))),
+            ("High word", format!("{} at {}", format::hex32(hi), format::hex32(addr.wrapping_add(4)))),
+            ("Bytes", format!("{}  {}", values::le_bytes_text(lo), values::le_bytes_text(hi))),
+        ];
+        for (label, text) in rows {
+            ui.label(RichText::new(label).weak());
+            ui.label(RichText::new(text).monospace());
+            ui.end_row();
+        }
+    });
+    ui.label(RichText::new(values::explain_f64(bits)).monospace().small());
+    ui.label(
+        RichText::new(
+            "A double takes 8 bytes: the low word comes first in memory, as .double and sdc1 store it \
+             (ldc1 $f0 loads the low word into $f0 and the high word into $f1).",
+        )
+        .small()
+        .weak(),
+    );
+    if written {
+        ui.label(RichText::new("Written during the last step / run.").color(fd.pal.changed));
+    }
+    tooltip_footer(ui, fd, "double");
 }
 
 /// Draw one byte cell. Returns where to put the editor if this byte is being edited.
@@ -591,7 +721,15 @@ fn as_instruction(fd: &FrameData, addr: u32, word: u32) -> Option<String> {
 }
 
 /// Tooltip for a memory word: every format, bytes, instruction, pointer, markers.
-pub(super) fn word_tooltip(ui: &mut egui::Ui, fd: &FrameData, addr: u32, value: u32, written: bool, extra: &[String]) {
+pub(super) fn word_tooltip(
+    ui: &mut egui::Ui,
+    fd: &FrameData,
+    addr: u32,
+    value: u32,
+    written: bool,
+    extra: &[String],
+    (pair_addr, pair_bits): (u32, u64),
+) {
     ui.set_max_width(420.0);
     let seg = Segment::of(addr);
     let mut title = format!("Word at {}  ({})", format::hex32(addr), seg.name());
@@ -614,6 +752,14 @@ pub(super) fn word_tooltip(ui: &mut egui::Ui, fd: &FrameData, addr: u32, value: 
         ui.label(RichText::new("Bytes").weak());
         ui.label(RichText::new(values::le_bytes_text(value)).monospace())
             .on_hover_text("As stored in memory, lowest address first (MIPS here is little-endian).");
+        ui.end_row();
+        let with = if pair_addr == addr { "with next word" } else { "with previous word" };
+        ui.label(RichText::new(format!("Double ({with})")).weak()).on_hover_text(format!(
+            "The 8 bytes {} .. {} read as an IEEE-754 double (low word first), as .double and ldc1 use them.",
+            format::hex32(pair_addr),
+            format::hex32(pair_addr.wrapping_add(7))
+        ));
+        ui.label(RichText::new(format::double_text(f64::from_bits(pair_bits))).monospace());
         ui.end_row();
         ui.label(RichText::new("Instruction").weak());
         match as_instruction(fd, addr, value) {
@@ -692,9 +838,14 @@ mod tests {
     #[test]
     fn grid_columns_do_not_overlap() {
         for mode in [ViewMode::Words, ViewMode::Bytes] {
-            for fmt in NumFormat::ALL {
-                let c = grid_cols(mode, fmt, 8.0);
-                assert_eq!(c.cells.len(), if mode == ViewMode::Bytes { 16 } else { 4 });
+            for (fmt, double) in NumFormat::ALL.into_iter().flat_map(|f| [(f, false), (f, true)]) {
+                let c = grid_cols(mode, fmt, double, 8.0);
+                let cells = match (mode, double) {
+                    (ViewMode::Bytes, _) => 16,
+                    (_, true) => 2,
+                    _ => 4,
+                };
+                assert_eq!(c.cells.len(), cells);
                 let mut end = c.addr.0 + c.addr.1;
                 for &(x, w) in &c.cells {
                     assert!(x >= end, "{mode:?} {fmt:?}");
@@ -710,8 +861,12 @@ mod tests {
     #[test]
     fn hex_word_view_fits_a_typical_panel() {
         // 14 pt Hack is ~8.4 px per character; the default right dock is ~600 px.
-        let c = grid_cols(ViewMode::Words, NumFormat::Hex, 8.4);
+        let c = grid_cols(ViewMode::Words, NumFormat::Hex, false, 8.4);
         assert!(c.notes < 600.0, "notes start at {}", c.notes);
+        // Two doubles per row take less room than four floats.
+        let double = grid_cols(ViewMode::Words, NumFormat::Float, true, 8.4);
+        let float = grid_cols(ViewMode::Words, NumFormat::Float, false, 8.4);
+        assert!(double.notes <= float.notes, "{} > {}", double.notes, float.notes);
     }
 
     #[test]
