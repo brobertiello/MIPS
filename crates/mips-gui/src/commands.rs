@@ -232,6 +232,11 @@ impl UiState {
         !self.running && !self.halted && !self.waiting && self.executable()
     }
 
+    /// Step Over / Step Out are available exactly when Step is.
+    pub fn can_step_over(&self) -> bool {
+        self.can_step()
+    }
+
     pub fn step_disabled_reason(&self) -> &'static str {
         if self.running {
             "Pause the program (F6) before stepping."
@@ -265,6 +270,11 @@ impl UiState {
     pub fn can_export(&self) -> bool {
         self.loaded || self.has_source
     }
+
+    /// Exports of the machine's current state (memory, registers) need a loaded program.
+    pub fn can_export_state(&self) -> bool {
+        self.loaded
+    }
 }
 
 #[cfg(test)]
@@ -280,6 +290,8 @@ mod tests {
         let s = UiState { has_source: true, ..Default::default() };
         assert!(s.can_run() && s.can_step());
         assert!(!s.can_reset());
+        assert!(s.can_export() && !s.can_export_state(), "memory exports need a loaded program");
+        assert!(ready().can_export_state());
         let s = UiState { has_source: true, auto_assemble: false, ..Default::default() };
         assert!(!s.can_run() && !s.can_step());
         assert_eq!(s.run_disabled_reason(), "Assemble a program first (F3).");
@@ -288,7 +300,8 @@ mod tests {
     #[test]
     fn running_disables_stepping() {
         let s = UiState { running: true, status: StatusKind::Running, ..ready() };
-        assert!(!s.can_run() && s.can_pause() && !s.can_step() && !s.can_step_back());
+        assert!(!s.can_run() && s.can_pause() && !s.can_step() && !s.can_step_back() && !s.can_step_over());
+        assert!(ready().can_step_over() && !UiState { waiting: true, ..ready() }.can_step_over());
         assert!(s.step_disabled_reason().contains("Pause"));
     }
 

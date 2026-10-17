@@ -209,7 +209,8 @@ impl PcInstruction {
                 "The program has finished: there is no next instruction. Press Reset (F12) to run it again."
             }
             PcInstruction::NoInstruction => {
-                "There is no assembled instruction at the PC, so nothing can execute there."
+                "The PC does not point at an instruction the CPU can execute, so the next step stops with an \
+                 error."
             }
         }
     }
@@ -217,10 +218,13 @@ impl PcInstruction {
 
 /// The instruction at the PC, if a program is loaded.
 ///
-/// Only assembled instructions are disassembled (plus, with self-modifying
-/// code, non-zero words the program stored, which the CPU would execute):
-/// decoding whatever memory holds would show a misleading `nop` past the end
-/// of the program.
+/// What the CPU will do decides what is shown ([`Machine::is_executable`],
+/// the rule the fetch stage uses): an assembled instruction, or with
+/// self-modifying code any word of a mapped page (a zero word is a `nop`),
+/// is disassembled; at the end of the user text (where execution drops off)
+/// it says "end of program", and anywhere else, or at a misaligned PC,
+/// "no instruction". Decoding whatever memory holds would show a misleading
+/// `nop` past the end of the program.
 pub fn pc_instruction(machine: &Machine, reg_names: bool) -> Option<PcInstruction> {
     let program = machine.program.as_ref()?;
     if machine.status == Status::Idle {
@@ -230,11 +234,8 @@ pub fn pc_instruction(machine: &Machine, reg_names: bool) -> Option<PcInstructio
         return Some(PcInstruction::EndOfProgram);
     }
     let pc = machine.cpu.pc;
-    let mem = &machine.mem;
-    let assembled = program.text_at(pc).is_some();
-    let stored_code =
-        mem.allow_text_write && pc.is_multiple_of(4) && pc >= TEXT_BASE && mem.is_mapped(pc) && mem.peek_u32(pc) != 0;
-    if !assembled && !stored_code {
+    let fetchable = pc.is_multiple_of(4) && pc >= TEXT_BASE;
+    if !fetchable || !machine.is_executable(pc) {
         let end = program.user_text_range().map_or(TEXT_BASE, |(_, end)| end);
         return Some(if pc == end { PcInstruction::EndOfProgram } else { PcInstruction::NoInstruction });
     }
@@ -244,11 +245,17 @@ pub fn pc_instruction(machine: &Machine, reg_names: bool) -> Option<PcInstructio
     Some(PcInstruction::Code(disassemble(&instr, pc, &opts)))
 }
 
+/// Hover text of the instruction count.
+pub const EXECUTED_TOOLTIP: &str = "Instructions executed since the program was loaded or reset. Click for the \
+                                    instruction mix (View › Statistics).";
+
 /// Draw the status bar contents. The file name and cursor position sit on
 /// the right; the left side (status, PC, counters, note) is truncated when
-/// the window is too narrow, so the two never overlap.
-pub fn show(ui: &mut egui::Ui, info: &StatusBarInfo) {
+/// the window is too narrow, so the two never overlap. Returns true when the
+/// instruction count was clicked (open the Statistics window).
+pub fn show(ui: &mut egui::Ui, info: &StatusBarInfo) -> bool {
     let p = palette(ui);
+    let mut open_statistics = false;
     egui::Sides::new().shrink_left().truncate().show(
         ui,
         |ui| {
@@ -267,8 +274,11 @@ pub fn show(ui: &mut egui::Ui, info: &StatusBarInfo) {
                     ui.label(RichText::new(instr.text()).monospace().color(color)).on_hover_text(instr.tooltip());
                 }
                 ui.separator();
-                ui.label(format!("{} executed", group_thousands(info.executed)))
-                    .on_hover_text("Instructions executed since the program was loaded or reset.");
+                let executed = egui::Label::new(format!("{} executed", group_thousands(info.executed)))
+                    .sense(egui::Sense::click());
+                if ui.add(executed).on_hover_text(EXECUTED_TOOLTIP).clicked() {
+                    open_statistics = true;
+                }
                 ui.separator();
                 let history = if info.history_limit == 0 {
                     "Undo off".to_string()
@@ -294,6 +304,7 @@ pub fn show(ui: &mut egui::Ui, info: &StatusBarInfo) {
             ui.label(&info.file_title).on_hover_text("The file being edited (• = unsaved changes).");
         },
     );
+    open_statistics
 }
 
 #[cfg(test)]
@@ -366,6 +377,19 @@ mod tests {
         m.mem.poke_u32(TEXT_BASE + 8, 0x2008_0001); // addi $t0, $zero, 1
         m.cpu.pc = TEXT_BASE + 8;
         assert!(code(&m).starts_with("addi"), "{}", code(&m));
+        // ... and any other word of a mapped page, a zero word being a nop (the
+        // CPU executes it), except a zero word at the end of the user text,
+        // where execution drops off.
+        let heap = mips_core::layout::HEAP_BASE;
+        m.mem.poke_u32(heap + 4, 0x2008_0001); // maps the heap page; HEAP_BASE itself stays 0
+        m.cpu.pc = heap;
+        assert!(m.is_executable(heap));
+        assert_eq!(code(&m), "nop", "a zeroed heap word executes as a nop");
+        m.cpu.pc = TEXT_BASE + 8;
+        m.mem.poke_u32(TEXT_BASE + 8, 0);
+        assert_eq!(pc_instruction(&m, true), Some(PcInstruction::EndOfProgram), "the CPU drops off here");
+        m.cpu.pc = heap + 2;
+        assert_eq!(pc_instruction(&m, true), Some(PcInstruction::NoInstruction), "a misaligned PC faults");
         for p in [PcInstruction::Code("nop".into()), PcInstruction::EndOfProgram, PcInstruction::NoInstruction] {
             assert!(!p.text().is_empty() && !p.tooltip().is_empty());
         }

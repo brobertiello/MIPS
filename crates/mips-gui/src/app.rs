@@ -12,35 +12,55 @@
 //!    next repaint.
 
 use crate::appearance::{self, StyleKey};
-use crate::breakpoints;
+use crate::breakpoint_list::{self, BreakpointEvent, BreakpointStore, SavedBreakpoint};
 use crate::commands::{Command, EditorCommand, FontChange, SettingToggle, ShellWindow, UiState};
 use crate::dialogs::{self, PendingOp, PromptChoice, SyscallDialog, WelcomeChoice};
 use crate::docking;
 use crate::document::{Document, UNTITLED};
 use crate::examples::{EXAMPLES, default_program};
-use crate::export::{self, ExportKind, ListingOptions};
+use crate::export::{self, ExportData, ExportKind, ListingOptions, MachineView};
 use crate::files::{self, LineEnding};
+use crate::include_viewer::{IncludeViewer, ViewerCtx, ViewerEvent};
 use crate::menus::{self, MenuCtx, tab_description};
 use crate::panels::{
     Action, LogEntry, LogKind, MessageLog, Nav, PanelCtx, RefTarget, RepeatKey, RunInfo, Tab, bitmap, console, editor,
     inspector, keyboard, memory, messages, pipeline, reference, registers, symbols, text_segment,
 };
-use crate::persist::{self, KEY_SESSION, Session};
+use crate::persist::{self, KEY_BREAKPOINTS, KEY_SESSION, Session};
+use crate::range_dialog::{RangeDialog, RangeRequest};
 use crate::reports;
-use crate::run_loop::{RunLoop, Tick, speed_label};
+use crate::run_loop::{ActiveGoal, RunLoop, StepKind, Tick, speed_label};
 use crate::settings::Settings;
+use crate::settings_ui::{LoadedState, SettingsUi};
 use crate::shortcuts::{self, ShellKey};
+use crate::statistics::StatisticsWindow;
 use crate::status_bar::{self, NOTE_SECONDS, Note, NoteKind, StatusBarInfo, StatusKind};
 use crate::theme::palette_ctx;
 use crate::toolbar;
 use eframe::egui::{self, Id, LayerId};
 use egui_dock::{DockArea, DockState, NodeIndex, Style, TabViewer};
 use mips_core::assembler::assemble_report;
-use mips_core::{AsmOptions, Halt, Machine, MachineEvent, RunOutcome, SourceLoc, Status, StepOutcome};
-use std::collections::HashSet;
+use mips_core::isa::registers::RA;
+use mips_core::layout::SP_INIT;
+use mips_core::program::SourceFile;
+use mips_core::{AsmOptions, Goal, Halt, Machine, MachineEvent, Program, RunOutcome, SourceLoc, Status, StepOutcome};
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
+
+/// How often (seconds) the `.include`d files are checked for changes on disk.
+const INCLUDE_CHECK_SECS: f64 = 1.0;
+
+/// Where and how an export is saved.
+struct ExportTarget {
+    /// For the log: "Data segment dump (as it is now)".
+    what: String,
+    filter: &'static str,
+    extension: &'static str,
+    /// Suggested file name.
+    file_name: String,
+}
 
 /// One instance of every panel.
 pub struct Panels {
@@ -136,6 +156,31 @@ struct Shell {
     /// Names of the source files of the last assembly (index = `SourceLoc::file`),
     /// so locations in `.include`d files can be named even when assembly failed.
     file_names: Vec<String>,
+    /// The source files of the last assembly, with their paths (index = `SourceLoc::file`).
+    source_files: Vec<SourceFile>,
+    /// The settings window's own state (the program-arguments line as typed).
+    settings_ui: SettingsUi,
+    show_statistics: bool,
+    statistics: StatisticsWindow,
+    show_breakpoints: bool,
+    /// The breakpoints by source line, kept in step with `machine.breakpoints`
+    /// while a program is loaded (and kept while none is, e.g. after a failed
+    /// assembly), so they come back on the same lines.
+    bp_lines: Vec<SavedBreakpoint>,
+    /// `machine.breakpoints` when `bp_lines` was last brought up to date.
+    bp_addrs: BTreeSet<u32>,
+    /// Breakpoint lines remembered for other files (persisted).
+    bp_store: BreakpointStore,
+    /// The read-only "Included file" window.
+    include_viewer: IncludeViewer,
+    /// File › Export › Memory range….
+    range_dialog: RangeDialog,
+    /// Program arguments the loaded program received at its last load/reset.
+    loaded_args: Option<Vec<String>>,
+    /// `egui` time of the last check of the `.include`d files on disk.
+    includes_checked_at: f64,
+    /// The source file (index) the PC was in when execution last stopped.
+    last_stop_file: Option<u16>,
 }
 
 impl Shell {
@@ -160,6 +205,19 @@ impl Shell {
             was_waiting: false,
             stale_warned: false,
             file_names: Vec::new(),
+            source_files: Vec::new(),
+            settings_ui: SettingsUi::default(),
+            show_statistics: false,
+            statistics: StatisticsWindow::default(),
+            show_breakpoints: false,
+            bp_lines: Vec::new(),
+            bp_addrs: BTreeSet::new(),
+            bp_store: BreakpointStore::default(),
+            include_viewer: IncludeViewer::default(),
+            range_dialog: RangeDialog::default(),
+            loaded_args: None,
+            includes_checked_at: 0.0,
+            last_stop_file: None,
         }
     }
 }
@@ -185,6 +243,7 @@ impl MipsApp {
         let settings = persist::load_settings(storage);
         let dock = persist::load_dock(storage).unwrap_or_else(default_layout);
         let session: Option<Session> = persist::load(storage, KEY_SESSION);
+        let bp_store: BreakpointStore = persist::load(storage, KEY_BREAKPOINTS).unwrap_or_default();
         let mut app = Self {
             machine: Machine::new(settings.machine.clone()),
             doc: Document::new(default_program().to_string(), None),
@@ -197,6 +256,7 @@ impl MipsApp {
             panels: Panels::new(),
             shell: Shell::new(),
         };
+        app.shell.bp_store = bp_store;
         app.restore_session(session);
         app.shell.show_welcome = app.settings.show_welcome;
         let key = StyleKey::of(&app.settings);
@@ -214,6 +274,9 @@ impl MipsApp {
             return;
         };
         self.shell.line_ending = s.line_ending;
+        // Breakpoints come back on their lines after the first assemble.
+        let restored_bps = s.breakpoints.clone();
+        let session_file = s.file.clone();
         if let Some(text) = s.text {
             let name = s
                 .file
@@ -245,6 +308,15 @@ impl MipsApp {
         } else {
             self.load_default_program();
         }
+        // (Not when the file could not be reopened and the default program came instead.)
+        self.shell.bp_lines = if self.doc.path != session_file {
+            Vec::new()
+        } else if !restored_bps.is_empty() {
+            restored_bps
+        } else {
+            self.doc.path.as_deref().map(|p| self.shell.bp_store.get(p)).unwrap_or_default()
+        };
+        self.shell.bp_addrs.clear();
     }
 
     fn load_default_program(&mut self) {
@@ -280,19 +352,62 @@ impl MipsApp {
         if cfg!(windows) { LineEnding::CrLf } else { LineEnding::Lf }
     }
 
-    /// Replace the document, forgetting the loaded program and its breakpoints.
+    /// Replace the document, forgetting the loaded program. Its breakpoints
+    /// are remembered for its file, and the new file's remembered ones come
+    /// back (on their lines) once it is assembled.
     fn replace_document(&mut self, doc: Document, example: Option<String>, line_ending: LineEnding) {
         self.stop_running();
+        self.remember_breakpoints();
         self.doc = doc;
         self.shell.example_name = example;
         self.shell.line_ending = line_ending;
         self.shell.file_names.clear();
+        self.shell.source_files.clear();
+        self.shell.include_viewer.open = false;
+        self.shell.include_viewer.reload();
         self.machine.breakpoints.clear();
+        self.shell.bp_addrs.clear();
+        self.shell.bp_lines = self.doc.path.as_deref().map(|p| self.shell.bp_store.get(p)).unwrap_or_default();
         if self.machine.status != Status::Idle {
             self.machine.unload();
         }
         self.after_load();
         docking::focus(&mut self.dock, Tab::Editor);
+    }
+
+    // ------------------------------------------------------------ breakpoints by line
+
+    /// Bring the source-line image of the breakpoints up to date after any
+    /// change to `machine.breakpoints`.
+    fn sync_breakpoint_lines(&mut self) {
+        if self.machine.breakpoints == self.shell.bp_addrs {
+            return;
+        }
+        self.shell.bp_addrs = self.machine.breakpoints.clone();
+        match &self.machine.program {
+            Some(program) => self.shell.bp_lines = breakpoint_list::to_lines(program, &self.machine.breakpoints),
+            // Without a program the lines cannot be known; only clearing them is.
+            None if self.machine.breakpoints.is_empty() => self.shell.bp_lines.clear(),
+            None => {}
+        }
+    }
+
+    /// Store the document's breakpoints for its file (so reopening it brings them back).
+    fn remember_breakpoints(&mut self) {
+        self.sync_breakpoint_lines();
+        if let Some(path) = self.doc.path.clone() {
+            self.shell.bp_store.set(&path, self.shell.bp_lines.clone());
+        }
+    }
+
+    /// Remove every breakpoint (also the ones remembered by line).
+    fn clear_breakpoints(&mut self, ctx: &egui::Context) {
+        let n = self.machine.breakpoints.len().max(self.shell.bp_lines.len());
+        self.machine.breakpoints.clear();
+        self.shell.bp_lines.clear();
+        self.shell.bp_addrs.clear();
+        let s = if n == 1 { "" } else { "s" };
+        self.note(ctx, NoteKind::Info, format!("Removed {n} breakpoint{s}"));
     }
 
     fn new_document(&mut self, ctx: &egui::Context) {
@@ -469,23 +584,70 @@ impl MipsApp {
     // ------------------------------------------------------------ export
 
     fn export(&mut self, ctx: &egui::Context, frame: &eframe::Frame, kind: ExportKind) {
+        if kind == ExportKind::MemoryRange {
+            if self.machine.program.is_none() {
+                self.note(ctx, NoteKind::Warning, "Nothing to export yet: assemble (F3) and run the program first.");
+                return;
+            }
+            let program = self.machine.program.clone();
+            self.shell.range_dialog.open_with(self.nav.memory_view, program.as_deref());
+            return;
+        }
         let Some(data) = self.export_data(ctx, kind) else { return };
-        let default_name = kind.default_file_name(&files::stem(&self.display_name()));
+        let what = kind.menu_label().trim_end_matches('…').to_string();
+        let target = ExportTarget {
+            what: if kind.uses_machine_state() { format!("{what} (as it is now)") } else { what },
+            filter: kind.filter_name(),
+            extension: kind.extension(),
+            file_name: kind.default_file_name(&files::stem(&self.display_name())),
+        };
+        self.save_export(ctx, frame, target, data);
+    }
+
+    /// File › Export › Memory range…, once the range is chosen.
+    fn export_range(&mut self, ctx: &egui::Context, frame: &eframe::Frame, req: RangeRequest) {
+        let mem = &self.machine.mem;
+        let read = |addr: u32| mem.peek_u8(addr);
+        let data = match export::memory_range(req.start, req.end, req.format, &read) {
+            Ok(data) => data,
+            Err(msg) => {
+                self.note(ctx, NoteKind::Warning, msg);
+                return;
+            }
+        };
+        if self.machine.program.is_some() && self.doc.needs_assemble() {
+            self.log.push(LogKind::Warning, reports::stale_export_warning(true));
+        }
+        let target = ExportTarget {
+            what: format!("memory 0x{:08x}-0x{:08x} (as it is now)", req.start, req.end - 1),
+            filter: req.format.filter_name(),
+            extension: req.format.extension(),
+            file_name: format!(
+                "{}_memory_{:08x}.{}",
+                files::stem(&self.display_name()),
+                req.start,
+                req.format.extension()
+            ),
+        };
+        self.save_export(ctx, frame, target, data);
+    }
+
+    /// Ask where to save an export and write it.
+    fn save_export(&mut self, ctx: &egui::Context, frame: &eframe::Frame, target: ExportTarget, data: ExportData) {
         let Some(path) = self
-            .file_dialog(frame, (kind.filter_name(), &[kind.extension()]))
+            .file_dialog(frame, (target.filter, &[target.extension]))
             .set_title("Export")
-            .set_file_name(default_name)
+            .set_file_name(target.file_name)
             .save_file()
         else {
             return;
         };
-        let path = files::with_default_extension(path, kind.extension());
+        let path = files::with_default_extension(path, target.extension);
         let size = data.len();
         match files::write_atomic(&path, &data.into_bytes()) {
             Ok(()) => {
-                let what = kind.menu_label().trim_end_matches('…');
-                let when = if kind.uses_memory() { " (memory as it is now)" } else { "" };
-                self.log.push(LogKind::Success, format!("Exported {what}{when} to {} ({size} bytes).", path.display()));
+                let what = &target.what;
+                self.log.push(LogKind::Success, format!("Exported {what} to {} ({size} bytes).", path.display()));
                 self.note(ctx, NoteKind::Success, format!("Exported {}", files::display_name(&path)));
             }
             Err(e) => {
@@ -498,32 +660,60 @@ impl MipsApp {
         }
     }
 
+    /// The options the editor's source is assembled with.
+    fn asm_options(&self) -> AsmOptions {
+        AsmOptions {
+            allow_pseudo: self.settings.allow_pseudo,
+            delay_slots: self.settings.machine.delay_slots,
+            file_name: self.display_name(),
+            base_dir: self.doc.dir(),
+        }
+    }
+
     /// The contents of an export (before asking where to save it), or `None`
-    /// when there is nothing to export (the reason is shown). A stale program
-    /// is reassembled first when auto-assemble is on, except for a data
-    /// dump: reassembling would reset memory, and the dump exists to show
-    /// what the running program wrote.
-    fn export_data(&mut self, ctx: &egui::Context, kind: ExportKind) -> Option<export::ExportData> {
-        let stale = self.doc.needs_assemble();
-        let reassemble = stale && self.settings.auto_assemble && !self.run.running && !kind.uses_memory();
-        if self.machine.program.is_none() || reassemble {
-            if !self.assemble(ctx, false) {
-                self.note(ctx, NoteKind::Error, "Fix the assembly errors before exporting.");
+    /// when there is nothing to export (the reason is shown).
+    ///
+    /// Exporting never reassembles or resets anything: it uses the loaded
+    /// program (and says so when the source changed since it was assembled),
+    /// so a paused run, its step-back history and the Messages log are kept.
+    /// Only when no program is loaded are the program-only exports (text
+    /// segment, listing) made from a fresh assembly of the source, which is
+    /// not loaded.
+    fn export_data(&mut self, ctx: &egui::Context, kind: ExportKind) -> Option<ExportData> {
+        let program: Arc<Program> = match self.machine.program.clone() {
+            Some(program) => {
+                self.check_includes_now();
+                if self.doc.needs_assemble() {
+                    self.log.push(LogKind::Warning, reports::stale_export_warning(kind.uses_machine_state()));
+                }
+                program
+            }
+            None if kind.uses_machine_state() => {
+                self.note(ctx, NoteKind::Warning, "Nothing to export yet: assemble (F3) and run the program first.");
                 return None;
             }
-        } else if stale {
-            let text = if kind.uses_memory() {
-                "The source changed since it was last assembled; the dump shows the memory of the loaded \
-                 (previously assembled) program."
-            } else {
-                "The source changed since it was last assembled; the export uses the previously assembled program."
-            };
-            self.log.push(LogKind::Warning, text);
-        }
-        let program = self.machine.program.clone()?;
-        let mem = &self.machine.mem;
-        let read = |addr: u32| mem.peek_u8(addr);
-        let result = export::export(kind, &program, &read, ListingOptions { reg_names: self.settings.reg_names });
+            None => match assemble_report(&self.doc.text, &self.asm_options()).program {
+                Some(program) => Arc::new(program),
+                None => {
+                    let msg = "Nothing exported: the program does not assemble. Press F3 to see the errors.";
+                    self.log.push(LogKind::Warning, msg);
+                    self.note(ctx, NoteKind::Error, "Fix the assembly errors before exporting.");
+                    return None;
+                }
+            },
+        };
+        let m = &self.machine;
+        let read = |addr: u32| m.mem.peek_u8(addr);
+        // Program arguments may sit in the page above the initial stack pointer.
+        let stack_top = if m.mem.is_mapped(SP_INIT + 4) { 0x8000_0000 } else { SP_INIT + 4 };
+        let view = MachineView {
+            read: &read,
+            cpu: &m.cpu,
+            heap_end: m.sys.heap_ptr,
+            stack_top,
+            executed: m.stats.instructions,
+        };
+        let result = export::export(kind, &program, &view, ListingOptions { reg_names: self.settings.reg_names });
         match result {
             Ok(data) if data.is_empty() => {
                 self.note(ctx, NoteKind::Warning, "There was nothing to export.");
@@ -544,18 +734,14 @@ impl MipsApp {
     /// Assemble command (F3), false when assembling automatically.
     fn assemble(&mut self, ctx: &egui::Context, explicit: bool) -> bool {
         self.stop_running();
+        self.sync_breakpoint_lines();
         if self.settings.clear_log_on_assemble {
             self.log.clear();
         }
         self.shell.stale_warned = false;
         let name = self.display_name();
         let base_dir = self.doc.dir();
-        let opts = AsmOptions {
-            allow_pseudo: self.settings.allow_pseudo,
-            delay_slots: self.settings.machine.delay_slots,
-            file_name: name.clone(),
-            base_dir: base_dir.clone(),
-        };
+        let opts = self.asm_options();
         let report = assemble_report(&self.doc.text, &opts);
         // The report names every source file, including `.include`d ones, even on failure.
         let mut names: Vec<String> = report.files.iter().map(|f| f.name.clone()).collect();
@@ -563,6 +749,10 @@ impl MipsApp {
             names.push(name.clone());
         }
         self.shell.file_names = names.clone();
+        self.shell.source_files = report.files.clone();
+        self.shell.include_viewer.reload();
+        // Editing an included file on disk makes this assembly out of date too.
+        self.doc.record_includes(report.files.iter().skip(1).filter_map(|f| f.path.clone()));
         match report.program {
             Some(program) => {
                 let summary = reports::assemble_success(&program, &name);
@@ -570,15 +760,29 @@ impl MipsApp {
                 let mut config = self.settings.machine.clone();
                 config.working_dir = base_dir;
                 self.machine.set_config(config);
-                // Keep breakpoints on the same source lines, even if their addresses moved.
-                let old_program = self.machine.program.clone();
-                let old_breakpoints = std::mem::take(&mut self.machine.breakpoints);
+                // Keep breakpoints on the same source lines, even if their
+                // addresses moved (also after a failed assembly, a reopened
+                // file or a restart, from the lines remembered then).
+                let fresh = self.machine.program.is_none();
                 let program = Arc::new(program);
                 self.machine.load(Arc::clone(&program));
-                self.machine.breakpoints = breakpoints::remap(old_program.as_deref(), &program, &old_breakpoints);
+                self.machine.breakpoints = breakpoint_list::to_addresses(&program, &self.shell.bp_lines);
+                let restored = self.machine.breakpoints.len();
+                self.shell.bp_addrs = self.machine.breakpoints.clone();
+                self.shell.bp_lines = breakpoint_list::to_lines(&program, &self.machine.breakpoints);
                 self.after_load();
                 self.doc.assembled_revision = Some(self.doc.revision);
                 self.log.push(LogKind::Success, summary);
+                if fresh && restored > 0 {
+                    let s = if restored == 1 { "" } else { "s" };
+                    let list = menus::BREAKPOINTS_LABEL.trim_end_matches('…');
+                    self.log.push(
+                        LogKind::Info,
+                        format!(
+                            "{restored} breakpoint{s} set again on the same lines as before (Run › {list} lists them)."
+                        ),
+                    );
+                }
                 for d in &warnings {
                     self.log.push_at(LogKind::Warning, reports::format_diagnostic(d, &names), d.loc);
                 }
@@ -625,12 +829,34 @@ impl MipsApp {
         self.shell.syscall_dialog.reset();
         self.shell.halt_reported = false;
         self.shell.was_waiting = false;
+        self.shell.last_stop_file = None;
+        // What the program received in $a0/$a1 (Settings › Program arguments).
+        self.shell.loaded_args =
+            (self.machine.status != Status::Idle).then(|| self.machine.config.program_args.clone());
         // Events from the previous program are no longer relevant.
         self.machine.events.clear();
     }
 
+    /// Look for `.include`d files changed on disk since the last assemble;
+    /// say so once (from then on the program counts as out of date).
+    fn check_includes_now(&mut self) {
+        for path in self.doc.check_includes() {
+            let name = files::display_name(&path);
+            let what = if self.settings.auto_assemble {
+                "Run and Step assemble it again (or press F3)"
+            } else {
+                "press F3 to assemble it again"
+            };
+            self.log.push(
+                LogKind::Warning,
+                format!("{name} (an .include'd file) changed on disk since the program was assembled: {what}."),
+            );
+        }
+    }
+
     /// Make sure an up-to-date program is loaded before Run/Step.
     fn ensure_assembled(&mut self, ctx: &egui::Context) -> bool {
+        self.check_includes_now();
         if self.doc.needs_assemble() && self.settings.auto_assemble {
             return self.assemble(ctx, false);
         }
@@ -705,12 +931,132 @@ impl MipsApp {
         if !self.run.running {
             return;
         }
+        let goal = self.shell.runner.goal;
         self.stop_running();
         let pc = self.machine.cpu.pc;
         let at = self.describe_pc(pc);
-        self.log.push(LogKind::Info, format!("Paused before {at}."));
+        let during = match goal.map(|g| g.kind) {
+            Some(StepKind::Over) => " (the step over did not finish)",
+            Some(StepKind::Out) => " (the step out did not finish)",
+            None => "",
+        };
+        self.log.push(LogKind::Info, format!("Paused before {at}{during}."));
         self.note(ctx, NoteKind::Info, "Paused");
         self.nav.text_addr = Some(pc);
+        self.follow_included_stop();
+    }
+
+    /// Execution stopped: when the PC has moved into an `.include`d file,
+    /// show that file (the editor holds only the main file).
+    fn follow_included_stop(&mut self) {
+        let file = self.machine.source_loc_at_pc().map(|l| l.file);
+        if let Some(loc) = self.machine.source_loc_at_pc().filter(|l| l.file > 0)
+            && self.shell.last_stop_file != Some(loc.file)
+            && self.shell.source_files.get(loc.file as usize).is_some_and(|f| f.path.is_some())
+        {
+            self.shell.include_viewer.open_at(loc);
+        }
+        self.shell.last_stop_file = file;
+    }
+
+    /// Step Over (F10) and Step Out (F11).
+    fn goal_step(&mut self, ctx: &egui::Context, kind: StepKind) {
+        if self.run.running {
+            self.pause(ctx);
+            return;
+        }
+        self.check_includes_now();
+        let will_assemble = self.doc.needs_assemble() && self.settings.auto_assemble;
+        if !self.ensure_assembled(ctx) {
+            return;
+        }
+        let key = match kind {
+            StepKind::Over => "F10",
+            StepKind::Out => "F11",
+        };
+        if will_assemble && self.machine.status == Status::Ready {
+            let start = self.describe_pc(self.machine.cpu.pc);
+            self.note(ctx, NoteKind::Info, format!("Assembled. Next: {start}. Press {key} again to continue."));
+            return;
+        }
+        match self.machine.status.clone() {
+            Status::Idle => {}
+            Status::Halted(_) => {
+                self.note(ctx, NoteKind::Warning, "The program has finished. Press Reset (F12) to start again.");
+            }
+            Status::WaitingForInput(req) => {
+                if req.is_console() {
+                    self.focus_console_input(ctx);
+                    self.note(ctx, NoteKind::Warning, reports::input_wait_note(&req));
+                }
+                match kind {
+                    // The waiting syscall is not a call: an ordinary step, finished once input arrives.
+                    StepKind::Over => self.shell.runner.step_pending = true,
+                    StepKind::Out => self.start_goal_run(ctx, kind, self.machine.step_out_goal()),
+                }
+            }
+            Status::Ready => {
+                let goal = match kind {
+                    StepKind::Over => self.machine.step_over_goal(),
+                    StepKind::Out => Some(self.machine.step_out_goal()),
+                };
+                match goal {
+                    // Not a call: Step Over is an ordinary step.
+                    None => {
+                        self.do_step(ctx);
+                        self.follow_included_stop();
+                    }
+                    Some(goal) => self.start_goal_run(ctx, kind, goal),
+                }
+            }
+        }
+    }
+
+    /// Run until `goal` is reached (or a breakpoint, input wait or halt intervenes).
+    fn start_goal_run(&mut self, ctx: &egui::Context, kind: StepKind, goal: Goal) {
+        let pc = self.machine.cpu.pc;
+        self.shell.runner.start(Instant::now());
+        self.shell.runner.goal =
+            Some(ActiveGoal { kind, goal, from: pc, start_count: self.machine.stats.instructions });
+        self.run.running = true;
+        self.run.prev_cpu = self.machine.cpu;
+        self.run.recent_writes.clear();
+        self.run.last_burst = 0;
+        let text = match kind {
+            StepKind::Over => format!("Stepping over the call at {}…", self.describe_pc(pc)),
+            StepKind::Out => "Stepping out of the current function…".to_string(),
+        };
+        if kind == StepKind::Out && self.machine.cpu.reg(RA) == 0 {
+            self.log.push(
+                LogKind::Info,
+                "Step Out: $ra is 0, so no function called the code running now; it runs until the program \
+                 ends, a breakpoint or Pause (F6).",
+            );
+        }
+        self.note(ctx, NoteKind::Info, text);
+        ctx.request_repaint();
+    }
+
+    /// A Step Over / Step Out reached its goal.
+    fn finish_goal(&mut self, ctx: &egui::Context, goal: ActiveGoal) {
+        self.stop_running();
+        let pc = self.machine.cpu.pc;
+        let n = self.machine.stats.instructions.saturating_sub(goal.start_count);
+        let count = format!("{} instruction{}", crate::run_loop::group_thousands(n), if n == 1 { "" } else { "s" });
+        let next = self.describe_pc(pc);
+        match goal.kind {
+            StepKind::Over => {
+                let from = self.describe_pc(goal.from);
+                self.log.push(LogKind::Info, format!("Stepped over the call at {from} ({count}). Next: {next}."));
+                self.note(ctx, NoteKind::Info, format!("Stepped over the call ({count})"));
+            }
+            StepKind::Out => {
+                self.log.push(LogKind::Info, format!("Stepped out: the function returned ({count}). Next: {next}."));
+                self.note(ctx, NoteKind::Info, format!("Returned to the caller ({count})"));
+            }
+        }
+        self.nav.text_addr = Some(pc);
+        self.follow_included_stop();
     }
 
     fn step(&mut self, ctx: &egui::Context) {
@@ -718,6 +1064,7 @@ impl MipsApp {
             self.pause(ctx);
             return;
         }
+        self.check_includes_now();
         let will_assemble = self.doc.needs_assemble() && self.settings.auto_assemble;
         if !self.ensure_assembled(ctx) {
             return;
@@ -740,7 +1087,10 @@ impl MipsApp {
                 }
                 self.shell.runner.step_pending = true;
             }
-            Status::Ready => self.do_step(ctx),
+            Status::Ready => {
+                self.do_step(ctx);
+                self.follow_included_stop();
+            }
         }
     }
 
@@ -797,6 +1147,7 @@ impl MipsApp {
 
     fn reset(&mut self, ctx: &egui::Context) {
         self.stop_running();
+        self.check_includes_now();
         if self.doc.needs_assemble() && self.settings.auto_assemble {
             self.assemble(ctx, false);
             return;
@@ -837,6 +1188,7 @@ impl MipsApp {
     /// so a missing or out-of-date program is assembled first when
     /// auto-assemble is on.
     fn toggle_breakpoint_at_line(&mut self, ctx: &egui::Context, loc: SourceLoc) {
+        self.check_includes_now();
         if self.machine.program.is_none() || self.doc.needs_assemble() {
             if self.settings.auto_assemble && !self.run.running {
                 if !self.assemble(ctx, false) {
@@ -961,11 +1313,18 @@ impl MipsApp {
         let run_to = self.shell.runner.run_to;
         let mut writes = HashSet::new();
         let tick = self.shell.runner.tick(&mut self.machine, now, self.settings.run_speed, waiting, &mut writes);
+        let goal = self.shell.runner.goal;
         let Tick::Ran(burst) = tick else { return };
         if burst.executed > 0 || !writes.is_empty() {
             self.run.prev_cpu = prev;
             self.run.recent_writes = writes;
             self.run.last_burst = burst.executed;
+        }
+        if burst.goal_reached
+            && let Some(goal) = goal
+        {
+            self.finish_goal(ctx, goal);
+            return;
         }
         match burst.outcome {
             RunOutcome::Budget | RunOutcome::Sleep(_) => {}
@@ -978,9 +1337,15 @@ impl MipsApp {
                     self.log.push(LogKind::Info, format!("Reached {at} (run to cursor)."));
                     self.note(ctx, NoteKind::Info, "Reached the cursor line");
                 } else {
-                    self.log.push(LogKind::Info, format!("Paused at breakpoint {at}."));
+                    let during = match goal.map(|g| g.kind) {
+                        Some(StepKind::Over) => ", before the call being stepped over returned",
+                        Some(StepKind::Out) => ", before the function being stepped out of returned",
+                        None => "",
+                    };
+                    self.log.push(LogKind::Info, format!("Paused at breakpoint {at}{during}."));
                     self.note(ctx, NoteKind::Info, "Paused at breakpoint");
                 }
+                self.follow_included_stop();
                 docking::focus(&mut self.dock, Tab::TextSegment);
                 self.nav.text_addr = Some(addr);
             }
@@ -1110,17 +1475,16 @@ impl MipsApp {
             Action::Run => self.start_run(ctx, None),
             Action::Pause => self.pause(ctx),
             Action::Step => self.step(ctx),
+            Action::StepOver => self.goal_step(ctx, StepKind::Over),
+            Action::StepOut => self.goal_step(ctx, StepKind::Out),
             Action::StepBack => self.step_back(ctx),
             Action::Reset => self.reset(ctx),
             Action::RunTo(addr) => self.start_run(ctx, Some(addr)),
             Action::ToggleBreakpoint(addr) => self.toggle_breakpoint(ctx, addr),
             Action::ToggleBreakpointAtLine(loc) => self.toggle_breakpoint_at_line(ctx, loc),
-            Action::ClearBreakpoints => {
-                let n = self.machine.breakpoints.len();
-                self.machine.breakpoints.clear();
-                let s = if n == 1 { "" } else { "s" };
-                self.note(ctx, NoteKind::Info, format!("Removed {n} breakpoint{s}"));
-            }
+            Action::ClearBreakpoints => self.clear_breakpoints(ctx),
+            Action::ShowBreakpoints => self.shell.show_breakpoints = true,
+            Action::ShowStatistics => self.shell.show_statistics = true,
             Action::SubmitInput(text) => self.submit_input(ctx, &text),
             Action::Focus(tab) => docking::focus(&mut self.dock, tab),
             Action::GotoSource(loc) => self.goto_source(ctx, loc),
@@ -1139,10 +1503,17 @@ impl MipsApp {
         }
     }
 
+    /// Show a source line: in the editor for the main file, in the read-only
+    /// "Included file" window for an `.include`d one (the program stays loaded).
     fn goto_source(&mut self, ctx: &egui::Context, loc: SourceLoc) {
         if loc.file == 0 {
             docking::focus(&mut self.dock, Tab::Editor);
             self.nav.editor_line = Some(loc);
+            return;
+        }
+        let known = self.shell.source_files.get(loc.file as usize).is_some_and(|f| f.path.is_some());
+        if known {
+            self.shell.include_viewer.open_at(loc);
             return;
         }
         let name = self
@@ -1153,11 +1524,7 @@ impl MipsApp {
             .map(|f| f.name.clone())
             .or_else(|| self.shell.file_names.get(loc.file as usize).cloned())
             .unwrap_or_else(|| "an included file".to_string());
-        self.note(
-            ctx,
-            NoteKind::Info,
-            format!("That is line {} of {name} (an .include'd file); open it with File › Open to see it.", loc.line),
-        );
+        self.note(ctx, NoteKind::Info, format!("That is line {} of {name} (an .include'd file).", loc.line));
     }
 
     fn handle_command(&mut self, ctx: &egui::Context, frame: &eframe::Frame, cmd: Command) {
@@ -1311,6 +1678,8 @@ impl MipsApp {
                 ShellKey::Run => Command::Act(Action::Run),
                 ShellKey::Pause => Command::Act(Action::Pause),
                 ShellKey::Step => Command::Act(Action::Step),
+                ShellKey::StepOver => Command::Act(Action::StepOver),
+                ShellKey::StepOut => Command::Act(Action::StepOut),
                 ShellKey::StepBack => Command::Act(Action::StepBack),
                 ShellKey::ToggleBreakpoint => Command::ToggleBreakpointHere,
                 ShellKey::Reset => Command::Act(Action::Reset),
@@ -1410,7 +1779,63 @@ impl MipsApp {
             self.resolve_prompt(ctx, frame, choice);
         }
         if self.shell.show_settings {
-            crate::settings_ui::settings_window(ctx, &mut self.shell.show_settings, &mut self.settings);
+            let loaded = LoadedState { program_args: self.shell.loaded_args.as_deref() };
+            crate::settings_ui::settings_window(
+                ctx,
+                &mut self.shell.show_settings,
+                &mut self.settings,
+                &mut self.shell.settings_ui,
+                loaded,
+            );
+        }
+        if self.shell.show_statistics {
+            let running = self.run.running;
+            self.shell.statistics.show(
+                ctx,
+                &mut self.shell.show_statistics,
+                &self.machine,
+                &self.settings.pipeline,
+                running,
+            );
+        }
+        if self.shell.show_breakpoints {
+            self.sync_breakpoint_lines();
+            let pending = if self.machine.program.is_none() { self.shell.bp_lines.len() } else { 0 };
+            let events = breakpoint_list::breakpoints_window(
+                ctx,
+                &mut self.shell.show_breakpoints,
+                self.machine.program.as_deref(),
+                &self.machine.breakpoints,
+                pending,
+            );
+            for event in events {
+                match event {
+                    BreakpointEvent::Remove(addr) => self.actions.push(Action::ToggleBreakpoint(addr)),
+                    BreakpointEvent::ClearAll => self.actions.push(Action::ClearBreakpoints),
+                    // The main file's line in the editor (the Text Segment scrolls
+                    // there too once shown); other code in the Text Segment.
+                    BreakpointEvent::Show { addr, loc } => match loc {
+                        Some(loc) if loc.file == 0 => {
+                            self.nav.text_addr = Some(addr);
+                            self.actions.push(Action::GotoSource(loc));
+                        }
+                        Some(loc) => {
+                            self.actions.push(Action::ShowInText(addr));
+                            self.actions.push(Action::GotoSource(loc));
+                        }
+                        None => self.actions.push(Action::ShowInText(addr)),
+                    },
+                }
+            }
+        }
+        self.show_include_viewer(ctx);
+        if self.shell.range_dialog.open {
+            let program = self.machine.program.clone();
+            let request =
+                self.shell.range_dialog.show(ctx, program.as_deref(), &self.machine.cpu, self.machine.sys.heap_ptr);
+            if let Some(req) = request {
+                self.export_range(ctx, frame, req);
+            }
         }
         if self.shell.show_about {
             dialogs::about_window(ctx, &mut self.shell.show_about);
@@ -1438,12 +1863,52 @@ impl MipsApp {
         }
     }
 
+    /// The read-only "Included file" window.
+    fn show_include_viewer(&mut self, ctx: &egui::Context) {
+        if !self.shell.include_viewer.open {
+            return;
+        }
+        let breakpoint_lines: HashSet<SourceLoc> = match &self.machine.program {
+            Some(p) => self.machine.breakpoints.iter().filter_map(|&a| p.text_at(a)).map(|e| e.loc).collect(),
+            None => HashSet::new(),
+        };
+        let stale = self.doc.changed_includes();
+        let pc_loc = if self.machine.status == Status::Idle { None } else { self.machine.source_loc_at_pc() };
+        let cx = ViewerCtx {
+            files: &self.shell.source_files,
+            pc_loc,
+            breakpoint_lines: &breakpoint_lines,
+            diagnostics: &self.doc.diagnostics,
+            stale: &stale,
+        };
+        for event in self.shell.include_viewer.show(ctx, &cx) {
+            match event {
+                ViewerEvent::ToggleBreakpoint(loc) => self.actions.push(Action::ToggleBreakpointAtLine(loc)),
+            }
+        }
+    }
+
     fn update_title(&mut self, ctx: &egui::Context) {
         let title = window_title(&self.display_title());
         if title != self.shell.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.shell.title = title;
         }
+    }
+
+    /// Check the `.include`d files on disk about once a second while a
+    /// program is loaded, so the editor's "source changed" banner and the
+    /// Included file window notice edits made in another editor.
+    fn watch_includes(&mut self, ctx: &egui::Context) {
+        if self.doc.includes.is_empty() || self.machine.program.is_none() || self.doc.includes_changed {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        if now - self.shell.includes_checked_at >= INCLUDE_CHECK_SECS {
+            self.shell.includes_checked_at = now;
+            self.check_includes_now();
+        }
+        ctx.request_repaint_after_secs(INCLUDE_CHECK_SECS as f32);
     }
 
     fn schedule_repaint(&self, ctx: &egui::Context, now: Instant) {
@@ -1527,25 +1992,34 @@ impl eframe::App for MipsApp {
         egui::Panel::top("mips-menu-bar").show(ui, |ui| menus::menu_bar(ui, &menu, commands));
         egui::Panel::top("mips-toolbar").show(ui, |ui| toolbar::toolbar(ui, &state, commands));
         let info = self.status_info(&ctx, &state);
-        egui::Panel::bottom("mips-status-bar").show(ui, |ui| status_bar::show(ui, &info));
+        if egui::Panel::bottom("mips-status-bar").show(ui, |ui| status_bar::show(ui, &info)).inner {
+            self.actions.push(Action::ShowStatistics);
+        }
         self.show_dock(ui);
         self.show_windows(&ctx, frame);
         self.paint_drop_hint(&ctx);
 
         self.process(&ctx, frame);
         self.apply_settings_changes(&ctx, &settings_before);
+        self.sync_breakpoint_lines();
+        self.watch_includes(&ctx);
         self.update_title(&ctx);
         self.schedule_repaint(&ctx, now);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        let session = Session::capture(
+        self.remember_breakpoints();
+        let mut session = Session::capture(
             &self.doc,
             self.shell.example_name.as_deref(),
             self.shell.line_ending,
             self.shell.discard_draft,
         );
-        persist::save(storage, &self.settings, &self.dock, &session);
+        // The breakpoints belong to the document the session brings back.
+        if session.file.is_some() || session.text.is_some() {
+            session.breakpoints = self.shell.bp_lines.clone();
+        }
+        persist::save(storage, &self.settings, &self.dock, &session, &self.shell.bp_store);
     }
 }
 
@@ -1670,8 +2144,12 @@ mod tests {
         h.app.shell.show_about = true;
         h.app.shell.show_shortcuts = true;
         h.app.shell.show_welcome = true;
+        h.app.actions.push(Action::ShowStatistics);
+        h.app.actions.push(Action::ShowBreakpoints);
+        h.app.shell.range_dialog.open_with(None, None);
         h.frames(3);
         assert!(h.app.shell.show_settings && h.app.shell.show_about && h.app.shell.show_shortcuts);
+        assert!(h.app.shell.show_statistics && h.app.shell.show_breakpoints && h.app.shell.range_dialog.open);
         // The syscall dialog renders every kind of request.
         for req in [
             mips_core::IoRequest::Confirm { message: "Continue?".into() },
@@ -2038,10 +2516,66 @@ mod tests {
             .find(|e| e.kind == LogKind::Error && e.loc.is_some_and(|l| l.file != 0))
             .expect("an error in the included file");
         assert!(entry.text.starts_with("lib.asm:2"), "{}", entry.text);
-        // Jumping to it names the file too.
+        // Jumping to it shows the included file (read-only), at that line.
         let loc = entry.loc.unwrap();
         h.act(Action::GotoSource(loc));
-        assert!(h.app.shell.note.as_ref().is_some_and(|n| n.text.contains("lib.asm")));
+        assert!(h.app.shell.include_viewer.open);
+        assert_eq!(h.app.shell.include_viewer.file, loc.file);
+        assert_eq!(h.app.shell.source_files[loc.file as usize].name, "lib.asm");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A main file that calls a helper in an `.include`d file.
+    fn include_project(tag: &str) -> (PathBuf, Harness) {
+        let dir = std::env::temp_dir().join(format!("mips-gui-include-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("lib.asm"), "# helpers\nhelper: li $v0, 1\n        jr $ra\n").unwrap();
+        let main = dir.join("main.asm");
+        let src = "        .text\nmain:   jal helper\n        move $s0, $v0\n        li $v0, 10\n        syscall\n        \
+                   .include \"lib.asm\"\n";
+        std::fs::write(&main, src).unwrap();
+        let mut h = Harness::new();
+        h.app.shell.show_welcome = false;
+        h.app.doc = Document::new(src.into(), Some(main));
+        h.act(Action::Assemble);
+        assert!(h.app.machine.program.is_some());
+        (dir, h)
+    }
+
+    /// Included files can be looked at (and stepped through) without
+    /// unloading the program, and editing one on disk makes it stale.
+    #[test]
+    fn included_files_are_shown_and_their_changes_noticed() {
+        let (dir, mut h) = include_project("viewer");
+        let lib = dir.join("lib.asm");
+        h.act(Action::Step); // jal helper: into lib.asm
+        assert_eq!(h.app.machine.source_loc_at_pc(), Some(SourceLoc::new(1, 2)));
+        assert!(h.app.shell.include_viewer.open, "stepping into an included file shows it");
+        assert_eq!(h.app.shell.include_viewer.file, 1);
+        h.frame();
+        // A breakpoint set from the viewer's gutter goes on that file's line.
+        h.act(Action::ToggleBreakpointAtLine(SourceLoc::new(1, 3)));
+        let jr = h.app.machine.program.as_ref().unwrap().first_address_for_line(SourceLoc::new(1, 3)).unwrap();
+        assert!(h.app.machine.breakpoints.contains(&jr));
+        assert_eq!(h.app.machine.stats.instructions, 1, "the paused run goes on");
+        // Edit lib.asm in "another editor": the program is now out of date.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+        std::fs::write(&lib, "# helpers\nhelper: li $v0, 7\n        jr $ra\n").unwrap();
+        std::fs::File::options().write(true).open(&lib).unwrap().set_modified(later).unwrap();
+        h.app.shell.includes_checked_at = -10.0;
+        h.frame();
+        assert!(h.app.doc.needs_assemble(), "noticed without any action");
+        assert!(
+            h.app.log.entries.iter().any(|e| e.kind == LogKind::Warning && e.text.contains("lib.asm (an .include'd"))
+        );
+        // Run reassembles (auto-assemble) and runs the new helper; the breakpoint stays on its line.
+        h.app.settings.run_speed = 0;
+        h.act(Action::Run);
+        h.frames(3);
+        assert!(!h.app.doc.needs_assemble());
+        assert!(!h.app.run.running);
+        assert_eq!(h.app.machine.source_loc_at_pc(), Some(SourceLoc::new(1, 3)), "stopped at the kept breakpoint");
+        assert_eq!(h.app.machine.cpu.reg(2), 7, "the edited helper ran");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2071,7 +2605,7 @@ mod tests {
         assert!(entry.text.contains("Exception at 0x00400008") && entry.text.contains("[Ov"), "{}", entry.text);
         assert_eq!(entry.loc, Some(SourceLoc::new(0, 3)));
         assert!(entry.repeat > 1_000, "counted: {}", entry.repeat);
-        assert_eq!(u64::from(h.app.machine.stats.exceptions), entry.repeat, "every exception is counted");
+        assert_eq!(h.app.machine.stats.exceptions, entry.repeat, "every exception is counted");
         assert!(h.app.log.entries.len() < 10, "{} entries", h.app.log.entries.len());
         assert!(slowest.as_secs_f64() < 0.5, "slowest frame {slowest:?} ({:?} in all)", start.elapsed());
     }
@@ -2098,10 +2632,292 @@ mod tests {
         assert!(text.contains("0x10010000:  cd ab 34 12"), "the value the program stored:\n{text}");
         let warning = h.app.log.entries.last().unwrap();
         assert_eq!(warning.kind, LogKind::Warning);
-        assert!(warning.text.contains("the dump shows the memory of the loaded"), "{}", warning.text);
-        // The other exports still use the up-to-date program.
-        h.app.export_data(&ctx, ExportKind::Listing).expect("a listing");
-        assert!(!h.app.doc.needs_assemble(), "reassembled for the listing");
+        assert!(
+            warning.text.contains("the export shows the loaded (previously assembled) program"),
+            "{}",
+            warning.text
+        );
+    }
+
+    /// Exporting is read-only: a listing or machine-code export of a paused,
+    /// edited program uses the loaded program and keeps the run, its undo
+    /// history and the Messages log (it used to reassemble and reset them).
+    #[test]
+    fn exports_never_reassemble_or_reset_a_paused_run() {
+        let mut h = Harness::with_source(PROGRAM);
+        h.act(Action::Assemble);
+        for _ in 0..3 {
+            h.act(Action::Step);
+        }
+        let before = (h.app.machine.stats.instructions, h.app.machine.cpu.pc, h.app.machine.history.len());
+        h.app.log.push(LogKind::Info, "marker");
+        h.app.doc.text.push_str("# a comment\n");
+        h.app.doc.mark_edited();
+        let ctx = h.ctx.clone();
+        for kind in [ExportKind::Listing, ExportKind::TextHex, ExportKind::TextBinary, ExportKind::TextRaw] {
+            h.app.export_data(&ctx, kind).expect("exported");
+            let after = (h.app.machine.stats.instructions, h.app.machine.cpu.pc, h.app.machine.history.len());
+            assert_eq!(after, before, "{kind:?} kept the paused run");
+        }
+        assert!(h.app.doc.needs_assemble(), "not reassembled");
+        assert!(h.app.log.entries.iter().any(|e| e.text == "marker"), "the log was not cleared");
+        let warning = h.app.log.entries.last().unwrap();
+        assert!(warning.text.contains("the export uses the loaded (previously assembled) program"), "{}", warning.text);
+        // With nothing loaded, the program-only exports assemble a copy without loading it.
+        let mut h = Harness::with_source(PROGRAM);
+        h.app.log.push(LogKind::Info, "marker");
+        let ctx = h.ctx.clone();
+        let hex = h.app.export_data(&ctx, ExportKind::TextHex).expect("assembled for the export");
+        assert_eq!(String::from_utf8(hex.into_bytes()).unwrap().lines().count(), 4);
+        assert_eq!(h.app.machine.status, Status::Idle, "nothing loaded");
+        assert!(h.app.log.entries.iter().any(|e| e.text == "marker"));
+        // ... but the state exports need a program that ran.
+        assert!(h.app.export_data(&ctx, ExportKind::Registers).is_none());
+        assert!(h.app.shell.note.as_ref().is_some_and(|n| n.text.contains("assemble (F3) and run")));
+        // A source that does not assemble is reported, not loaded.
+        let mut h = Harness::with_source("bogus $t0\n");
+        let ctx = h.ctx.clone();
+        assert!(h.app.export_data(&ctx, ExportKind::Listing).is_none());
+        assert!(h.app.log.entries.iter().any(|e| e.text.contains("does not assemble")));
+    }
+
+    /// bitmap_demo draws into a 4 KB `.space` frame: the dump has every row of it.
+    #[test]
+    fn the_data_dump_covers_space_buffers() {
+        let ex = EXAMPLES.iter().find(|e| e.file_name == "bitmap_demo.asm").expect("the example exists");
+        let mut h = Harness::with_source(ex.source);
+        h.app.settings.run_speed = 0;
+        h.act(Action::Run);
+        for _ in 0..200 {
+            if h.app.machine.is_halted() {
+                break;
+            }
+            h.frame();
+        }
+        assert!(h.app.machine.is_halted(), "{:?}", h.app.machine.status);
+        let ctx = h.ctx.clone();
+        let dump = String::from_utf8(h.app.export_data(&ctx, ExportKind::DataDump).unwrap().into_bytes()).unwrap();
+        let frame = h.app.machine.program.as_ref().unwrap().symbol("frame").unwrap().addr;
+        assert!(dump.contains(&format!("0x{frame:08x}:")), "the frame's first row:\n{}", &dump[..dump.len().min(800)]);
+        assert!(dump.contains(&format!("0x{:08x}:", frame + 4080)), "and its last row");
+        // The drawn pixels are there: the first unit is the white border.
+        let first = h.app.machine.mem.peek_u32(frame);
+        assert_ne!(first, 0, "the program drew into the frame");
+        let bytes = first.to_le_bytes();
+        let row = format!("0x{frame:08x}:  {:02x} {:02x} {:02x} {:02x}", bytes[0], bytes[1], bytes[2], bytes[3]);
+        assert!(dump.contains(&row), "{row}");
+        let listing = String::from_utf8(h.app.export_data(&ctx, ExportKind::Listing).unwrap().into_bytes()).unwrap();
+        let label = listing.lines().find(|l| l.starts_with("# frame ")).expect("data labels are listed");
+        assert!(label.contains(&format!("0x{frame:08x}  (.data)")), "{label}");
+    }
+
+    /// File › Export › Registers and Memory range read the machine as it is now.
+    #[test]
+    fn registers_and_memory_ranges_are_exported() {
+        let mut h = Harness::with_source(PROGRAM);
+        h.act(Action::Assemble);
+        h.act(Action::Step);
+        let ctx = h.ctx.clone();
+        let regs = String::from_utf8(h.app.export_data(&ctx, ExportKind::Registers).unwrap().into_bytes()).unwrap();
+        assert!(regs.contains("after 1 instruction (PC = 0x00400004)"), "{regs}");
+        assert!(regs.contains("$t0       $8      0x00000005               5"), "{regs}");
+        // Memory range opens its window, prefilled.
+        let frame = eframe::Frame::_new_kittest();
+        h.app.export(&ctx, &frame, ExportKind::MemoryRange);
+        assert!(h.app.shell.range_dialog.open);
+        assert!(!h.app.shell.range_dialog.start.is_empty());
+    }
+
+    /// The factorial program: `main` calls the recursive `fact(4)`.
+    const FACT: &str = "        .text\nmain:   li   $a0, 4\n        jal  fact\n        move $s0, $v0\n        li   $v0, 10\n        \
+                        syscall\nfact:   addi $sp, $sp, -8\n        sw   $ra, 4($sp)\n        sw   $a0, 0($sp)\n        \
+                        li   $v0, 1\n        blez $a0, done\n        addi $a0, $a0, -1\n        jal  fact\n        \
+                        lw   $a0, 0($sp)\n        mul  $v0, $v0, $a0\ndone:   lw   $ra, 4($sp)\n        \
+                        addi $sp, $sp, 8\n        jr   $ra\n";
+
+    fn run_until_stopped(h: &mut Harness) {
+        for _ in 0..100 {
+            if !h.app.run.running {
+                return;
+            }
+            h.frame();
+        }
+        panic!("still running");
+    }
+
+    #[test]
+    fn step_over_runs_a_recursive_call_and_stops_after_it() {
+        let mut h = Harness::with_source(FACT);
+        h.app.settings.run_speed = 1; // a goal run ignores the slow speed
+        h.act(Action::Assemble);
+        h.act(Action::Step); // li $a0, 4
+        let call = h.app.machine.cpu.pc;
+        // F10 is Step Over.
+        h.frame_with(vec![key(egui::Key::F10, egui::Modifiers::NONE)], |_| {});
+        run_until_stopped(&mut h);
+        assert_eq!(h.app.machine.cpu.pc, call + 4, "stopped right after the call");
+        assert_eq!(h.app.machine.cpu.reg(2), 24, "4! = 24");
+        assert_eq!(h.app.machine.cpu.reg(29), SP_INIT);
+        let entry = h.app.log.entries.iter().find(|e| e.text.starts_with("Stepped over the call")).expect("logged");
+        assert!(entry.text.contains("(line 3: jal fact)") && entry.text.contains("Next: 0x"), "{}", entry.text);
+        assert_eq!(h.app.shell.runner.goal, None);
+        // On an ordinary instruction Step Over is a plain step.
+        let pc = h.app.machine.cpu.pc;
+        h.act(Action::StepOver);
+        assert_eq!(h.app.machine.cpu.pc, pc + 4);
+        assert!(!h.app.run.running);
+        // Step back undoes the whole call one instruction at a time.
+        assert!(h.app.machine.can_step_back());
+    }
+
+    #[test]
+    fn step_out_returns_from_the_current_activation() {
+        let mut h = Harness::with_source(FACT);
+        h.act(Action::Assemble);
+        // Into fact(4), then into fact(3) (two jal executed).
+        let mut calls = 0;
+        while calls < 2 {
+            if h.app.machine.current_instruction().map(|i| i.op) == Some(mips_core::Op::Jal) {
+                calls += 1;
+            }
+            h.act(Action::Step);
+        }
+        let sp = h.app.machine.cpu.reg(29);
+        h.frame_with(vec![key(egui::Key::F11, egui::Modifiers::NONE)], |_| {});
+        run_until_stopped(&mut h);
+        assert_eq!(h.app.machine.cpu.reg(29), sp, "fact(3)'s frame popped");
+        assert_eq!(h.app.machine.cpu.reg(2), 6, "3! returned into fact(4)");
+        assert_eq!(h.app.machine.current_instruction().map(|i| i.op), Some(mips_core::Op::Lw));
+        assert!(h.app.log.entries.iter().any(|e| e.text.starts_with("Stepped out: the function returned")));
+        assert!(h.app.shell.note.as_ref().is_some_and(|n| n.text.starts_with("Returned to the caller")));
+    }
+
+    #[test]
+    fn breakpoints_and_input_waits_interrupt_step_over() {
+        let mut h = Harness::with_source(FACT);
+        h.act(Action::Assemble);
+        h.act(Action::Step);
+        let mul =
+            h.app.machine.program.as_ref().unwrap().text.iter().find(|e| e.source.starts_with("mul")).unwrap().addr;
+        h.act(Action::ToggleBreakpoint(mul));
+        h.act(Action::StepOver);
+        run_until_stopped(&mut h);
+        assert_eq!(h.app.machine.cpu.pc, mul, "the breakpoint inside the call stops it");
+        let entry = h.app.log.entries.iter().rev().find(|e| e.text.starts_with("Paused at breakpoint")).unwrap();
+        assert!(entry.text.contains("before the call being stepped over returned"), "{}", entry.text);
+        assert_eq!(h.app.shell.runner.goal, None, "the step over is over");
+
+        // A call that reads input: the step over waits for it, then finishes.
+        const READ: &str = "main:   jal getn\n        move $s0, $v0\n        li $v0, 10\n        syscall\n\
+                            getn:   li $v0, 5\n        syscall\n        jr $ra\n";
+        let mut h = Harness::with_source(READ);
+        h.act(Action::Assemble);
+        h.act(Action::StepOver);
+        h.frames(3);
+        assert!(h.app.run.running && h.app.machine.pending_request().is_some(), "waiting inside the call");
+        assert!(docking::is_active(&h.app.dock, Tab::Console));
+        h.act(Action::SubmitInput("7".into()));
+        run_until_stopped(&mut h);
+        assert_eq!(h.app.machine.cpu.pc, 0x0040_0004, "after the jal");
+        assert_eq!(h.app.machine.cpu.reg(2), 7);
+    }
+
+    #[test]
+    fn breakpoints_stay_on_their_lines_through_failed_assemblies_and_restarts() {
+        let mut h = Harness::with_source(PROGRAM);
+        h.act(Action::ToggleBreakpointAtLine(SourceLoc::new(0, 3)));
+        let line3 =
+            |h: &Harness| h.app.machine.program.as_ref().unwrap().first_address_for_line(SourceLoc::new(0, 3)).unwrap();
+        assert_eq!(h.app.machine.breakpoints.iter().copied().collect::<Vec<_>>(), vec![line3(&h)]);
+        // A typo that does not assemble unloads the program (it used to take the breakpoints along)...
+        h.app.doc.text = h.app.doc.text.replacen("addi $t0, $t0, 1", "addx $t0, $t0, 1", 1);
+        h.app.doc.mark_edited();
+        h.act(Action::Assemble);
+        assert!(h.app.machine.program.is_none());
+        // ... fixed, and lines added further down: the breakpoint is back on its line.
+        h.app.doc.text = h.app.doc.text.replacen("addx", "addi", 1) + "        nop\n";
+        h.app.doc.mark_edited();
+        h.act(Action::Assemble);
+        let program = h.app.machine.program.clone().unwrap();
+        let addi = line3(&h);
+        assert_eq!(program.text_at(addi).unwrap().source, "addi $t0, $t0, 1");
+        assert_eq!(h.app.machine.breakpoints.iter().copied().collect::<Vec<_>>(), vec![addi]);
+        assert!(h.app.log.entries.iter().any(|e| e.text.starts_with("1 breakpoint set again")));
+        // The Breakpoints window lists it.
+        h.act(Action::ShowBreakpoints);
+        assert!(h.app.shell.show_breakpoints);
+        // Saved with the session and restored after a restart.
+        let mut storage = MemStorage::default();
+        eframe::App::save(&mut h.app, &mut storage);
+        let session: Session = persist::load(Some(&storage), KEY_SESSION).unwrap();
+        assert_eq!(session.breakpoints, vec![SavedBreakpoint { file: None, line: 3, word: 0 }]);
+        let mut h2 = Harness::new();
+        h2.app.restore_session(Some(session));
+        h2.act(Action::Assemble);
+        assert_eq!(h2.app.machine.breakpoints.iter().copied().collect::<Vec<_>>(), vec![addi]);
+        // Clear All forgets them for good.
+        h2.act(Action::ClearBreakpoints);
+        h2.act(Action::Assemble);
+        assert!(h2.app.machine.breakpoints.is_empty());
+    }
+
+    #[test]
+    fn breakpoints_are_remembered_per_file() {
+        let dir = std::env::temp_dir().join(format!("mips-gui-bp-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.asm"), dir.join("b.asm"));
+        std::fs::write(&a, PROGRAM).unwrap();
+        std::fs::write(&b, "main: nop\n      nop\n").unwrap();
+        let mut h = Harness::new();
+        h.app.shell.show_welcome = false;
+        let ctx = h.ctx.clone();
+        h.app.open_path(&ctx, a.clone());
+        h.act(Action::ToggleBreakpointAtLine(SourceLoc::new(0, 5)));
+        assert_eq!(h.app.machine.breakpoints.len(), 1);
+        h.app.open_path(&ctx, b.clone());
+        h.act(Action::Assemble);
+        assert!(h.app.machine.breakpoints.is_empty(), "b.asm has none");
+        h.app.open_path(&ctx, a.clone());
+        h.act(Action::Assemble);
+        let line5 = h.app.machine.program.as_ref().unwrap().first_address_for_line(SourceLoc::new(0, 5)).unwrap();
+        assert_eq!(h.app.machine.breakpoints.iter().copied().collect::<Vec<_>>(), vec![line5], "back on line 5");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn program_arguments_are_passed_on_load_and_reset() {
+        let mut h = Harness::with_source(PROGRAM);
+        h.app.settings.machine.program_args = vec!["in.txt".into(), "two words".into()];
+        h.act(Action::Assemble);
+        let args = vec!["in.txt".to_string(), "two words".to_string()];
+        assert_eq!(h.app.machine.config.program_args, args);
+        assert_eq!(h.app.shell.loaded_args.as_ref(), Some(&args));
+        // Changed in Settings: the machine gets them, the loaded program at the next reset.
+        let before = h.app.settings.clone();
+        h.app.settings.machine.program_args = vec!["x".into()];
+        let ctx = h.ctx.clone();
+        h.app.apply_settings_changes(&ctx, &before);
+        assert_eq!(h.app.machine.status, Status::Ready, "not reassembled");
+        assert_eq!(h.app.machine.config.program_args, vec!["x".to_string()]);
+        assert_eq!(h.app.shell.loaded_args.as_ref(), Some(&args), "not reloaded behind the student's back");
+        h.act(Action::Reset);
+        assert_eq!(h.app.shell.loaded_args, Some(vec!["x".to_string()]));
+    }
+
+    #[derive(Default)]
+    struct MemStorage(std::collections::HashMap<String, String>);
+
+    impl eframe::Storage for MemStorage {
+        fn get_string(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+        fn set_string(&mut self, key: &str, value: String) {
+            self.0.insert(key.to_string(), value);
+        }
+        fn remove_string(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+        fn flush(&mut self) {}
     }
 
     #[test]

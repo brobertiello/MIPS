@@ -13,6 +13,16 @@ use crate::shortcuts;
 use eframe::egui::{self, Button, KeyboardShortcut};
 use egui_dock::DockState;
 
+/// Menu item labels that other parts of the UI refer to by name (tooltips
+/// such as "Run › Clear All Breakpoints removes them"), so they never drift apart.
+pub const CLEAR_BREAKPOINTS_LABEL: &str = "Clear All Breakpoints";
+/// Help › Welcome tips.
+pub const WELCOME_TIPS_LABEL: &str = "Welcome tips";
+/// Run › Breakpoints….
+pub const BREAKPOINTS_LABEL: &str = "Breakpoints…";
+/// View › Statistics….
+pub const STATISTICS_LABEL: &str = "Statistics…";
+
 /// Read-only context for drawing the menus.
 pub struct MenuCtx<'a> {
     pub state: &'a UiState,
@@ -42,7 +52,7 @@ pub fn tab_description(tab: Tab) -> &'static str {
         Tab::Memory => "Memory contents as words, bytes or characters, plus a stack view.",
         Tab::Console => "The program's input and output (syscalls).",
         Tab::Messages => "Assembler errors and warnings, and messages from running the program.",
-        Tab::Symbols => "Every label in the program and its address.",
+        Tab::Symbols => "Every label in the program and its address, with each data variable's type and current value.",
         Tab::Reference => "The built-in MIPS reference: instructions, directives, syscalls and tutorials.",
         Tab::Pipeline => "How the executed instructions flow through a 5-stage pipeline.",
         Tab::Bitmap => "A memory-mapped bitmap display: each word is one coloured unit.",
@@ -120,13 +130,23 @@ fn file_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
             out.push(Command::Act(Action::SaveAs));
         }
         ui.menu_button("Export", |ui| {
-            for kind in ExportKind::ALL {
-                let resp = ui
-                    .add_enabled(m.state.can_export(), Button::new(kind.menu_label()))
-                    .on_hover_text(kind.tooltip())
-                    .on_disabled_hover_text("Write a program first.");
-                if resp.clicked() {
-                    out.push(Command::Export(kind));
+            for (i, group) in ExportKind::MENU_GROUPS.iter().enumerate() {
+                if i > 0 {
+                    ui.separator();
+                }
+                for &kind in *group {
+                    let (enabled, why) = if kind.uses_machine_state() {
+                        (m.state.can_export_state(), "Assemble the program (F3) first; this exports its current state.")
+                    } else {
+                        (m.state.can_export(), "Write a program first.")
+                    };
+                    let resp = ui
+                        .add_enabled(enabled, Button::new(kind.menu_label()))
+                        .on_hover_text(kind.tooltip())
+                        .on_disabled_hover_text(why);
+                    if resp.clicked() {
+                        out.push(Command::Export(kind));
+                    }
                 }
             }
         });
@@ -171,6 +191,26 @@ fn run_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
         {
             out.push(Command::Act(Action::Step));
         }
+        if item(ui, st.can_step_over(), "Step Over", Some(&shortcuts::STEP_OVER))
+            .on_hover_text(
+                "Execute one instruction, but run a call (jal, jalr, bal, bgezal, bltzal) all the way until it \
+                 returns, stopping at the instruction after it. Breakpoints inside the call still stop it.",
+            )
+            .on_disabled_hover_text(st.step_disabled_reason())
+            .clicked()
+        {
+            out.push(Command::Act(Action::StepOver));
+        }
+        if item(ui, st.can_step_over(), "Step Out", Some(&shortcuts::STEP_OUT))
+            .on_hover_text(
+                "Run until the function executing now returns (its jr $ra), stopping in the caller just after \
+                 the call. Breakpoints still stop it.",
+            )
+            .on_disabled_hover_text(st.step_disabled_reason())
+            .clicked()
+        {
+            out.push(Command::Act(Action::StepOut));
+        }
         if item(ui, st.can_step_back(), "Step Back", Some(&shortcuts::STEP_BACK))
             .on_disabled_hover_text(st.step_back_disabled_reason())
             .clicked()
@@ -202,7 +242,13 @@ fn run_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
         {
             out.push(Command::RunToCursor);
         }
-        let clear = format!("Clear All Breakpoints ({})", st.breakpoints);
+        if item(ui, true, BREAKPOINTS_LABEL, None)
+            .on_hover_text("List every breakpoint with its address, label and source line; go to or remove them.")
+            .clicked()
+        {
+            out.push(Command::Act(Action::ShowBreakpoints));
+        }
+        let clear = format!("{CLEAR_BREAKPOINTS_LABEL} ({})", st.breakpoints);
         if item(ui, st.breakpoints > 0, &clear, None).clicked() {
             out.push(Command::Act(Action::ClearBreakpoints));
         }
@@ -236,6 +282,17 @@ fn view_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
             {
                 out.push(Command::ToggleTab(tab));
             }
+        }
+        ui.separator();
+        if ui
+            .button(STATISTICS_LABEL)
+            .on_hover_text(
+                "How many instructions ran and of which kinds (ALU, loads, stores, branches, ...), with \
+                 percentages, plus the pipeline model's cycles per instruction.",
+            )
+            .clicked()
+        {
+            out.push(Command::Act(Action::ShowStatistics));
         }
         ui.separator();
         if ui.button("Reset layout").on_hover_text("Put every panel back where it started.").clicked() {
@@ -323,7 +380,7 @@ fn help_menu(ui: &mut egui::Ui, out: &mut Vec<Command>) {
             out.push(Command::Act(Action::ShowReference(RefTarget::Topic("syscalls-and-io".into()))));
         }
         ui.separator();
-        if ui.button("Welcome tips").clicked() {
+        if ui.button(WELCOME_TIPS_LABEL).clicked() {
             out.push(Command::OpenWindow(ShellWindow::Welcome));
         }
         if ui.button("Keyboard shortcuts").clicked() {

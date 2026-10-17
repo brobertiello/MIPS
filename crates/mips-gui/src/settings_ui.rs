@@ -11,13 +11,14 @@ use eframe::egui::{self, Id, RichText};
 pub const THEMES: [(ThemePref, &str); 3] =
     [(ThemePref::Dark, "Dark"), (ThemePref::Light, "Light"), (ThemePref::System, "Follow system")];
 
-/// Largest step-back history the settings allow (about 0.8 GB when full).
+/// Largest step-back history the settings allow (about 0.7 GB when full).
 pub const MAX_HISTORY_LIMIT: usize = 1_000_000;
 
 /// Measured memory use of the undo history per remembered step, in bytes:
-/// each step record is 624 bytes, and the history's ring buffer grows to a
-/// power-of-two capacity, which comes to about 0.82 KB per step when full.
-const HISTORY_BYTES_PER_STEP: f64 = 820.0;
+/// `StepRecord` is 624 bytes; with the per-step memory journals a full
+/// history measures 0.65-0.72 KB per step (the history grows by doubling but
+/// never past its limit, so there is no power-of-two rounding).
+const HISTORY_BYTES_PER_STEP: f64 = 700.0;
 
 /// `"about 39 MB"`: the estimated memory of a full history of `limit` steps.
 pub fn history_memory_text(limit: usize) -> String {
@@ -37,7 +38,7 @@ pub fn history_memory_text(limit: usize) -> String {
 fn history_hint(limit: usize) -> String {
     format!(
         "How many instructions Step Back (F8) can undo. 0 turns undo off (slightly faster). Each step \
-         remembered takes about 0.82 KB, so {} steps use {} once the history is full (at most {} steps).",
+         remembered takes about 0.7 KB, so {} steps use {} once the history is full (at most {} steps).",
         crate::run_loop::group_thousands(limit as u64),
         history_memory_text(limit),
         crate::run_loop::group_thousands(MAX_HISTORY_LIMIT as u64)
@@ -72,8 +73,42 @@ fn format_combo(ui: &mut egui::Ui, id: &str, value: &mut NumFormat) {
     });
 }
 
+/// What the settings window remembers between frames.
+#[derive(Clone, Debug, Default)]
+pub struct SettingsUi {
+    /// The program-arguments line as typed (with the user's own quoting).
+    args_text: String,
+    /// The arguments `args_text` was last split into (or built from).
+    args_shown: Vec<String>,
+}
+
+impl SettingsUi {
+    /// Keep the typed line when it still describes `args`; otherwise (the
+    /// arguments were changed elsewhere, e.g. by Restore defaults) show `args`.
+    fn sync_args(&mut self, args: &[String]) {
+        if self.args_shown != args {
+            self.args_text = crate::args::join_args(args);
+            self.args_shown = args.to_vec();
+        }
+    }
+}
+
+/// The settings window's context: what the loaded program started with.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LoadedState<'a> {
+    /// Program arguments the loaded program received at its last load/reset
+    /// (`None`: no program loaded).
+    pub program_args: Option<&'a [String]>,
+}
+
 /// Draw the settings window (when `open`).
-pub fn settings_window(ctx: &egui::Context, open: &mut bool, settings: &mut Settings) {
+pub fn settings_window(
+    ctx: &egui::Context,
+    open: &mut bool,
+    settings: &mut Settings,
+    state: &mut SettingsUi,
+    loaded: LoadedState,
+) {
     let mut close = false;
     egui::Window::new("Settings")
         .id(Id::new("mips-settings-window"))
@@ -87,7 +122,7 @@ pub fn settings_window(ctx: &egui::Context, open: &mut bool, settings: &mut Sett
             let footer = ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y + 4.0;
             let max_height = (ui.available_height() - footer).max(120.0);
             egui::ScrollArea::vertical().max_height(max_height).auto_shrink([false, true]).show(ui, |ui| {
-                contents(ui, settings);
+                contents(ui, settings, state, loaded);
             });
             ui.separator();
             ui.horizontal(|ui| {
@@ -110,7 +145,46 @@ pub fn settings_window(ctx: &egui::Context, open: &mut bool, settings: &mut Sett
     }
 }
 
-fn contents(ui: &mut egui::Ui, s: &mut Settings) {
+/// Hover text of the program-arguments field.
+const ARGS_HINT: &str = "Arguments passed to the program, as in MARS: the program starts with argc (the number \
+                         of arguments) in $a0 and argv in $a1, the address of an array of pointers to the \
+                         NUL-terminated argument strings, which are stored at the top of the stack. Separate \
+                         arguments with spaces; put an argument with spaces in quotes, e.g. \"two words\". They \
+                         are passed when the program is assembled or reset (F12).";
+
+/// The "Program arguments" row: a one-line field split like a shell command line.
+fn program_args_row(ui: &mut egui::Ui, s: &mut Settings, state: &mut SettingsUi, loaded: LoadedState) {
+    ui.label("Program arguments").on_hover_text(ARGS_HINT);
+    ui.vertical(|ui| {
+        state.sync_args(&s.machine.program_args);
+        let field = egui::TextEdit::singleline(&mut state.args_text)
+            .hint_text("e.g. data.txt 10 \"two words\"")
+            .desired_width(280.0)
+            .font(egui::TextStyle::Monospace);
+        let changed = ui.add(field).on_hover_text(ARGS_HINT).changed();
+        let (args, warning) = crate::args::split_args(&state.args_text);
+        if changed {
+            s.machine.program_args = args.clone();
+            state.args_shown = args.clone();
+        }
+        let p = crate::theme::palette(ui);
+        ui.label(RichText::new(crate::args::describe_args(&args)).weak().monospace());
+        if let Some(w) = warning {
+            ui.label(RichText::new(w).color(p.warning));
+        }
+        if let Some(started) = loaded.program_args
+            && started != s.machine.program_args.as_slice()
+        {
+            ui.label(
+                RichText::new("The loaded program started with other arguments: press Reset (F12) to use these.")
+                    .color(p.info),
+            );
+        }
+    });
+    ui.end_row();
+}
+
+fn contents(ui: &mut egui::Ui, s: &mut Settings, state: &mut SettingsUi, loaded: LoadedState) {
     section(ui, "Execution");
     grid(ui, "machine", |ui| {
         ui.label("Branch delay slots");
@@ -126,6 +200,8 @@ fn contents(ui: &mut egui::Ui, s: &mut Settings) {
              instruction of .text.",
         );
         ui.end_row();
+
+        program_args_row(ui, s, state, loaded);
 
         ui.label("Self-modifying code");
         ui.checkbox(&mut s.machine.self_modifying_code, "Allow stores into the text segment")
@@ -295,15 +371,52 @@ mod tests {
 
     #[test]
     fn history_limit_shows_its_memory_cost() {
-        // The default 50,000 steps measure about 39-41 MB (0.82 KB per step).
-        assert_eq!(history_memory_text(50_000), "about 41 MB");
-        assert_eq!(history_memory_text(MAX_HISTORY_LIMIT), "about 820 MB");
-        assert_eq!(history_memory_text(5_000), "about 4.1 MB");
-        assert_eq!(history_memory_text(100), "about 82 KB");
+        // The default 50,000 steps measure about 33-36 MB (0.65-0.72 KB per step).
+        assert_eq!(history_memory_text(50_000), "about 35 MB");
+        assert_eq!(history_memory_text(MAX_HISTORY_LIMIT), "about 700 MB");
+        assert_eq!(history_memory_text(5_000), "about 3.5 MB");
+        assert_eq!(history_memory_text(100), "about 70 KB");
         assert_eq!(history_memory_text(0), "no memory");
         let hint = history_hint(50_000);
-        assert!(hint.contains("50,000 steps use about 41 MB") && hint.contains("1,000,000"), "{hint}");
-        assert!(MAX_HISTORY_LIMIT <= 1_000_000, "a larger history could exhaust a student's RAM");
+        assert!(hint.contains("about 0.7 KB"), "{hint}");
+        assert!(hint.contains("50,000 steps use about 35 MB") && hint.contains("1,000,000"), "{hint}");
+        const { assert!(MAX_HISTORY_LIMIT <= 1_000_000, "a larger history could exhaust a student's RAM") };
+    }
+
+    #[test]
+    fn the_args_field_keeps_the_users_quoting_until_changed_elsewhere() {
+        let mut state = SettingsUi::default();
+        let args: Vec<String> = vec!["a b".into(), "c".into()];
+        state.sync_args(&args);
+        assert_eq!(state.args_text, "\"a b\" c");
+        // Typed with other quoting: kept while it means the same arguments.
+        state.args_text = "'a b' c".into();
+        state.args_shown = crate::args::split_args(&state.args_text).0;
+        state.sync_args(&args);
+        assert_eq!(state.args_text, "'a b' c");
+        // Restore defaults cleared them: the field follows.
+        state.sync_args(&[]);
+        assert_eq!(state.args_text, "");
+    }
+
+    /// The window draws (headless) with arguments and a stale loaded program.
+    #[test]
+    fn the_window_renders_the_program_arguments() {
+        let ctx = egui::Context::default();
+        let mut settings = Settings::default();
+        settings.machine.program_args = vec!["x".into(), "two words".into()];
+        let mut state = SettingsUi::default();
+        let started: Vec<String> = Vec::new();
+        for _ in 0..2 {
+            let mut open = true;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |_| {
+                let loaded = LoadedState { program_args: Some(&started) };
+                settings_window(&ctx, &mut open, &mut settings, &mut state, loaded);
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(state.args_text, "x \"two words\"");
+        assert_eq!(settings.machine.program_args, vec!["x".to_string(), "two words".to_string()]);
     }
 
     #[test]
