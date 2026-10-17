@@ -14,8 +14,9 @@ use super::lexer::{TokKind, Token, lex_line, lex_line_wide_strings, string_liter
 use super::operands::split_operands;
 use super::{AsmError, AsmOptions, IGNORED_DIRECTIVES, is_any_directive, is_directive_name, is_mnemonic};
 use crate::program::{Diagnostic, SourceFile, SourceLoc};
+use crate::syscalls::{TextEncoding, decode_text};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 /// Maximum nesting of macro expansions.
@@ -93,6 +94,9 @@ struct Ctx {
 }
 
 struct Pre<'a> {
+    /// The main file's folder (`AsmOptions::base_dir`): included files are
+    /// named relative to it.
+    base_dir: Option<PathBuf>,
     files: Vec<SourceFile>,
     /// Canonical path → index in `files`.
     file_index: HashMap<PathBuf, u16>,
@@ -114,6 +118,7 @@ struct Pre<'a> {
 pub(crate) fn preprocess(source: &str, opts: &AsmOptions, diags: &mut Vec<Diagnostic>) -> Preprocessed {
     let main_path = opts.base_dir.as_ref().map(|d| d.join(&opts.file_name));
     let mut pre = Pre {
+        base_dir: opts.base_dir.clone(),
         files: vec![SourceFile { name: opts.file_name.clone(), path: main_path.clone() }],
         file_index: HashMap::new(),
         include_stack: Vec::new(),
@@ -140,6 +145,49 @@ pub(crate) fn preprocess(source: &str, opts: &AsmOptions, diags: &mut Vec<Diagno
 
 fn canonical(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// `path` lexically normalised: `.` dropped, `x/..` folded away.
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir if matches!(out.components().next_back(), Some(Component::Normal(_))) => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// How an `.include`d file at `path` is named in messages: its path relative
+/// to the main file's folder `base`, written with `/` as in `.include`
+/// (`a/util.asm`, `../lib/io.asm`), so that two included files with the same
+/// name in different folders can be told apart. A file on another drive is
+/// named by its full path; without a base folder (a program that was never
+/// saved) the path is relative to the current folder.
+pub(crate) fn include_display_name(path: &Path, base: Option<&Path>) -> String {
+    let absolute = |p: &Path| normalize(&std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
+    let path = absolute(path);
+    let base = absolute(base.unwrap_or(Path::new(".")));
+    let mut p = path.components().peekable();
+    let mut b = base.components().peekable();
+    // A different drive or root: no relative path exists.
+    if p.peek() != b.peek() {
+        return path.display().to_string();
+    }
+    while let (Some(x), Some(y)) = (p.peek(), b.peek()) {
+        if x != y {
+            break;
+        }
+        p.next();
+        b.next();
+    }
+    let mut parts: Vec<String> = b.map(|_| "..".to_string()).collect();
+    parts.extend(p.map(|c| c.as_os_str().to_string_lossy().into_owned()));
+    parts.join("/")
 }
 
 /// Number of leading `name:` pairs.
@@ -407,20 +455,28 @@ impl Pre<'_> {
             return self.error(loc, ctx, AsmError::new(msg, col));
         }
         let text = match std::fs::read(&full) {
-            Ok(bytes) => match String::from_utf8(bytes) {
-                Ok(t) => t,
-                Err(e) => {
-                    let t = String::from_utf8_lossy(e.as_bytes()).into_owned();
-                    // (UTF-16 gets its own error from `process_file`.)
-                    if !looks_like_utf16(t.strip_prefix('\u{feff}').unwrap_or(&t)) {
-                        let msg = format!(
-                            "'{name}' is not valid UTF-8 text; unreadable bytes were replaced (save it as UTF-8)"
-                        );
-                        self.diags.push(Diagnostic::warning(loc, msg).at_column(col));
-                    }
-                    t
+            Ok(bytes) => {
+                // Decoded as the front ends decode the main file: UTF-8 (a BOM
+                // is dropped), or UTF-16 with a byte-order mark, converted.
+                let decoded = decode_text(&bytes);
+                if decoded.encoding != TextEncoding::Utf8 {
+                    let msg = format!(
+                        "'{name}' is saved as {}; it was converted (save it as UTF-8)",
+                        decoded.encoding.describe()
+                    );
+                    self.diags.push(Diagnostic::warning(loc, msg).at_column(col));
                 }
-            },
+                // (UTF-16 without a byte-order mark gets its own error from
+                // `process_file`.)
+                if decoded.replaced && !looks_like_utf16(&decoded.text) {
+                    let msg = format!(
+                        "'{name}' is not valid {} text; unreadable bytes were replaced (save it as UTF-8)",
+                        decoded.encoding.describe()
+                    );
+                    self.diags.push(Diagnostic::warning(loc, msg).at_column(col));
+                }
+                decoded.text
+            }
             Err(err) => {
                 let hint = if ctx.dir.is_none() && !full.is_absolute() {
                     " (save your program first so relative paths can be found)"
@@ -437,7 +493,7 @@ impl Pre<'_> {
                 let Ok(i) = u16::try_from(self.files.len()) else {
                     return self.error(loc, ctx, AsmError::new("too many included files", col));
                 };
-                let display = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name.clone());
+                let display = include_display_name(&full, self.base_dir.as_deref());
                 self.files.push(SourceFile { name: display, path: Some(full.clone()) });
                 self.file_index.insert(canon.clone(), i);
                 i

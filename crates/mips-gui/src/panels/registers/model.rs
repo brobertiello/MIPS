@@ -88,8 +88,8 @@ pub fn gpr_role(i: usize) -> RegRole {
     match doc_for_gpr(docs::gpr_docs(), i) {
         Some(d) => RegRole {
             usage: d.usage.to_string(),
-            // $zero/$k0/$k1 have no meaningful convention; keep the fallback's `None`.
-            preserved: fallback.preserved.map(|_| d.preserved),
+            // $zero/$k0/$k1 have no meaningful convention: `None`.
+            preserved: d.convention(),
         },
         None => fallback,
     }
@@ -198,7 +198,7 @@ fn fpr_fallback(i: usize) -> RegRole {
 pub fn fpr_role(i: usize) -> RegRole {
     let fallback = fpr_fallback(i);
     match docs::fpr_docs().iter().find(|d| !d.usage.is_empty() && fpr_numbers_in(d.name).contains(&(i & 31))) {
-        Some(d) => RegRole { usage: d.usage.to_string(), preserved: Some(d.preserved) },
+        Some(d) => RegRole { usage: d.usage.to_string(), preserved: d.convention() },
         None => fallback,
     }
 }
@@ -423,6 +423,10 @@ mod tests {
         assert_eq!(gpr_role(16).preserved, Some(docs::gpr_doc(16).preserved));
         assert_eq!(gpr_role(8).preserved, Some(docs::gpr_doc(8).preserved));
         assert_eq!(gpr_role(0).preserved, None);
+        for outside in [0, 26, 27] {
+            assert_eq!(gpr_role(outside).preserved, None, "${outside} is outside the calling convention");
+            assert_eq!(gpr_role(outside).preserved_text(), "");
+        }
         for s in [Special::Pc, Special::Hi, Special::Lo] {
             let doc = docs::gpr_docs().iter().find(|d| d.name == s.name()).expect("documented");
             assert_eq!(special_role(s).usage, doc.usage, "{}", s.name());

@@ -9,7 +9,7 @@ use mips_core::program::SourceFile;
 use mips_core::syscalls::{TextEncoding, decode_text};
 use mips_core::{AsmOptions, Diagnostic, Program};
 use std::io::Write as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// Zero fill (in words) above which `asm` warns that the image is mostly
 /// padding: 1 MiB of memory.
@@ -18,7 +18,10 @@ const LARGE_FILL_WORDS: u64 = (1 << 20) / 4;
 /// Read a text file, whatever editor saved it: UTF-8 with or without a
 /// byte-order mark, UTF-16 with a byte-order mark (PowerShell 5.1's `>`,
 /// Notepad's "Unicode"; converted, with a note), or bytes that are not UTF-8
-/// (replaced, with a warning). See `mips_core::syscalls::decode_text`.
+/// (replaced, with a warning). See `mips_core::syscalls::decode_text`. Text
+/// with NUL characters is UTF-16 without a byte-order mark: the assembler
+/// reports that itself ("this file looks like UTF-16 text"), so there is no
+/// warning about replaced bytes then.
 pub fn read_text_file(path: &Path) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
     let decoded = decode_text(&bytes);
@@ -29,7 +32,7 @@ pub fn read_text_file(path: &Path) -> Result<String, String> {
             decoded.encoding.describe()
         );
     }
-    if decoded.replaced {
+    if decoded.replaced && !decoded.text.contains('\0') {
         eprintln!(
             "warning: `{}` is not valid {}; unreadable bytes were replaced",
             path.display(),
@@ -37,58 +40,6 @@ pub fn read_text_file(path: &Path) -> Result<String, String> {
         );
     }
     Ok(decoded.text)
-}
-
-/// `path` lexically normalised: `.` dropped, `x/..` folded away.
-fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for c in path.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir if matches!(out.components().next_back(), Some(Component::Normal(_))) => {
-                out.pop();
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-/// How to name the included file at `path` in messages: its path relative to
-/// the main file's folder `base`, written with `/` as in `.include`
-/// (`a/util.asm`, `../lib/io.asm`), so that two included files with the same
-/// name in different folders can be told apart. A file on another drive is
-/// named by its full path.
-pub fn include_display_name(path: &Path, base: &Path) -> String {
-    let absolute = |p: &Path| normalize(&std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
-    let (path, base) = (absolute(path), absolute(base));
-    let mut p = path.components().peekable();
-    let mut b = base.components().peekable();
-    // A different drive or root: no relative path exists.
-    if p.peek() != b.peek() {
-        return path.display().to_string();
-    }
-    while let (Some(x), Some(y)) = (p.peek(), b.peek()) {
-        if x != y {
-            break;
-        }
-        p.next();
-        b.next();
-    }
-    let mut parts: Vec<String> = b.map(|_| "..".to_string()).collect();
-    parts.extend(p.map(|c| c.as_os_str().to_string_lossy().into_owned()));
-    parts.join("/")
-}
-
-/// Rename the `.include`d files of an assembly (index 1 on; 0 is the main
-/// file) by [`include_display_name`] relative to `base`, the main file's
-/// folder. The assembler names them by file name only.
-pub fn name_included_files(files: &mut [SourceFile], base: &Path) {
-    for file in files.iter_mut().skip(1) {
-        if let Some(path) = &file.path {
-            file.name = include_display_name(path, base);
-        }
-    }
 }
 
 /// The files of one assembly, to name and quote them in diagnostics: index =
@@ -133,9 +84,10 @@ impl<'a> SourceTexts<'a> {
     }
 }
 
-/// Whether `d` is the assembler's "pseudo-instruction ... not allowed" error.
+/// Whether `d` is an error that pseudo-instructions would avoid: every such
+/// assembler message says "turn on pseudo-instructions".
 fn is_pseudo_not_allowed(d: &Diagnostic) -> bool {
-    d.is_error() && d.message.starts_with("pseudo-instruction ") && d.message.contains(" not allowed")
+    d.is_error() && d.message.contains("turn on pseudo-instructions")
 }
 
 /// Assembler options for `path`: its file name for messages and its folder
@@ -160,12 +112,9 @@ pub fn assemble_file(path: &Path, delay_slots: bool, allow_pseudo: bool, show_wa
     let opts = asm_options(path, delay_slots, allow_pseudo);
     // Unlike `assemble`, the report keeps the file list when assembly fails,
     // so errors in `.include`d files can name those files.
-    let mut report = assemble_report(&source, &opts);
-    let base = opts.base_dir.clone().unwrap_or_else(|| PathBuf::from("."));
-    name_included_files(&mut report.files, &base);
-    if let Some(program) = &mut report.program {
-        name_included_files(&mut program.files, &base);
-    }
+    // It names `.include`d files by their path relative to the main file's
+    // folder (`a/util.asm`), so files with the same name are told apart.
+    let report = assemble_report(&source, &opts);
     let mut texts = SourceTexts::new(&report.files, &opts.file_name, &source);
     match report.program {
         Some(program) => {
@@ -181,7 +130,7 @@ pub fn assemble_file(path: &Path, delay_slots: bool, allow_pseudo: bool, show_wa
                 eprintln!("{}", texts.format(d));
             }
             if !allow_pseudo && report.diagnostics.iter().any(is_pseudo_not_allowed) {
-                // The assembler's hint refers to the app's settings.
+                // Hints say "turn on pseudo-instructions"; on the CLI that means dropping --no-pseudo.
                 eprintln!("note: --no-pseudo is on; remove it to allow pseudo-instructions");
             }
             let errors = report.diagnostics.iter().filter(|d| d.is_error()).count().max(1);
@@ -277,25 +226,26 @@ mod tests {
         bytes.extend("main: li $v0, 10\r\n".encode_utf16().flat_map(u16::to_le_bytes));
         std::fs::write(&utf16, bytes).unwrap();
         assert_eq!(read_text_file(&utf16).unwrap(), "main: li $v0, 10\r\n");
+        // Without the byte-order mark it is read as it is: the NULs make the
+        // assembler report the UTF-16 text itself.
+        let nuls = dir.join("utf16-no-bom.asm");
+        std::fs::write(&nuls, "é\n".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>()).unwrap();
+        assert!(read_text_file(&nuls).unwrap().contains('\0'));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn included_files_are_named_relative_to_the_main_file() {
-        let base = Path::new("course/hw1");
-        assert_eq!(include_display_name(Path::new("course/hw1/util.asm"), base), "util.asm");
-        assert_eq!(include_display_name(Path::new("course/hw1/a/util.asm"), base), "a/util.asm");
-        assert_eq!(include_display_name(Path::new("course/hw1/./b/../b/util.asm"), base), "b/util.asm");
-        assert_eq!(include_display_name(Path::new("course/hw1/../lib/io.asm"), base), "../lib/io.asm");
-        assert_eq!(include_display_name(Path::new("./x.asm"), Path::new(".")), "x.asm");
-        let mut files = vec![
-            SourceFile { name: "main.asm".into(), path: None },
-            SourceFile { name: "util.asm".into(), path: Some(PathBuf::from("course/hw1/a/util.asm")) },
-            SourceFile { name: "util.asm".into(), path: Some(PathBuf::from("course/hw1/b/util.asm")) },
-            SourceFile { name: "kept.asm".into(), path: None },
-        ];
-        name_included_files(&mut files, base);
-        let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["main.asm", "a/util.asm", "b/util.asm", "kept.asm"]);
+    fn hints_about_pseudo_instructions_are_recognised() {
+        use mips_core::SourceLoc;
+        for message in [
+            "pseudo-instruction 'li' not allowed (turn on pseudo-instructions)",
+            "offset 40000 does not fit in 16 bits (-32768 to 32767); turn on pseudo-instructions to use 32-bit \
+             addresses",
+        ] {
+            assert!(is_pseudo_not_allowed(&Diagnostic::error(SourceLoc::new(0, 1), message)), "{message}");
+        }
+        assert!(!is_pseudo_not_allowed(&Diagnostic::error(SourceLoc::new(0, 1), "unknown instruction 'lii'")));
+        let warning = Diagnostic::warning(SourceLoc::new(0, 1), "turn on pseudo-instructions");
+        assert!(!is_pseudo_not_allowed(&warning), "only errors");
     }
 }

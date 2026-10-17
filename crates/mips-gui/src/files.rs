@@ -3,6 +3,7 @@
 //! helpers used by the shell.
 
 use mips_core::IoRequest;
+use mips_core::syscalls::{TextEncoding, decode_text};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -49,23 +50,51 @@ pub struct SourceText {
     pub text: String,
     /// Line ending to use when saving.
     pub line_ending: LineEnding,
-    /// Some bytes were not valid UTF-8 and were replaced with `�`.
+    /// Some bytes were not valid characters and were replaced with `�`.
     pub lossy: bool,
+    /// How the file was stored. Saving always writes UTF-8.
+    pub encoding: TextEncoding,
 }
 
-/// Decode file bytes: strip a UTF-8 byte-order mark, decode UTF-8 (replacing
-/// invalid sequences), and normalise `\r\n` / lone `\r` to `\n`.
+impl SourceText {
+    /// The warning to log when the file is opened, if any: it was converted
+    /// from UTF-16, it looks like UTF-16 without a byte-order mark (the
+    /// assembler reports that as an error), or bytes were replaced.
+    pub fn open_warning(&self, name: &str) -> Option<String> {
+        if self.encoding != TextEncoding::Utf8 {
+            let replaced =
+                if self.lossy { " Some characters could not be read and are shown as \u{FFFD}." } else { "" };
+            Some(format!(
+                "{name} was saved as {}; it was converted and will be saved as UTF-8.{replaced}",
+                self.encoding.describe()
+            ))
+        } else if self.text.contains('\0') {
+            Some(format!(
+                "{name} looks like UTF-16 text (it contains NUL characters); save it as UTF-8 or ASCII, for \
+                 example with Save As in a text editor."
+            ))
+        } else if self.lossy {
+            Some(format!(
+                "{name} contains bytes that are not valid UTF-8 text; they are shown as \u{FFFD}. Saving will \
+                 write them that way."
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+/// Decode file bytes as editors save them (`mips_core::syscalls::decode_text`:
+/// UTF-8 with or without a byte-order mark, or UTF-16 with one; invalid
+/// sequences replaced), and normalise `\r\n` / lone `\r` to `\n`.
 pub fn decode_source(bytes: &[u8]) -> SourceText {
-    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    let (raw, lossy) = match std::str::from_utf8(bytes) {
-        Ok(s) => (s.to_string(), false),
-        Err(_) => (String::from_utf8_lossy(bytes).into_owned(), true),
-    };
+    let decoded = decode_text(bytes);
+    let raw = decoded.text;
     let crlf = raw.matches("\r\n").count();
     let lf = raw.matches('\n').count();
     let line_ending = if crlf > 0 && crlf * 2 >= lf { LineEnding::CrLf } else { LineEnding::Lf };
     let text = if raw.contains('\r') { raw.replace("\r\n", "\n").replace('\r', "\n") } else { raw };
-    SourceText { text, line_ending, lossy }
+    SourceText { text, line_ending, lossy: decoded.replaced, encoding: decoded.encoding }
 }
 
 /// Encode editor text for saving with the given line ending.
@@ -164,6 +193,31 @@ mod tests {
         let s = decode_source(b"# caf\xe9\n");
         assert!(s.lossy);
         assert!(s.text.starts_with("# caf"));
+        assert!(s.open_warning("x.asm").unwrap().contains("not valid UTF-8"));
+        assert_eq!(decode_source(b"nop\n").open_warning("x.asm"), None);
+    }
+
+    #[test]
+    fn decodes_utf16_with_a_byte_order_mark() {
+        // What Windows PowerShell 5.1's `echo ... > prog.asm` writes.
+        let source = "main:   li $v0, 10\r\n        syscall # café\r\n";
+        let mut le = vec![0xFF, 0xFE];
+        le.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+        let s = decode_source(&le);
+        assert_eq!(s.text, "main:   li $v0, 10\n        syscall # café\n");
+        assert_eq!((s.encoding, s.line_ending, s.lossy), (TextEncoding::Utf16Le, LineEnding::CrLf, false));
+        let warning = s.open_warning("prog.asm").unwrap();
+        assert!(warning.contains("prog.asm was saved as UTF-16 (little-endian)"), "{warning}");
+        assert!(warning.contains("will be saved as UTF-8"), "{warning}");
+        let mut be = vec![0xFE, 0xFF];
+        be.extend(source.encode_utf16().flat_map(u16::to_be_bytes));
+        assert_eq!(decode_source(&be).text, s.text);
+        // Saving writes UTF-8.
+        assert_eq!(encode_source(&s.text, s.line_ending), source.as_bytes());
+        // Without the mark it stays as read (the assembler reports UTF-16 text).
+        let s = decode_source(&le[2..]);
+        assert_eq!(s.encoding, TextEncoding::Utf8);
+        assert!(s.open_warning("w.asm").unwrap().contains("looks like UTF-16 text"));
     }
 
     #[test]

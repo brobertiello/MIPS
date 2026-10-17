@@ -24,6 +24,8 @@ struct Snapshot {
     sys: SysState,
     devices: Devices,
     memory: BTreeMap<u32, u8>,
+    /// Mapped pages: step-back also unmaps the pages a step created.
+    pages: Vec<u32>,
     trace_len: usize,
 }
 
@@ -38,6 +40,7 @@ impl Snapshot {
             sys: m.sys.clone(),
             devices: m.mem.devices.clone(),
             memory: memory_image(m),
+            pages: m.mem.page_bases(),
             trace_len: m.trace.len(),
         }
     }
@@ -101,6 +104,10 @@ impl Snapshot {
                 .map(|a| format!("0x{a:08x}"))
                 .collect();
             out.push(format!("memory at {}", changed.join(", ")));
+        }
+        if self.pages != other.pages {
+            let hex = |pages: &[u32]| pages.iter().map(|p| format!("0x{p:08x}")).collect::<Vec<_>>().join(" ");
+            out.push(format!("mapped pages: [{}] vs [{}]", hex(&self.pages), hex(&other.pages)));
         }
         if self.trace_len != other.trace_len {
             out.push(format!("trace length: {} vs {}", self.trace_len, other.trace_len));

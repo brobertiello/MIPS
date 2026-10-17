@@ -822,6 +822,33 @@ loop:   addi $t0, $t0, SIZE
     }
 
     #[test]
+    fn labels_named_after_mnemonics_are_labels() {
+        // As in MARS (team decision D2), `b:`, `abs:` and `B:` define labels.
+        use TokenKind::*;
+        assert_eq!(
+            kinds("b: abs: B: nop", None)[..6],
+            [
+                k(LabelDef, "b"),
+                k(LabelDef, ":"),
+                k(LabelDef, "abs"),
+                k(LabelDef, ":"),
+                k(LabelDef, "B"),
+                k(LabelDef, ":")
+            ]
+        );
+        assert_eq!(kinds("div: li $t0, 1", None)[0], k(LabelDef, "div"));
+        let names = collect_names("b:   nop\nabs:  jr $ra\nB:    .word 7\n");
+        for label in ["b", "abs", "B"] {
+            assert!(names.labels.contains_key(label), "{label}");
+        }
+        let n = Some(&names);
+        // Used as operands they are label references; in mnemonic position, mnemonics.
+        assert_eq!(kinds("b b", n), vec![k(Pseudo, "b"), k(LabelRef, "b")]);
+        assert_eq!(kinds("jal abs", n)[1], k(LabelRef, "abs"));
+        assert_eq!(kinds("lw $t0, B($t1)", n)[3], k(LabelRef, "B"));
+    }
+
+    #[test]
     fn several_labels_and_registers_are_not_labels() {
         use TokenKind::*;
         assert_eq!(

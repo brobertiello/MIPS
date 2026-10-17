@@ -190,7 +190,7 @@ The FPU has 32 registers, `$f0` to `$f31`, each 32 bits, shown on the Floating p
 
 ## How a float is stored
 
-A single-precision number has 1 sign bit, an 8-bit exponent stored with a bias of 127, and a 23-bit fraction; the value is (-1) to the power sign, times 1.fraction in binary, times 2 to the power (exponent - 127). For example 1.5 is 1.1 in binary times 2 to the power 0, so the sign is 0, the exponent field is 127 (0111 1111) and the fraction is 100...0, giving the word 0x3fc00000. Doubles use an 11-bit exponent with a bias of 1023 and a 52-bit fraction. Special patterns represent zero, plus and minus Infinity, and NaN ("not a number", for example the result of 0/0).
+A single-precision number has 1 sign bit, an 8-bit exponent stored with a bias of 127, and a 23-bit fraction; the value is (-1) to the power sign, times 1.fraction in binary, times 2 to the power (exponent - 127). For example 1.5 is 1.1 in binary times 2 to the power 0, so the sign is 0, the exponent field is 127 (0111 1111) and the fraction is 100...0, giving the word 0x3fc00000. Doubles use an 11-bit exponent with a bias of 1023 and a 52-bit fraction. Special patterns represent zero, plus and minus Infinity, and NaN ("not a number", for example the result of 0/0). The Number converter mode of the Instruction Inspector takes a real number such as 0.1 and shows its sign, exponent and fraction bits, and the value that is really stored (0.1 is not stored exactly).
 
 ## Getting values into the FPU
 

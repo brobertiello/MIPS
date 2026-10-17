@@ -1,76 +1,32 @@
 //! Program arguments typed as one line of text (Settings › Program
-//! arguments), split the way a shell does: words are separated by blanks,
-//! and quotes group blanks into a word.
+//! arguments), split by the engine's own rule
+//! ([`mips_core::config::split_program_args`]), so the field means the same
+//! in every front end: blanks separate arguments, and quotes group blanks into
+//! one.
 //!
 //! * `"two words"` and `'two words'` are one argument; `""` is an empty one.
-//! * Inside double quotes and outside quotes a backslash escapes the next
-//!   character (`\"`, `\\`, `\ `); inside single quotes everything is literal.
+//! * Backslashes are kept as typed (`C:\data\in.txt` needs no escaping),
+//!   except directly before a quote, as on the Windows command line: `\"` is a
+//!   literal quote and `\\"` a backslash followed by a quote.
 //! * Quoted and unquoted parts next to each other join (`a"b c"` is `ab c`).
 
-/// The arguments in `text`, plus a warning when a quote was not closed (the
-/// rest of the line then belongs to the last argument).
-pub fn split_args(text: &str) -> (Vec<String>, Option<String>) {
-    let mut args = Vec::new();
-    let mut current = String::new();
-    // A word has started (so `""` gives an empty argument).
-    let mut in_word = false;
-    let mut quote: Option<char> = None;
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        match (quote, c) {
-            (Some('\''), '\'') => quote = None,
-            (Some('\''), c) => current.push(c),
-            (Some('"'), '"') => quote = None,
-            (_, '\\') => {
-                // A trailing backslash is kept as it is.
-                current.push(chars.next().unwrap_or('\\'));
-                in_word = true;
-            }
-            (Some(_), c) => current.push(c),
-            (None, '"' | '\'') => {
-                quote = Some(c);
-                in_word = true;
-            }
-            (None, c) if c.is_whitespace() => {
-                if in_word {
-                    args.push(std::mem::take(&mut current));
-                    in_word = false;
-                }
-            }
-            (None, c) => {
-                current.push(c);
-                in_word = true;
-            }
+use mips_core::config::{join_program_args, split_program_args};
+
+/// The arguments in `text`, or why the line can't be split (a quote is not
+/// closed).
+pub fn split_args(text: &str) -> Result<Vec<String>, String> {
+    split_program_args(text).map_err(|e| {
+        let mut e = e;
+        if let Some(first) = e.get(..1) {
+            e.replace_range(..1, &first.to_uppercase());
         }
-    }
-    if in_word {
-        args.push(current);
-    }
-    let warning = quote.map(|q| format!("A {q} quote is not closed: the rest of the line is the last argument."));
-    (args, warning)
+        format!("{e}: close it, or the arguments stay as they were.")
+    })
 }
 
-/// One line that [`split_args`] turns back into `args`: arguments with
-/// blanks, quotes or backslashes (or empty ones) are written in double quotes.
+/// One line that [`split_args`] turns back into `args`.
 pub fn join_args(args: &[String]) -> String {
-    args.iter().map(|a| quote_arg(a)).collect::<Vec<_>>().join(" ")
-}
-
-fn quote_arg(arg: &str) -> String {
-    let plain = !arg.is_empty() && !arg.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\'));
-    if plain {
-        return arg.to_string();
-    }
-    let mut out = String::with_capacity(arg.len() + 2);
-    out.push('"');
-    for c in arg.chars() {
-        if matches!(c, '"' | '\\') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out.push('"');
-    out
+    join_program_args(args)
 }
 
 /// `argc = 3: «a» «b c» «»`, a preview of what the program receives.
@@ -87,9 +43,7 @@ mod tests {
     use super::*;
 
     fn split(text: &str) -> Vec<String> {
-        let (args, warning) = split_args(text);
-        assert_eq!(warning, None, "{text:?}");
-        args
+        split_args(text).unwrap_or_else(|e| panic!("{text:?}: {e}"))
     }
 
     fn v(items: &[&str]) -> Vec<String> {
@@ -97,7 +51,7 @@ mod tests {
     }
 
     #[test]
-    fn splits_like_a_shell() {
+    fn splits_like_a_command_line() {
         assert_eq!(split(""), Vec::<String>::new());
         assert_eq!(split("   "), Vec::<String>::new());
         assert_eq!(split("input.txt 42"), v(&["input.txt", "42"]));
@@ -105,23 +59,23 @@ mod tests {
         assert_eq!(split("\"two words\" x"), v(&["two words", "x"]));
         assert_eq!(split("'it''s' \"\""), v(&["its", ""]));
         assert_eq!(split("a\"b c\"d"), v(&["ab cd"]));
-        assert_eq!(split(r#"say \"hi\" back\\slash a\ b"#), v(&["say", "\"hi\"", "back\\slash", "a b"]));
-        assert_eq!(split(r#"'single \ stays' "dq \" inside""#), v(&["single \\ stays", "dq \" inside"]));
+        // Windows paths need no escaping; a backslash only matters before a quote.
+        assert_eq!(split(r"C:\data\in.txt out\"), v(&[r"C:\data\in.txt", r"out\"]));
+        assert_eq!(split(r#""say \"hi\"" back\\slash"#), v(&["say \"hi\"", r"back\\slash"]));
         assert_eq!(split("é ü"), v(&["é", "ü"]));
     }
 
     #[test]
     fn an_unclosed_quote_is_reported() {
-        let (args, warning) = split_args("a \"b c");
-        assert_eq!(args, v(&["a", "b c"]));
-        assert!(warning.unwrap().contains("not closed"));
-        let (args, warning) = split_args("trailing\\");
-        assert_eq!((args, warning), (v(&["trailing\\"]), None));
+        let error = split_args("a \"b c").unwrap_err();
+        assert!(error.starts_with("Missing closing \""), "{error}");
+        assert!(error.contains("stay as they were"), "{error}");
     }
 
     #[test]
     fn join_round_trips() {
-        let samples = [v(&[]), v(&["a", "b"]), v(&["two words", "", "quote\"d", "back\\slash", "it's", "tab\there"])];
+        let samples =
+            [v(&[]), v(&["a", "b"]), v(&["two words", "", "quote\"d", r"back\slash", r"C:\dir\", "it's", "tab\there"])];
         for args in samples {
             let line = join_args(&args);
             assert_eq!(split(&line), args, "{line}");

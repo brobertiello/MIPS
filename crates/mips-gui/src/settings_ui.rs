@@ -15,7 +15,7 @@ pub const THEMES: [(ThemePref, &str); 3] =
 pub const MAX_HISTORY_LIMIT: usize = 1_000_000;
 
 /// Measured memory use of the undo history per remembered step, in bytes:
-/// `StepRecord` is 624 bytes; with the per-step memory journals a full
+/// `StepRecord` is 656 bytes; with the per-step memory journals a full
 /// history measures 0.65-0.72 KB per step (the history grows by doubling but
 /// never past its limit, so there is no power-of-two rounding).
 const HISTORY_BYTES_PER_STEP: f64 = 700.0;
@@ -71,6 +71,15 @@ fn format_combo(ui: &mut egui::Ui, id: &str, value: &mut NumFormat) {
             ui.selectable_value(value, f, f.label());
         }
     });
+}
+
+/// The memory format selector: the same choices as the Memory panel's,
+/// including Double.
+fn mem_format_combo(ui: &mut egui::Ui, value: &mut NumFormat) {
+    use crate::panels::memory::{format_choices, format_label};
+    egui::ComboBox::from_id_salt(("mips-settings-format", "mem"))
+        .selected_text(format_label(ui.ctx(), *value))
+        .show_ui(ui, |ui| format_choices(ui, value));
 }
 
 /// What the settings window remembers between frames.
@@ -149,8 +158,9 @@ pub fn settings_window(
 const ARGS_HINT: &str = "Arguments passed to the program, as in MARS: the program starts with argc (the number \
                          of arguments) in $a0 and argv in $a1, the address of an array of pointers to the \
                          NUL-terminated argument strings, which are stored at the top of the stack. Separate \
-                         arguments with spaces; put an argument with spaces in quotes, e.g. \"two words\". They \
-                         are passed when the program is assembled or reset (F12).";
+                         arguments with spaces; put an argument with spaces in quotes, e.g. \"two words\". \
+                         Backslashes are kept as typed (C:\\data\\in.txt), except \\\" for a quote inside \
+                         quotes. They are passed when the program is assembled or reset (F12).";
 
 /// The "Program arguments" row: a one-line field split like a shell command line.
 fn program_args_row(ui: &mut egui::Ui, s: &mut Settings, state: &mut SettingsUi, loaded: LoadedState) {
@@ -162,15 +172,15 @@ fn program_args_row(ui: &mut egui::Ui, s: &mut Settings, state: &mut SettingsUi,
             .desired_width(280.0)
             .font(egui::TextStyle::Monospace);
         let changed = ui.add(field).on_hover_text(ARGS_HINT).changed();
-        let (args, warning) = crate::args::split_args(&state.args_text);
-        if changed {
+        let split = crate::args::split_args(&state.args_text);
+        if changed && let Ok(args) = &split {
             s.machine.program_args = args.clone();
             state.args_shown = args.clone();
         }
         let p = crate::theme::palette(ui);
-        ui.label(RichText::new(crate::args::describe_args(&args)).weak().monospace());
-        if let Some(w) = warning {
-            ui.label(RichText::new(w).color(p.warning));
+        ui.label(RichText::new(crate::args::describe_args(&s.machine.program_args)).weak().monospace());
+        if let Err(e) = split {
+            ui.label(RichText::new(e).color(p.warning));
         }
         if let Some(started) = loaded.program_args
             && started != s.machine.program_args.as_slice()
@@ -341,7 +351,7 @@ fn contents(ui: &mut egui::Ui, s: &mut Settings, state: &mut SettingsUi, loaded:
         ui.end_row();
 
         ui.label("Memory values");
-        format_combo(ui, "mem", &mut s.mem_format);
+        mem_format_combo(ui, &mut s.mem_format);
         ui.end_row();
 
         ui.label("Welcome window");
@@ -391,7 +401,7 @@ mod tests {
         assert_eq!(state.args_text, "\"a b\" c");
         // Typed with other quoting: kept while it means the same arguments.
         state.args_text = "'a b' c".into();
-        state.args_shown = crate::args::split_args(&state.args_text).0;
+        state.args_shown = crate::args::split_args(&state.args_text).unwrap();
         state.sync_args(&args);
         assert_eq!(state.args_text, "'a b' c");
         // Restore defaults cleared them: the field follows.

@@ -772,7 +772,7 @@ pub(super) static INSTR_DOCS: &[InstrDoc] = &[
     InstrDoc {
         op: Op::Break,
         summary: "Breakpoint exception",
-        description: "Raises a Breakpoint exception. Without an exception handler the program stops with the message \"break instruction executed (code N)\". The div and rem pseudo-instructions use break to report division by zero.",
+        description: "Raises a Breakpoint exception. Without an exception handler the program stops with the message \"break instruction executed (code N)\". The div, divu, rem and remu pseudo-instructions use break to report division by zero, and the message then names your statement: \"division by zero in 'div $t2, $t0, $t1' (the divisor $t1 is 0)\"; mulo and mulou use it for a product that does not fit, \"arithmetic overflow in 'mulo $t2, $t0, $t1' (the product does not fit in a signed 32-bit register)\".",
         operation: "raise Breakpoint exception (code {imm})",
         example: "break 1                # stop here with code 1",
         notes: "Not to be confused with the simulator's own breakpoints (F9), which pause execution without changing the program. The code (0..1048575) is optional and only appears in the message.",

@@ -377,8 +377,9 @@ fn include_files() {
     let src = ".include \"defs.asm\"\n.include \"data.asm\"\n.text\nmain: lw $t0, values\nexit\n";
     let opts = AsmOptions { file_name: "main.asm".into(), base_dir: Some(dir.clone()), ..Default::default() };
     let p = asm_with(src, &opts);
+    // Included files are named relative to the main file's folder.
     let names: Vec<&str> = p.files.iter().map(|f| f.name.as_str()).collect();
-    assert_eq!(names, ["main.asm", "defs.asm", "macros.asm", "data.asm"]);
+    assert_eq!(names, ["main.asm", "defs.asm", "lib/macros.asm", "data.asm"]);
     assert_eq!(data_at(&p, 0x1001_0008, 4), [3, 0, 0, 0]);
     assert_eq!(p.symbol("values").unwrap().loc, SourceLoc::new(3, 2));
     assert_eq!(p.text.len(), 4);
@@ -396,9 +397,18 @@ fn include_files() {
     let p = asm_with(".include \"café.asm\"\n.include \"日本.asm\"", &opts);
     assert_eq!(p.text.len(), 3);
     assert_eq!(p.files[2].name, "日本.asm");
-    // An included UTF-16 file is one error, in that file.
+    // An included UTF-16 file with a byte-order mark (Notepad's "Unicode",
+    // PowerShell 5.1's `>`) is converted, with a warning, as front ends
+    // convert the main file.
     let utf16: Vec<u8> = [0xff, 0xfe].into_iter().chain("nop\r\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
-    std::fs::write(dir.join("wide.asm"), utf16).unwrap();
+    std::fs::write(dir.join("wide.asm"), &utf16).unwrap();
+    let p = asm_with("nop\n.include \"wide.asm\"", &opts);
+    assert_eq!(p.text.len(), 2);
+    let warnings: Vec<&str> = p.diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(warnings, ["'wide.asm' is saved as UTF-16 (little-endian); it was converted (save it as UTF-8)"]);
+    assert_eq!(p.diagnostics[0].loc, SourceLoc::new(0, 2));
+    // Without the mark it is one error, in that file.
+    std::fs::write(dir.join("wide.asm"), &utf16[2..]).unwrap();
     let d = errs_with("nop\n.include \"wide.asm\"", &opts);
     assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!(d[0].message, "this file looks like UTF-16 text; save it as UTF-8 or ASCII");
@@ -413,6 +423,29 @@ fn include_files() {
         p.diagnostics[0].message,
         "'latin1.asm' is not valid UTF-8 text; unreadable bytes were replaced (save it as UTF-8)"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn included_files_are_named_relative_to_the_main_file() {
+    use crate::assembler::preprocess::include_display_name as name;
+    let base = Some(Path::new("course/hw1"));
+    assert_eq!(name(Path::new("course/hw1/util.asm"), base), "util.asm");
+    assert_eq!(name(Path::new("course/hw1/a/util.asm"), base), "a/util.asm");
+    assert_eq!(name(Path::new("course/hw1/./b/../b/util.asm"), base), "b/util.asm");
+    assert_eq!(name(Path::new("course/hw1/../lib/io.asm"), base), "../lib/io.asm");
+    assert_eq!(name(Path::new("./x.asm"), Some(Path::new("."))), "x.asm");
+    assert_eq!(name(Path::new("lib/x.asm"), None), "lib/x.asm", "no base folder: relative to the current one");
+    // Two included files with the same name in different folders are told apart.
+    let dir = temp_dir("same_name");
+    for sub in ["a", "b"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+        write(&dir.join(sub), "util.asm", "nop\n");
+    }
+    let opts = AsmOptions { file_name: "main.asm".into(), base_dir: Some(dir.clone()), ..Default::default() };
+    let p = asm_with(".include \"a/util.asm\"\n.include \"b/util.asm\"\n", &opts);
+    let names: Vec<&str> = p.files.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["main.asm", "a/util.asm", "b/util.asm"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

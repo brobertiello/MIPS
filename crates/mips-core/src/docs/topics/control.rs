@@ -328,7 +328,7 @@ A 2-D array is stored row by row (row-major order). For an array with C columns 
 
 ## Strings
 
-A string is stored as one byte per character (its ASCII code) followed by a zero byte, the terminator. `.asciiz "Hi"` stores the three bytes 72, 105, 0. Loops over strings use `lbu` to read one character at a time and stop at the zero; `lbu` rather than `lb`, so characters above 127 are not treated as negative numbers.
+A string is stored as one byte per character (its ASCII code) followed by a zero byte, the terminator. `.asciiz "Hi"` stores the three bytes 72, 105, 0. Loops over strings use `lbu` to read one character at a time and stop at the zero; `lbu` rather than `lb`, so characters above 127 are not treated as negative numbers. Characters are single bytes (Latin-1, as in MARS): accented letters such as `é` are one byte each (233); characters beyond U+00FF, such as `€`, can't be stored.
 
 ```
 # strlen: $v0 = number of characters in the string at $a0

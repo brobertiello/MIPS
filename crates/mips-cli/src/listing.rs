@@ -169,7 +169,9 @@ pub fn format_diagnostic(d: &Diagnostic, file: &str, source: Option<&str>) -> St
     };
     let col = d.column.map(|c| format!(":{c}")).unwrap_or_default();
     let mut out = format!("{file}:{}{col}: {kind}: {}", d.loc.line, d.message);
-    if let Some(text) = source.and_then(|s| s.lines().nth((d.loc.line as usize).saturating_sub(1))) {
+    // A line with NUL characters (UTF-16 text read as UTF-8) would print as garbage.
+    let line = source.and_then(|s| s.lines().nth((d.loc.line as usize).saturating_sub(1)));
+    if let Some(text) = line.filter(|l| !l.contains('\0')) {
         let number = d.loc.line.to_string();
         let _ = write!(out, "\n {number} | {}", text.trim_end());
         if let Some(c) = d.column {
@@ -340,5 +342,12 @@ mod tests {
         assert_eq!(format_diagnostic(&w, "lib.asm", None), "lib.asm:1: warning: label never used");
         let past_the_end = Diagnostic::error(SourceLoc::new(0, 9), "missing .end_macro");
         assert_eq!(format_diagnostic(&past_the_end, "x.asm", Some(src)), "x.asm:9: error: missing .end_macro");
+        // UTF-16 text read as UTF-8: the line is not quoted.
+        let utf16 =
+            Diagnostic::error(SourceLoc::new(0, 1), "this file looks like UTF-16 text; save it as UTF-8 or ASCII");
+        assert_eq!(
+            format_diagnostic(&utf16, "w.asm", Some("n\0o\0p\0\n\0")),
+            "w.asm:1: error: this file looks like UTF-16 text; save it as UTF-8 or ASCII"
+        );
     }
 }

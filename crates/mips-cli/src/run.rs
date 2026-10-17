@@ -11,8 +11,8 @@ use crate::args::{InputArg, RunArgs};
 use crate::input::{self, LineSource};
 use crate::{EXIT_IO, EXIT_NO_INPUT, EXIT_RUNTIME, EXIT_STEP_LIMIT, listing, report, source};
 use mips_core::isa::registers::CP0_EPC;
-use mips_core::layout::{EXCEPTION_HANDLER, KTEXT_BASE, RECEIVER_CONTROL, TRANSMITTER_CONTROL, TRANSMITTER_DATA};
-use mips_core::mmio::{FORM_FEED, TRANSMIT_DELAY};
+use mips_core::layout::{EXCEPTION_HANDLER, KTEXT_BASE, RECEIVER_CONTROL, TRANSMITTER_CONTROL};
+use mips_core::machine::ControlTransfer;
 use mips_core::syscalls::text_to_bytes;
 use mips_core::{
     ConfirmChoice, DialogResponse, ExceptionCause, Halt, IoRequest, Machine, MachineConfig, MachineEvent, MessageKind,
@@ -102,19 +102,36 @@ fn message_label(kind: MessageKind) -> &'static str {
     }
 }
 
+/// "line 12: add $t1, $t0, $t0" (with the file name for an included file)
+/// for an address that holds an instruction of the program.
+fn source_line(program: &Program, addr: u32) -> Option<String> {
+    let e = program.text_at(addr)?;
+    let file = if e.loc.file == 0 {
+        String::new()
+    } else {
+        program.files.get(e.loc.file as usize).map(|f| format!("{} ", f.name)).unwrap_or_default()
+    };
+    Some(format!("{file}line {}: {}", e.loc.line, e.source))
+}
+
 /// "  at line 12: add $t1, $t0, $t0" for an address in the program.
 pub fn describe_address(program: &Program, pc: u32) -> String {
-    match program.text_at(pc) {
-        Some(e) => {
-            let file = if e.loc.file == 0 {
-                String::new()
-            } else {
-                program.files.get(e.loc.file as usize).map(|f| format!("{} ", f.name)).unwrap_or_default()
-            };
-            format!("  at {file}line {}: {}", e.loc.line, e.source)
-        }
+    match source_line(program, pc) {
+        Some(line) => format!("  at {line}"),
         None => format!("  at address 0x{pc:08x} (not an instruction of the program)"),
     }
+}
+
+/// Like [`describe_address`], but for a `pc` that holds no instruction of the
+/// program and was reached by a jump (`last`, `Machine::last_transfer`):
+/// "  jumped here from line 3: jr $t0", the line to look at.
+pub fn describe_arrival(program: &Program, pc: u32, last: Option<ControlTransfer>) -> String {
+    if program.text_at(pc).is_none()
+        && let Some(line) = last.filter(|t| t.target == pc).and_then(|t| source_line(program, t.from))
+    {
+        return format!("  jumped here from {line}");
+    }
+    describe_address(program, pc)
 }
 
 /// The machine configuration for `mips-cli run` with `args`; `interactive`:
@@ -135,6 +152,24 @@ pub fn machine_config(args: &RunArgs, interactive: bool) -> MachineConfig {
         working_dir: std::env::current_dir().ok(),
         ..MachineConfig::default()
     }
+}
+
+/// Prepare a loaded machine for streaming its output to standard output
+/// (after `load`, which resets the devices): the console keeps everything
+/// until the runner has taken it ([`unlimited_console`]), and the display
+/// records every character the program writes, for
+/// [`ProgramOutput::take_display`].
+fn stream_output(machine: &mut Machine) {
+    unlimited_console(&mut machine.console);
+    machine.mem.devices.capture_output(true);
+}
+
+/// Let `console` keep all text instead of its usual newest 4 MiB, so text is
+/// never dropped before the runner takes it (one write syscall can print up
+/// to 16 MiB). Memory stays bounded because the runner discards what it has
+/// taken after every step.
+fn unlimited_console(console: &mut mips_core::io::Console) {
+    console.set_limit(usize::MAX);
 }
 
 /// The program's standard output (console text and MMIO display text),
@@ -166,43 +201,38 @@ impl ProgramOutput {
         }
     }
 
-    /// Take the text `console` gained since the last call, and empty it: the
-    /// CLI keeps no undo history, so the text need not stay in memory
-    /// however much the program prints. `Console::len` may count text the
-    /// console no longer keeps (it keeps a bounded amount); only text the
-    /// console dropped before it could be taken is lost (counted in `lost`).
+    /// Take the text `console` gained since the last call, by logical
+    /// position (`Console::len` counts every byte ever printed, also the ones
+    /// the console no longer keeps), then let the console drop it: the CLI
+    /// keeps no undo history, so the text need not stay in memory however
+    /// much the program prints. The runner makes the console keep everything
+    /// it has not taken ([`unlimited_console`]), so nothing is lost even when
+    /// one write syscall prints more than the console's usual 4 MiB; text the
+    /// console did drop before it could be taken is counted in `lost`.
     fn take_console(&mut self, console: &mut mips_core::io::Console) {
         let len = console.len();
         if len == self.console_seen {
             return;
         }
         if len > self.console_seen {
-            let text = console.text();
-            let start = len - text.len();
-            if self.console_seen < start {
-                self.lost += start - self.console_seen;
+            let dropped = console.dropped_bytes();
+            if self.console_seen < dropped {
+                self.lost += dropped - self.console_seen;
             }
-            let from = self.console_seen.saturating_sub(start);
-            self.push(&text.as_bytes()[from..]);
+            self.push(console.text_since(self.console_seen).as_bytes());
         }
-        console.clear();
-        self.console_seen = console.len();
+        console.discard_before(len);
+        self.console_seen = len;
     }
 
-    /// Take the text `devices` showed on the MMIO display in the step that
-    /// ended with `outcome`, and clear the display. A form feed (which
-    /// clears the display) is passed on as the byte the program wrote.
-    fn take_display(&mut self, devices: &mut mips_core::mmio::Devices, outcome: &StepOutcome) {
-        if !devices.display_text().is_empty() {
-            self.push(devices.display_text().as_bytes());
-            devices.clear_display();
-        } else if *outcome == StepOutcome::Executed
-            && devices.transmitter_busy_ticks() == TRANSMIT_DELAY
-            && devices.peek(TRANSMITTER_DATA) as u8 == FORM_FEED
-        {
-            // The transmitter is busy for exactly TRANSMIT_DELAY ticks right
-            // after the step that wrote to it.
-            self.push(&[FORM_FEED]);
+    /// Take the characters the program wrote to the MMIO display since the
+    /// last call (captured by `Devices::capture_output`, in order; form feeds
+    /// are passed on as the byte the program wrote). Each byte is a Latin-1
+    /// character, written to standard output as UTF-8.
+    fn take_display(&mut self, devices: &mut mips_core::mmio::Devices) {
+        if devices.has_output() {
+            let text: String = devices.take_output().into_iter().map(char::from).collect();
+            self.push(text.as_bytes());
         }
     }
 
@@ -381,11 +411,10 @@ impl Runner<'_> {
                     ));
                 }
             }
-            // Writing the display makes the transmitter busy for exactly
-            // TRANSMIT_DELAY ticks; the display is empty otherwise, since
-            // the runner takes its text after every step.
-            if self.machine.mem.devices.transmitter_busy_ticks() == TRANSMIT_DELAY {
-                self.out.take_display(&mut self.machine.mem.devices, &outcome);
+            // One step changes the console or the display, never both, so
+            // taking both after every step keeps them in order.
+            if self.machine.mem.devices.has_output() {
+                self.out.take_display(&mut self.machine.mem.devices);
             }
             if !self.machine.events.is_empty() {
                 self.report_events();
@@ -636,7 +665,7 @@ impl Runner<'_> {
             }
             Finish::Halted(Halt::Error(e)) => {
                 self.status_line(&format!("error: {e}"));
-                eprintln!("{}", describe_address(&self.program, e.pc));
+                eprintln!("{}", describe_arrival(&self.program, e.pc, self.machine.last_transfer()));
                 // The simulator's hint is front-end neutral; name the switch.
                 if !self.args.self_modifying && e.message.contains("self-modifying code") {
                     eprintln!("note: --self-modifying turns on self-modifying code");
@@ -647,7 +676,7 @@ impl Runner<'_> {
                     "error: stopped after {} instructions (the --max-steps limit); the program may be stuck in a loop",
                     self.args.max_steps
                 ));
-                eprintln!("{}", describe_address(&self.program, pc));
+                eprintln!("{}", describe_arrival(&self.program, pc, self.machine.last_transfer()));
                 if let Some(note) = self.keyboard_note() {
                     eprintln!("{note}");
                 }
@@ -690,6 +719,7 @@ pub fn run(args: &RunArgs) -> i32 {
     };
     let mut machine = Machine::new(machine_config(args, input.is_interactive()));
     machine.load(Arc::clone(&program));
+    stream_output(&mut machine);
     // Keys for the MMIO keyboard, one Latin-1 byte per character; they
     // reach the receiver one at a time as the program reads them.
     if let Some(keys) = &args.keys {
@@ -733,7 +763,8 @@ mod tests {
     use mips_core::RuntimeError;
     use mips_core::SourceLoc;
     use mips_core::io::Console;
-    use mips_core::mmio::Devices;
+    use mips_core::layout::TRANSMITTER_DATA;
+    use mips_core::mmio::{Devices, FORM_FEED};
     use mips_core::program::TextEntry;
     use std::path::PathBuf;
 
@@ -784,6 +815,12 @@ mod tests {
         };
         assert_eq!(describe_address(&program, 0x0040_0000), "  at line 7: nop");
         assert!(describe_address(&program, 0x1001_0000).contains("0x10010000"));
+        // A jump to a place without an instruction: the line of the jump.
+        let jump = ControlTransfer { from: 0x0040_0000, word: 0, target: 0x1001_0000 };
+        assert_eq!(describe_arrival(&program, 0x1001_0000, Some(jump)), "  jumped here from line 7: nop");
+        assert!(describe_arrival(&program, 0x1001_0004, Some(jump)).contains("0x10010004"), "another target");
+        assert_eq!(describe_arrival(&program, 0x0040_0000, Some(jump)), "  at line 7: nop");
+        assert!(describe_arrival(&program, 0x1001_0000, None).contains("not an instruction"));
     }
 
     #[test]
@@ -811,11 +848,13 @@ mod tests {
     fn console_text_is_taken_once_and_not_kept() {
         let mut out = ProgramOutput::new();
         let mut console = Console::default();
+        unlimited_console(&mut console);
         console.print("Hello");
         out.take_console(&mut console);
         assert_eq!(out.buf, b"Hello");
         assert!(!out.fresh_line);
-        assert!(console.is_empty(), "the console does not keep text that was written out");
+        assert_eq!(console.text(), "", "the console does not keep text that was written out");
+        assert_eq!(console.len(), 5, "positions stay logical");
         out.take_console(&mut console);
         assert_eq!(out.buf, b"Hello", "nothing new");
         console.print(", world\n");
@@ -826,32 +865,57 @@ mod tests {
     }
 
     #[test]
+    fn one_print_larger_than_the_usual_console_limit_is_taken_whole() {
+        // One write syscall can print up to 16 MiB; the console normally keeps 4 MiB.
+        let mut out = ProgramOutput::new();
+        let mut console = Console::default();
+        unlimited_console(&mut console);
+        console.print("start\n");
+        out.take_console(&mut console);
+        let big = "0123456789abcdef".repeat(400_000); // 6.4 MB
+        console.print(&big);
+        out.take_console(&mut console);
+        assert_eq!(out.lost, 0);
+        assert_eq!(out.buf.len(), 6 + big.len());
+        assert!(out.buf.ends_with(big.as_bytes()));
+        assert_eq!(console.text(), "", "and then dropped from memory");
+        assert_eq!(console.len(), 6 + big.len());
+        // Without the runner's setting the console keeps only its newest text:
+        // what it dropped before it was taken is counted as lost.
+        let mut out = ProgramOutput::new();
+        let mut console = Console::default();
+        console.print(&big);
+        out.take_console(&mut console);
+        assert!(out.lost > 0 && out.lost + out.buf.len() == big.len(), "{} + {}", out.lost, out.buf.len());
+    }
+
+    #[test]
     fn display_text_is_taken_with_form_feeds() {
         let mut out = ProgramOutput::new();
         let mut devices = Devices::default();
+        devices.capture_output(true);
         devices.write(TRANSMITTER_DATA, u32::from(b'H'));
-        out.take_display(&mut devices, &StepOutcome::Executed);
+        out.take_display(&mut devices);
         assert_eq!(out.buf, b"H");
-        assert_eq!(devices.display_text(), "", "taken text is cleared from the display");
         // A form feed clears the display; the stream gets the byte itself.
         devices.tick();
         devices.write(TRANSMITTER_DATA, u32::from(FORM_FEED));
-        out.take_display(&mut devices, &StepOutcome::Executed);
+        out.take_display(&mut devices);
         assert_eq!(out.buf, b"H\x0c");
-        // The next step did not write: the busy transmitter alone is no new form feed.
+        // Nothing new was written: nothing more is taken.
         devices.tick();
-        out.take_display(&mut devices, &StepOutcome::Executed);
+        out.take_display(&mut devices);
         assert_eq!(out.buf, b"H\x0c");
-        // A step that was rolled back (waiting for input) restores the state
-        // of the step before it, which must not count again.
-        devices.write(TRANSMITTER_DATA, u32::from(FORM_FEED));
-        out.take_display(&mut devices, &StepOutcome::Executed);
-        out.take_display(&mut devices, &StepOutcome::NeedsInput);
-        assert_eq!(out.buf, b"H\x0c\x0c");
         // Latin-1 bytes show as their characters (UTF-8 on standard output).
         devices.write(TRANSMITTER_DATA, 0xE9);
-        out.take_display(&mut devices, &StepOutcome::Executed);
+        out.take_display(&mut devices);
         assert!(out.buf.ends_with("é".as_bytes()));
+        // More than the display keeps (64 KiB) between two takes is not lost either.
+        for _ in 0..100_000 {
+            devices.write(TRANSMITTER_DATA, u32::from(b'x'));
+        }
+        out.take_display(&mut devices);
+        assert!(out.buf.ends_with(&[b'x'; 100_000]));
     }
 
     #[test]

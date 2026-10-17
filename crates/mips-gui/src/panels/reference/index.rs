@@ -187,13 +187,14 @@ pub struct RegEntry {
     pub number: u32,
     /// Conventional use ("" when undocumented).
     pub usage: &'static str,
-    /// Callee-saved; `None` when undocumented.
+    /// Callee-saved; `None` when undocumented or outside the calling convention.
     pub preserved: Option<bool>,
 }
 
 impl RegEntry {
     fn from_doc(kind: RegKind, d: &RegisterDoc) -> Self {
-        Self { kind, name: d.name.to_string(), number: d.number, usage: d.usage, preserved: Some(d.preserved) }
+        // No verdict for registers outside the calling convention ($zero, $k0/$k1, pc, CP0).
+        Self { kind, name: d.name.to_string(), number: d.number, usage: d.usage, preserved: d.convention() }
     }
 
     fn bare(kind: RegKind, name: String, number: u32) -> Self {
@@ -742,6 +743,12 @@ mod tests {
             assert_ne!(reg_ref(r), RegRef::Unknown, "{}", r.name);
         }
         assert!(matches!(idx.resolve(&RefTarget::Register("$12 (Status)".into())), Resolved::Page(Page::Register(_))));
+        // No "preserved" verdict for registers outside the calling convention.
+        let verdict = |name: &str| regs.iter().find(|r| r.name == name).unwrap_or_else(|| panic!("{name}")).preserved;
+        for outside in ["$zero", "$k0", "$k1", "pc", "$12 (Status)"] {
+            assert_eq!(verdict(outside), None, "{outside}");
+        }
+        assert_eq!((verdict("$s0"), verdict("$t0")), (Some(true), Some(false)));
     }
 
     #[test]

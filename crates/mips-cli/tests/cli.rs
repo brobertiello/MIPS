@@ -612,6 +612,54 @@ fn mmio_display_output_goes_to_standard_output_in_order() {
 }
 
 #[test]
+fn output_larger_than_the_console_keeps_reaches_standard_output_whole() {
+    // 70,000 writes of a 64-byte line (4.48 MB in total, more than the 4 MiB a
+    // console keeps), then one write of 5,000,000 bytes from the heap: zero
+    // bytes between the markers '<' and '>'.
+    let path = temp_program(
+        "big_output",
+        "        .data
+line:   .ascii \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\\n\"
+        .text
+main:   li   $s0, 70000
+loop:   li   $v0, 15
+        li   $a0, 1
+        la   $a1, line
+        li   $a2, 64
+        syscall
+        addiu $s0, $s0, -1
+        bnez $s0, loop
+        li   $v0, 9
+        li   $a0, 5000000
+        syscall
+        move $s1, $v0
+        li   $t1, '<'
+        sb   $t1, 0($s1)
+        li   $t1, '>'
+        li   $t2, 4999999
+        addu $t2, $s1, $t2
+        sb   $t1, 0($t2)
+        li   $v0, 15
+        li   $a0, 1
+        move $a1, $s1
+        li   $a2, 5000000
+        syscall
+        li   $v0, 10
+        syscall
+",
+    );
+    let out = cli(&["run", &path, "-q"]);
+    assert_eq!(out.code, 0, "exit code {}, stderr {}", out.code, out.stderr);
+    assert_eq!(out.stderr, "", "nothing was lost, so there is no warning");
+    let line = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\n";
+    assert_eq!(out.stdout.len(), 70_000 * 64 + 5_000_000);
+    let (lines, block) = out.stdout.split_at(70_000 * 64);
+    assert!(lines == line.repeat(70_000), "the lines arrive complete and in order");
+    assert!(block.starts_with('<') && block.ends_with('>'), "the 5 MB write arrives whole");
+    assert!(block[1..block.len() - 1].bytes().all(|b| b == 0));
+}
+
+#[test]
 fn keys_feed_the_mmio_keyboard() {
     let out = cli(&["run", &example("keyboard_echo"), "--keys", "hi\\nyo\\n\\n", "-q"]);
     assert_eq!(out.code, 0, "{out:?}");
@@ -665,7 +713,6 @@ done:   li   $v0, 10
 ";
 
 #[test]
-#[ignore = "needs the core side of program arguments (Machine::load placing MachineConfig::program_args, D6)"]
 fn arguments_after_double_dash_reach_the_program() {
     let path = temp_program("print_args", PRINT_ARGS);
     let out = cli(&["run", &path, "-q", "--", "one", "two words", "-q"]);
@@ -724,6 +771,14 @@ fn utf16_source_files_are_converted() {
     assert_eq!(out.stdout, "42", "{out:?}");
     assert!(out.stderr.contains("is saved as UTF-16 (little-endian); it was converted (save it as UTF-8"), "{out:?}");
     assert!(!out.stderr.contains("error"), "{out:?}");
+    // Without a byte-order mark: one clear error, no warning about replaced
+    // bytes and no quoted line of garbage.
+    let bytes: Vec<u8> = "main:   li $a0, '\u{e9}'\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    std::fs::write(&path, bytes).unwrap();
+    let out = cli(&["run", &path]);
+    assert_eq!(out.code, 2, "{out:?}");
+    assert!(out.stderr.contains("1: error: this file looks like UTF-16 text; save it as UTF-8 or ASCII\n"), "{out:?}");
+    assert!(!out.stderr.contains("replaced") && !out.stderr.contains(" | "), "{out:?}");
 }
 
 #[test]
@@ -815,6 +870,32 @@ fn no_pseudo_rejects_pseudo_instructions() {
     let out = cli(&["run", &temp_program("bad_real", "main:   lii $t0, 1\n"), "--no-pseudo"]);
     assert_eq!(out.code, 2, "{out:?}");
     assert!(!out.stderr.contains("note:"), "no note for other errors: {out:?}");
+    // Every hint that pseudo-instructions would help gets the note, also for
+    // an immediate that is too big for a real instruction.
+    let out = cli(&["run", &temp_program("big_imm", "main:   addi $t0, $t1, 40000\n"), "--no-pseudo"]);
+    assert_eq!(out.code, 2, "{out:?}");
+    assert!(out.stderr.contains("turn on pseudo-instructions"), "{out:?}");
+    assert!(out.stderr.contains("note: --no-pseudo is on; remove it to allow pseudo-instructions"), "{out:?}");
+}
+
+#[test]
+fn a_jump_to_a_place_without_code_names_the_jump() {
+    let path = temp_program("jump_to_data", "main:   la   $t0, d\n        jr   $t0\n        .data\nd:      .word 0\n");
+    let out = cli(&["run", &path, "-q"]);
+    assert_eq!(out.code, 3, "{out:?}");
+    assert!(
+        out.stderr.contains(
+            "attempt to execute non-instruction at 0x10010000 (jumped here from 'jr $t0' at 0x00400008, line 2, \
+             with $t0 = 0x10010000)"
+        ),
+        "{out:?}"
+    );
+    assert!(out.stderr.contains("\n  jumped here from line 2: jr $t0\n"), "{out:?}");
+    // main ending with jr $ra (nothing called it): the classic mistake is named.
+    let out = cli(&["run", &temp_program("main_returns", "main:   li $t0, 1\n        jr $ra\n"), "-q"]);
+    assert_eq!(out.code, 3, "{out:?}");
+    assert!(out.stderr.contains("did main return with jr $ra instead of calling exit (syscall 10)?"), "{out:?}");
+    assert!(out.stderr.contains("\n  jumped here from line 2: jr $ra\n"), "{out:?}");
 }
 
 #[test]

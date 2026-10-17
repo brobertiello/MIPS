@@ -38,22 +38,8 @@ const NOTICE_SECS: f64 = 8.0;
 /// How much output the console keeps (DESIGN: `io::Console` retains 4 MiB).
 const CONSOLE_KEEPS: &str = "4 MiB";
 
-/// Bytes of older output the console no longer holds. `Console::dropped_bytes`
-/// (an inherent method, which takes precedence over this trait's) provides it
-/// once the core keeps a bounded console; until then nothing is ever dropped.
-#[allow(dead_code)]
-trait DroppedBytes {
-    fn dropped_bytes(&self) -> usize;
-}
-
-#[allow(dead_code)]
-impl DroppedBytes for Console {
-    fn dropped_bytes(&self) -> usize {
-        0
-    }
-}
-
-/// Logical offset of the first byte `console.text()` holds.
+/// Logical offset of the first byte `console.text()` holds: the bytes of
+/// older output the console no longer keeps.
 fn dropped(console: &Console) -> usize {
     console.dropped_bytes()
 }
@@ -133,8 +119,11 @@ impl ConsolePanel {
 
     fn toolbar(&mut self, ui: &mut Ui, cx: &mut PanelCtx, pal: &Palette) {
         ui.horizontal_wrapped(|ui| {
+            // `Console::is_empty` is logical (nothing printed at all); the text
+            // shown can be empty while old output was dropped.
+            let shown = !cx.machine.console.text().is_empty();
             let empty = cx.machine.console.is_empty();
-            ui.add_enabled_ui(!empty, |ui| {
+            ui.add_enabled_ui(shown, |ui| {
                 copy_button(ui, cx.machine.console.text(), "Copy all console output to the clipboard");
                 if ui
                     .small_button("Save…")
@@ -144,6 +133,8 @@ impl ConsolePanel {
                 {
                     self.save_output(ui, cx, &path);
                 }
+            });
+            ui.add_enabled_ui(!empty, |ui| {
                 if ui
                     .small_button("Clear")
                     .on_hover_text("Erase the console output. The program is not affected.")
@@ -181,7 +172,7 @@ impl ConsolePanel {
                 }
             });
             ui.separator();
-            let rows = if empty { 0 } else { self.lines.row_count() };
+            let rows = if shown { self.lines.row_count() } else { 0 };
             let bytes = cx.machine.console.len() as u64;
             ui.label(
                 RichText::new(format!("{} lines · {} bytes", group_thousands(rows as u64), group_thousands(bytes)))

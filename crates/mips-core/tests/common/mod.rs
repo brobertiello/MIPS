@@ -294,8 +294,11 @@ pub fn check_f64(src: &str, expected: &[(&str, f64)]) -> Machine {
     m
 }
 
-/// Every non-zero byte of memory, by address (pages are never freed, so
-/// comparing non-zero bytes is the meaningful notion of equal memory).
+/// Every non-zero byte of memory, by address. A page holding only zeros reads
+/// the same as an unmapped one, so this is what a program can observe; which
+/// pages are mapped (what self-modifying code may execute) is compared
+/// separately with `Memory::page_bases` (step-back removes the pages a step
+/// created unless they hold non-zero bytes again).
 pub fn memory_image(m: &Machine) -> BTreeMap<u32, u8> {
     let mut image = BTreeMap::new();
     for base in m.mem.page_bases() {

@@ -370,8 +370,12 @@ impl EditorPanel {
                 .and_then(|p| p.files.get(loc.file as usize))
                 .map(|f| f.name.clone())
                 .unwrap_or_else(|| "an included file".to_string());
+            // The shell shows included files in the Included file window.
             self.set_notice(
-                format!("That is line {} of {file} (pulled in with .include). Open that file to see it.", loc.line),
+                format!(
+                    "That is line {} of {file}, a file pulled in with .include (shown in the Included file window).",
+                    loc.line
+                ),
                 now,
             );
         }

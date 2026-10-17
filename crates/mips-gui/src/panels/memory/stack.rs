@@ -112,6 +112,8 @@ pub(super) fn show(panel: &mut MemoryPanel, ui: &mut egui::Ui, cx: &mut PanelCtx
     panel.stack_top_row = out.top_row;
     panel.visible_rows = out.visible_rows;
     panel.hovered = out.hovered;
+    let shown = out.visible_rows.min(layout.rows.saturating_sub(out.top_row));
+    cx.nav.memory_view = Some(super::view_range(layout.addr(out.top_row), shown as u64 * 4));
 }
 
 #[allow(clippy::too_many_arguments)]

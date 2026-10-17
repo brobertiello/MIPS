@@ -43,16 +43,20 @@ pub fn escape_response(req: &IoRequest) -> Option<DialogResponse> {
 
 /// A note telling the student what status the program will receive for
 /// this input (the syscall reports problems through `$a1`). The checks are
-/// the syscalls' own parsers ([`syscalls::parse_int`], [`syscalls::parse_f32`],
-/// [`syscalls::parse_f64`]), so the hint predicts exactly what the program gets.
+/// the syscalls' own parsers ([`syscalls::parse_dialog_int`],
+/// [`syscalls::parse_f32`], [`syscalls::parse_f64`]), so the hint predicts
+/// exactly what the program gets.
 pub fn input_hint(req: &IoRequest, text: &str) -> Option<String> {
     // Only a zero-length answer is "empty" (-3); blanks are unparsable (-1), as in MARS.
     let empty = text.is_empty();
     match req {
         IoRequest::InputInt { .. } if empty => Some("Empty: the program will get status -3 in $a1.".into()),
-        IoRequest::InputInt { .. } if syscalls::parse_int(text).is_none() => {
-            Some("Not a valid integer: the program will get status -1 in $a1.".into())
-        }
+        // Java's Integer.parseInt, as in MARS: no blanks, no 0x (unlike read_int).
+        IoRequest::InputInt { .. } if syscalls::parse_dialog_int(text).is_none() => Some(
+            "Not a whole number in decimal (digits with an optional sign; no spaces or 0x): the program will \
+             get status -1 in $a1."
+                .into(),
+        ),
         IoRequest::InputFloat { .. } | IoRequest::InputDouble { .. } if empty => {
             Some("Empty: the program will get status -3 in $a1.".into())
         }
@@ -65,12 +69,18 @@ pub fn input_hint(req: &IoRequest, text: &str) -> Option<String> {
         IoRequest::InputString { .. } if text.is_empty() => {
             Some("Empty: the program will get status -3 in $a1.".into())
         }
-        // The buffer holds `max_len - 1` bytes of UTF-8 plus the terminating NUL.
-        IoRequest::InputString { max_len, .. } if text.len() as u64 + 1 > u64::from(*max_len) => {
+        // The buffer holds `max_len - 1` characters, one Latin-1 byte each,
+        // plus the terminating NUL.
+        IoRequest::InputString { max_len, .. } if text.chars().count() as u64 + 1 > u64::from(*max_len) => {
             let room = max_len.saturating_sub(1);
-            let unit =
-                if text.is_ascii() { "characters" } else { "bytes (an accented letter or symbol takes several)" };
-            Some(format!("Longer than the buffer: only the first {room} {unit} are stored (status -4)."))
+            let beyond_latin1 = if text.chars().any(|c| u32::from(c) > 0xff) {
+                " (a character beyond Latin-1, such as €, is stored as ?)"
+            } else {
+                ""
+            };
+            Some(format!(
+                "Longer than the buffer: only the first {room} characters are stored{beyond_latin1} (status -4)."
+            ))
         }
         _ => None,
     }
@@ -536,11 +546,15 @@ mod tests {
         let s = IoRequest::InputString { message: msg("name"), max_len: 4 };
         assert_eq!(input_hint(&s, "abc"), None);
         assert!(input_hint(&s, "abcd").unwrap().contains("first 3 characters"));
-        // "héé" is 3 characters but 5 bytes: it does not fit in 3 bytes.
-        assert!(input_hint(&s, "héé").unwrap().contains("first 3 bytes"));
+        // Each character is one Latin-1 byte: "héé" fits in 3 bytes.
+        assert_eq!(input_hint(&s, "héé"), None);
+        assert!(input_hint(&s, "héél").unwrap().contains("first 3 characters are stored (status -4)"));
+        assert!(input_hint(&s, "€€€€").unwrap().contains("is stored as ?"));
         assert!(input_hint(&s, "").unwrap().contains("-3"));
-        // Signed hex and Java suffixes are accepted, as the syscalls accept them.
-        assert_eq!(input_hint(&int, "-0x10"), None);
+        // The dialog takes decimal only, as MARS (Java's Integer.parseInt) does.
+        assert!(input_hint(&int, "-0x10").unwrap().contains("-1"));
+        assert!(input_hint(&int, " 42 ").unwrap().contains("no spaces or 0x"));
+        assert_eq!(input_hint(&int, "-7"), None);
         assert!(input_hint(&int, "0x+5").unwrap().contains("-1"));
         assert_eq!(input_hint(&f, "1.5f"), None);
         assert_eq!(input_hint(&IoRequest::Confirm { message: msg("?") }, ""), None);

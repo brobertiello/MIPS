@@ -84,7 +84,7 @@ A word occupies four bytes of memory. This simulator is little-endian: the least
 
 ## Seeing representations in the simulator
 
-The format selector in the Registers and Memory panels switches between hexadecimal, signed decimal, unsigned decimal, float and ASCII, and hovering over a value shows all of them at once. The Instruction Inspector shows every bit of an instruction. Your program can print the same value in different ways too:
+The format selector in the Registers and Memory panels switches between hexadecimal, signed decimal, unsigned decimal, float and ASCII, and hovering over a value shows all of them at once. The Instruction Inspector shows every bit of an instruction, and its Number converter mode shows any number you type in every base at once, as bytes and as characters. Your program can print the same value in different ways too:
 
 ```
 # Print -6 in four different ways

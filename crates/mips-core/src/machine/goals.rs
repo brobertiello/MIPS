@@ -29,7 +29,9 @@ impl Machine {
         if !ins.op.links() {
             return None;
         }
-        let after = if self.config.delay_slots { 8 } else { 4 };
+        // The mode fixed at the last load/reset, which `step` links with (a
+        // changed `config.delay_slots` only applies from the next reset).
+        let after = if self.delay_slots_active() { 8 } else { 4 };
         Some(Goal::Return { addr: self.cpu.pc.wrapping_add(after), sp: self.cpu.reg(SP) })
     }
 
@@ -176,6 +178,22 @@ done:   lw   $ra, 4($sp)
         let call_pc = m.cpu.pc;
         let goal = m.step_over_goal().unwrap();
         assert_eq!(goal, Goal::Return { addr: call_pc + 8, sp: crate::layout::SP_INIT });
+    }
+
+    #[test]
+    fn step_over_follows_the_delay_slot_mode_of_the_loaded_program() {
+        // Changing the setting takes effect at the next reset; until then the
+        // call still links (and returns) to pc + 4.
+        let mut m = machine(false);
+        m.step();
+        let call_pc = m.cpu.pc;
+        m.set_config(MachineConfig { delay_slots: true, ..m.config.clone() });
+        assert!(m.config.delay_slots && !m.delay_slots_active());
+        let goal = m.step_over_goal().unwrap();
+        assert_eq!(goal, Goal::Return { addr: call_pc + 4, sp: crate::layout::SP_INIT });
+        run_to(&mut m, goal);
+        assert_eq!(m.cpu.pc, call_pc + 4);
+        assert_eq!(m.cpu.reg(V0), 24);
     }
 
     #[test]

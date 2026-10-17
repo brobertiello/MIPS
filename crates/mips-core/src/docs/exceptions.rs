@@ -12,7 +12,7 @@ pub(super) static EXCEPTION_DOCS: &[ExceptionDoc] = &[
     ExceptionDoc {
         cause: ExceptionCause::AddressLoad,
         description: "A load or an instruction fetch used a bad address: not a multiple of the access size (4 for lw, 2 for lh, 8 for ldc1), or below 0x00400000, which is reserved. BadVAddr holds the faulting address.",
-        advice: "Look at BadVAddr in the Coprocessor 0 tab. Typical causes: an array index not multiplied by 4 before lw; lw from a label defined with .byte or .asciiz (use .align 2 or .word); an uninitialised pointer (address 0 or a small number); jr to a corrupted $ra, often because $ra was not saved on the stack around a nested jal.",
+        advice: "Look at BadVAddr in the Coprocessor 0 tab. Typical causes: an array index not multiplied by 4 before lw; lw from a label defined with .byte or .asciiz (use .align 2 or .word); an uninitialised pointer (address 0 or a small number); jr to a corrupted $ra, often because $ra was not saved on the stack around a nested jal. For a bad instruction fetch the message names the jump that led there (\"jumped here from 'jr $ra' at ...\"); a jr $ra to address 0 adds \"did main return with jr $ra instead of calling exit (syscall 10)?\": end main with li $v0, 10 and syscall.",
     },
     ExceptionDoc {
         cause: ExceptionCause::AddressStore,
@@ -22,7 +22,7 @@ pub(super) static EXCEPTION_DOCS: &[ExceptionDoc] = &[
     ExceptionDoc {
         cause: ExceptionCause::BusInstruction,
         description: "Bus error on instruction fetch: on real hardware the memory system could not deliver an instruction. This simulator never raises it (fetching from a place with no instruction stops the program with an error instead).",
-        advice: "If the program stops with \"attempt to execute non-instruction\", execution ran into data or past the end of the code: end the program with syscall 10 and check jump targets.",
+        advice: "If the program stops with \"attempt to execute non-instruction\", execution ran into data or past the end of the code: end the program with syscall 10 and check jump targets. The message says how execution got there: the jump that led there, e.g. \"(jumped here from 'jr $t0' at 0x00400008, line 3, with $t0 = 0x10010000)\", or \"(execution ran past the last instruction, at 0x...)\".",
     },
     ExceptionDoc {
         cause: ExceptionCause::BusData,
@@ -36,8 +36,8 @@ pub(super) static EXCEPTION_DOCS: &[ExceptionDoc] = &[
     },
     ExceptionDoc {
         cause: ExceptionCause::Breakpoint,
-        description: "A break instruction was executed. Without a handler the program stops with \"break instruction executed (code N)\". The div, divu, rem, remu, mulo and mulou pseudo-instructions use break to report division by zero or overflow.",
-        advice: "If you did not write break yourself, look at the Text Segment: a pseudo-instruction found a zero divisor or an overflowing product. Simulator breakpoints (F9) are different: they pause without any exception.",
+        description: "A break instruction was executed. Without a handler the program stops with \"break instruction executed (code N)\". The div, divu, rem, remu, mulo and mulou pseudo-instructions use break to report division by zero or overflow; the message then names the statement, e.g. \"division by zero in 'div $t2, $t0, $t1' (the divisor $t1 is 0)\" or \"arithmetic overflow in 'mulo $t2, $t0, $t1' (...)\".",
+        advice: "If you did not write break yourself, the message names the pseudo-instruction that found a zero divisor or an overflowing product: check that operand before the statement. Simulator breakpoints (F9) are different: they pause without any exception.",
     },
     ExceptionDoc {
         cause: ExceptionCause::ReservedInstruction,

@@ -112,7 +112,7 @@ pub(super) static SYSCALL_DOCS: &[SyscallDoc] = &[
         summary: "Open a file",
         arguments: "$a0 = address of the NUL-terminated file name; $a1 = flags: 0 read, 1 write (create or truncate), 9 append (create if missing)",
         results: "$v0 = file descriptor (3 or more), or -1 on error",
-        notes: "Relative names are resolved against the folder of the saved source file; for a program that has not been saved yet (for example one opened from File > Examples) against the simulator's working directory, the folder it was started from. mips-cli resolves them against the current directory. Always check for -1. Returns -1 when file access is disabled in Settings.",
+        notes: "Relative names are resolved against the folder of the saved source file; for a program that has not been saved yet (for example one opened from File > Examples) against the simulator's working directory, the folder it was started from. mips-cli resolves them against the current directory. Always check for -1. Returns -1 when file access is turned off (the File I/O syscalls setting). The Messages panel (and mips-cli, on standard error) shows the full path of every file opened, and why an open failed.",
     },
     SyscallDoc {
         number: 14,
@@ -256,7 +256,10 @@ pub(super) static SYSCALL_DOCS: &[SyscallDoc] = &[
         summary: "Ask for an integer in a dialog",
         arguments: "$a0 = address of the prompt (NUL-terminated string)",
         results: "$a0 = the integer entered; $a1 = status: 0 OK, -1 the text was not a number, -2 Cancel, -3 OK with an empty field",
-        notes: concat!(dialog_note!(), " Check $a1 before using $a0."),
+        notes: concat!(
+            dialog_note!(),
+            " Check $a1 before using $a0. The answer must be a plain decimal number with an optional sign (no spaces, no 0x), as in MARS; anything else gives status -1."
+        ),
     },
     SyscallDoc {
         number: 52,
@@ -282,7 +285,7 @@ pub(super) static SYSCALL_DOCS: &[SyscallDoc] = &[
         results: "$a1 = status: 0 OK, -2 Cancel, -3 empty, -4 too long (truncated to size - 1 characters)",
         notes: concat!(
             dialog_note!(),
-            " The text is stored followed by a 0 byte; unlike read_string no newline is stored."
+            " The text is stored followed by a 0 byte; unlike read_string no newline is stored. Each character is stored as one byte (Latin-1); a character such as € that has no Latin-1 byte is stored as '?'."
         ),
     },
     SyscallDoc {

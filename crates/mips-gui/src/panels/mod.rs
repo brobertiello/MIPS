@@ -287,7 +287,7 @@ impl MessageLog {
         let note = LogEntry::new(
             LogKind::Info,
             format!(
-                "{} earlier messages were dropped: the log keeps the newest {}.",
+                "{} earlier messages were dropped: the log keeps at most the newest {}.",
                 group_thousands(self.dropped),
                 group_thousands(MAX_LOG_ENTRIES as u64)
             ),

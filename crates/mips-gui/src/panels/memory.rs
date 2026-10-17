@@ -76,6 +76,40 @@ pub(crate) fn set_double_view(ctx: &egui::Context, mem_format: &mut NumFormat, o
     ctx.data_mut(|d| d.insert_persisted(double_id(), on));
 }
 
+/// The name of the memory format shown: [`DOUBLE_LABEL`] in the Double
+/// format, else the format's own label.
+pub(crate) fn format_label(ctx: &egui::Context, mem_format: NumFormat) -> &'static str {
+    if double_view(ctx, mem_format) { DOUBLE_LABEL } else { mem_format.label() }
+}
+
+/// The choices of a memory-format selector: [`MEM_FORMATS`] with **Double**
+/// after Float. Shared by the Memory panel and the Settings window, so both
+/// offer the same formats.
+pub(crate) fn format_choices(ui: &mut egui::Ui, mem_format: &mut NumFormat) {
+    let ctx = ui.ctx().clone();
+    let double = double_view(&ctx, *mem_format);
+    for f in MEM_FORMATS {
+        if ui.selectable_label(!double && *mem_format == f, f.label()).clicked() {
+            *mem_format = f;
+            set_double_view(&ctx, mem_format, false);
+        }
+        if f == NumFormat::Float
+            && ui
+                .selectable_label(double, DOUBLE_LABEL)
+                .on_hover_text("IEEE-754 double precision: 8 bytes per value, low word first.")
+                .clicked()
+        {
+            set_double_view(&ctx, mem_format, true);
+        }
+    }
+}
+
+/// `[start, start + bytes)` for `Nav::memory_view`, the end clamped to the
+/// top of the address space.
+fn view_range(start: u32, bytes: u64) -> (u32, u32) {
+    (start, (u64::from(start) + bytes).min(u64::from(u32::MAX)) as u32)
+}
+
 /// Rows of context kept above a go-to / navigation target.
 const TARGET_CONTEXT_ROWS: usize = 3;
 
@@ -198,27 +232,12 @@ impl MemoryPanel {
             }
             ui.separator();
 
-            let ctx = ui.ctx().clone();
             let fmt = &mut cx.settings.mem_format;
-            let double = double_view(&ctx, *fmt);
-            let selected = if double { DOUBLE_LABEL } else { fmt.label() };
-            let combo =
-                egui::ComboBox::from_id_salt("memory_format").selected_text(selected).width(84.0).show_ui(ui, |ui| {
-                    for f in MEM_FORMATS {
-                        if ui.selectable_label(!double && *fmt == f, f.label()).clicked() {
-                            *fmt = f;
-                            set_double_view(&ctx, fmt, false);
-                        }
-                        if f == NumFormat::Float
-                            && ui
-                                .selectable_label(double, DOUBLE_LABEL)
-                                .on_hover_text("IEEE-754 double precision: 8 bytes per value, low word first.")
-                                .clicked()
-                        {
-                            set_double_view(&ctx, fmt, true);
-                        }
-                    }
-                });
+            let selected = format_label(ui.ctx(), *fmt);
+            let combo = egui::ComboBox::from_id_salt("memory_format")
+                .selected_text(selected)
+                .width(84.0)
+                .show_ui(ui, |ui| format_choices(ui, fmt));
             combo.response.on_hover_text(
                 "How values are shown. Hex: raw bits; Decimal: signed (two's complement); Unsigned; \
                  Binary: every bit (easiest to read in the Bytes view); Float: IEEE-754 single precision; \
@@ -731,6 +750,45 @@ mod tests {
         h.settings.mem_format = NumFormat::Binary;
         h.frame(vec![], |ui, cx| panel.ui(ui, cx));
         assert!(h.painted("01001000"), "'H' as bits: {:?}", h.texts);
+    }
+
+    #[test]
+    fn the_rows_shown_are_published_for_the_memory_range_export() {
+        let mut h = Harness::new();
+        let mut panel = MemoryPanel::new();
+        assert_eq!(h.nav.memory_view, None);
+        h.frame(vec![], |ui, cx| panel.ui(ui, cx));
+        h.frame(vec![], |ui, cx| panel.ui(ui, cx));
+        let (start, end) = h.nav.memory_view.expect("written every frame");
+        assert_eq!(start, DATA_BASE);
+        assert_eq!(end - start, panel.visible_rows as u32 * ROW_BYTES, "whole rows");
+        assert!(panel.visible_rows > 1);
+        h.frame(vec![], |ui, cx| panel.ui(ui, cx));
+        assert_eq!(h.nav.memory_view, Some((start, end)), "not consumed");
+        // The stack view publishes the words it lists, from $sp up.
+        panel.set_mode(ViewMode::Stack);
+        h.frame(vec![], |ui, cx| panel.ui(ui, cx));
+        h.frame(vec![], |ui, cx| panel.ui(ui, cx));
+        let (start, end) = h.nav.memory_view.unwrap();
+        let sp = h.machine.cpu.reg(SP);
+        assert!(start <= sp && sp < end, "{start:#x}..{end:#x} shows $sp = {sp:#x}");
+        assert_eq!(view_range(0xffff_fff0, 64), (0xffff_fff0, u32::MAX), "clamped at the top");
+    }
+
+    #[test]
+    fn the_settings_window_offers_the_same_formats() {
+        // The selector's choices are shared (`format_choices`): every format
+        // and Double, whose label shows when it is on.
+        let mut h = Harness::new();
+        h.frame(vec![], |ui, cx| format_choices(ui, &mut cx.settings.mem_format));
+        for f in MEM_FORMATS {
+            assert!(h.texts.iter().any(|t| t == f.label()), "{f:?}: {:?}", h.texts);
+        }
+        assert!(h.texts.iter().any(|t| t == DOUBLE_LABEL), "{:?}", h.texts);
+        set_double_view(&h.ctx, &mut h.settings.mem_format, true);
+        assert_eq!(format_label(&h.ctx, h.settings.mem_format), DOUBLE_LABEL);
+        h.settings.mem_format = NumFormat::Binary;
+        assert_eq!(format_label(&h.ctx, h.settings.mem_format), "Binary");
     }
 
     #[test]

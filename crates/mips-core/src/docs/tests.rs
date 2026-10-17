@@ -1006,16 +1006,6 @@ const fn expect(first_line: &'static str, console: &'static str) -> Expected {
     Expected { first_line, delay_slots: false, input: "", keys: "", args: &[], console, display: "" }
 }
 
-/// Whether `Machine::load` passes program arguments (team decision D6: argc
-/// in `$a0`, argv in `$a1`). Until the machine implements it, the topic
-/// programs that need arguments are not run with them.
-fn program_args_supported() -> bool {
-    let program = assemble("        .text\nmain:   nop\n", &AsmOptions::default()).expect("assembles");
-    let mut m = Machine::new(MachineConfig { program_args: vec!["x".into()], ..sandbox() });
-    m.load(Arc::new(program));
-    m.cpu.gpr[4] == 1
-}
-
 /// Every complete program in the topics runs without a runtime error, and the
 /// programs whose output the text describes print exactly that.
 #[test]
@@ -1066,10 +1056,6 @@ fn topic_programs_run_correctly() {
         },
         expect("# Characters are bytes: prints é twice", "éé"),
     ];
-    let with_args = program_args_supported();
-    if !with_args {
-        eprintln!("Machine::load does not pass program arguments yet: topic programs run without them");
-    }
     let mut matched = vec![false; expected.len()];
     let mut failures = Vec::new();
     for t in topics() {
@@ -1088,9 +1074,6 @@ fn topic_programs_run_correctly() {
             for i in runs {
                 matched[i] = true;
                 let e = &expected[i];
-                if !e.args.is_empty() && !with_args {
-                    continue;
-                }
                 let program_args = e.args.iter().map(|a| a.to_string()).collect();
                 let config = MachineConfig { delay_slots: e.delay_slots, program_args, ..sandbox() };
                 let m = run_program(assemble_ok(&what, &block, e.delay_slots), config, e.input, e.keys, 1_000_000);
@@ -1276,6 +1259,7 @@ const MENU_PATHS: &[&str] = &[
     "File > Save",
     "File > Save As…",
     "File > Export",
+    "File > Export > Data segment dump…",
     "File > Export > Memory range…",
     "File > Export > Registers…",
     "File > Exit",
@@ -1476,7 +1460,7 @@ fn debugging_tips_describe_the_real_assembler_messages() {
 
 /// Team decision D3: a label where an instruction expects a number is an error
 /// with this message, which the topics quote; a difference of two labels is a
-/// number. (The wording is checked once the assembler implements D3.)
+/// number.
 #[test]
 fn label_where_a_number_is_expected() {
     const QUOTE: &str =
@@ -1490,16 +1474,13 @@ fn label_where_a_number_is_expected() {
         assert_eq!(first_error(difference, true), None, "{difference}: the distance between labels is a number");
     }
     for statement in ["li $t1, len", "addi $t2, $zero, len", "ori $t2, $zero, len"] {
-        match first_error(statement, true) {
-            Some(msg) => assert!(msg.contains(QUOTE), "{statement}: {msg}"),
-            None => eprintln!("{statement} still assembles (D3 not implemented yet): message not checked"),
-        }
+        let msg = first_error(statement, true).unwrap_or_else(|| panic!("{statement} should be an error"));
+        assert!(msg.contains(QUOTE), "{statement}: {msg}");
     }
 }
 
 /// Team decision D4: characters are Latin-1 bytes, as the System Calls topic
-/// and the syscall pages say. (Checked once the assembler stores one byte
-/// per character.)
+/// and the syscall pages say.
 #[test]
 fn text_is_latin1_as_documented() {
     let body = topic("syscalls-and-io").unwrap().body;
@@ -1507,16 +1488,11 @@ fn text_is_latin1_as_documented() {
     for claim in ["Latin-1", "assembly error", "`?` (63)", "file descriptors 1 and 2"] {
         assert!(section.contains(claim), "{claim}: {section}");
     }
-    for n in [4, 8, 11, 12, 14, 15] {
+    for n in [4, 8, 11, 12, 14, 15, 54] {
         assert!(syscall_doc(n).unwrap().notes.contains("Latin-1"), "syscall {n} should mention Latin-1");
     }
     let program = assemble("        .data\ns:      .asciiz \"é\"\n", &AsmOptions::default()).expect("é is Latin-1");
-    let bytes = &program.data[0].bytes;
-    if bytes.len() != 2 {
-        eprintln!("the assembler still stores strings as UTF-8 (D4 not implemented yet): Latin-1 not checked");
-        return;
-    }
-    assert_eq!(bytes, &[0xe9, 0], "é is the single byte 233");
+    assert_eq!(program.data[0].bytes, [0xe9, 0], "é is the single byte 233");
     for outside in ["        .data\ns:      .asciiz \"€\"\n", "        .text\nmain:   li $t0, '€'\n"] {
         assert!(assemble(outside, &AsmOptions::default()).is_err(), "{outside}");
     }

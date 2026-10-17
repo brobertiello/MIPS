@@ -293,9 +293,14 @@ impl MipsApp {
         } else if let Some(path) = s.file {
             match files::read_source(&path) {
                 Ok(src) => {
+                    let name = files::display_name(&path);
+                    let warning = src.open_warning(&name);
                     self.doc = Document::new(src.text, Some(path.clone()));
                     self.shell.line_ending = src.line_ending;
-                    self.log.push(LogKind::Info, format!("Reopened {}.", files::display_name(&path)));
+                    self.log.push(LogKind::Info, format!("Reopened {name}."));
+                    if let Some(warning) = warning {
+                        self.log.push(LogKind::Warning, warning);
+                    }
                 }
                 Err(e) => {
                     self.log.push(
@@ -422,20 +427,14 @@ impl MipsApp {
         match files::read_source(&path) {
             Ok(src) => {
                 let lines = src.text.lines().count();
-                let lossy = src.lossy;
+                let name = files::display_name(&path);
+                let warning = src.open_warning(&name);
                 let doc = Document::new(src.text, Some(path.clone()));
                 self.replace_document(doc, None, src.line_ending);
                 self.settings.add_recent(path.clone());
-                let name = files::display_name(&path);
                 self.log.push(LogKind::Info, format!("Opened {name} ({lines} lines). Press F3 to assemble it."));
-                if lossy {
-                    self.log.push(
-                        LogKind::Warning,
-                        format!(
-                            "{name} contains bytes that are not valid UTF-8 text; they are shown as \u{FFFD}. Saving \
-                             will write them that way."
-                        ),
-                    );
+                if let Some(warning) = warning {
+                    self.log.push(LogKind::Warning, warning);
                 }
                 self.note(ctx, NoteKind::Success, format!("Opened {name}"));
             }

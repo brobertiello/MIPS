@@ -313,11 +313,12 @@ pub fn help_for(target: &HelpTarget) -> Help {
             let doc = docs::gpr_docs().iter().find(|d| d.name.starts_with('$') && d.number as usize == *n);
             if let Some(doc) = doc {
                 push_text(&mut lines, doc.usage);
-                lines.push(HelpLine::Hint(if doc.preserved {
-                    "Preserved across function calls (callee-saved).".to_string()
-                } else {
-                    "Not preserved across function calls.".to_string()
-                }));
+                // No verdict for registers outside the convention ($zero, $k0, $k1).
+                match doc.convention() {
+                    Some(true) => lines.push(HelpLine::Hint("Preserved across function calls (callee-saved).".into())),
+                    Some(false) => lines.push(HelpLine::Hint("Not preserved across function calls.".into())),
+                    None => {}
+                }
             }
             lines.push(HelpLine::Hint(format!("Also written ${n}.")));
             (name, format!("General-purpose register {n}"))
@@ -466,6 +467,15 @@ mod tests {
         assert_eq!(mul.lines[0], HelpLine::Code("mul $rd, $rs, $rt".into()));
         assert!(mul.lines.iter().any(|l| matches!(l, HelpLine::Hint(h) if h.contains("pseudo"))));
         assert_eq!(help_for(&HelpTarget::Gpr(29)).title, "$sp");
+        // A verdict on preservation only for registers inside the calling convention.
+        let verdict = |n: usize| {
+            help_for(&HelpTarget::Gpr(n))
+                .lines
+                .iter()
+                .any(|l| matches!(l, HelpLine::Hint(h) if h.contains("reserved across")))
+        };
+        assert!(verdict(16) && verdict(8));
+        assert!(!verdict(0) && !verdict(26) && !verdict(27), "$zero, $k0 and $k1 have no convention");
         assert_eq!(help_for(&HelpTarget::Cp0(12)).summary, "Coprocessor 0 register 12 (Status)");
     }
 
