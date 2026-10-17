@@ -89,13 +89,21 @@ impl CodeMap {
         Some(self.runs[r].words[i])
     }
 
-    /// Whether the program has an instruction word at the word-aligned address `addr`.
-    pub fn contains(&mut self, addr: u32) -> bool {
-        self.get(addr).is_some()
+    /// Whether the program has an instruction word at the word-aligned address
+    /// `addr`. Checks the run of the last [`CodeMap::get`] first (without
+    /// updating the hint), so the fetch stage's query is as cheap as the lookup.
+    #[inline]
+    pub fn has(&self, addr: u32) -> bool {
+        if let Some(run) = self.runs.get(self.hint)
+            && run.index(addr).is_some()
+        {
+            return true;
+        }
+        self.has_slow(addr)
     }
 
-    /// Like [`CodeMap::contains`], without updating the lookup hint (for `&self` queries).
-    pub fn has(&self, addr: u32) -> bool {
+    #[cold]
+    fn has_slow(&self, addr: u32) -> bool {
         let Some(r) = self.runs.partition_point(|run| run.start <= addr).checked_sub(1) else { return false };
         self.runs[r].index(addr).is_some()
     }
@@ -148,7 +156,14 @@ mod tests {
         assert!(map.get(0x0040_0008).is_none());
         assert!(map.get(0x003F_FFFC).is_none());
         assert!(map.get(0x0050_0004).is_none());
-        assert!(map.contains(0x0040_0000));
+        assert!(map.has(0x0040_0000));
+        // `has` agrees with `get`, whichever run the hint points at.
+        for addr in [0x0040_0000, 0x0040_0004, 0x0040_0008, 0x0050_0000, 0x8000_0180, 0x8000_0184, 0x003F_FFFC] {
+            for hint_addr in [0x0040_0000, 0x0050_0000, 0x8000_0180] {
+                map.get(hint_addr);
+                assert_eq!(map.has(addr), map.clone().get(addr).is_some(), "0x{addr:08x}");
+            }
+        }
     }
 
     #[test]

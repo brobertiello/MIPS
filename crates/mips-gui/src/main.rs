@@ -5,7 +5,8 @@
 
 mod app;
 mod appearance;
-mod breakpoints;
+mod args;
+mod breakpoint_list;
 mod commands;
 mod dialogs;
 mod docking;
@@ -15,14 +16,17 @@ mod export;
 mod files;
 mod format;
 mod icon;
+mod include_viewer;
 mod menus;
 mod panels;
 mod persist;
+mod range_dialog;
 mod reports;
 mod run_loop;
 mod settings;
 mod settings_ui;
 mod shortcuts;
+mod statistics;
 mod status_bar;
 mod theme;
 mod toolbar;

@@ -10,6 +10,8 @@ pub const ASSEMBLE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Ke
 pub const RUN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F5);
 pub const PAUSE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F6);
 pub const STEP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F7);
+pub const STEP_OVER: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F10);
+pub const STEP_OUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F11);
 pub const STEP_BACK: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F8);
 pub const TOGGLE_BREAKPOINT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F9);
 pub const RESET: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F12);
@@ -33,6 +35,8 @@ pub enum ShellKey {
     Run,
     Pause,
     Step,
+    StepOver,
+    StepOut,
     StepBack,
     ToggleBreakpoint,
     Reset,
@@ -44,7 +48,7 @@ pub enum ShellKey {
 
 /// Shell shortcuts, in the order their commands run when several are pressed
 /// in one frame. Modifiers must match exactly (see [`consume`]).
-pub const SHELL: [(ShellKey, KeyboardShortcut); 11] = [
+pub const SHELL: [(ShellKey, KeyboardShortcut); 13] = [
     (ShellKey::SaveAs, SAVE_AS),
     (ShellKey::Save, SAVE),
     (ShellKey::New, NEW),
@@ -53,6 +57,8 @@ pub const SHELL: [(ShellKey, KeyboardShortcut); 11] = [
     (ShellKey::Run, RUN),
     (ShellKey::Pause, PAUSE),
     (ShellKey::Step, STEP),
+    (ShellKey::StepOver, STEP_OVER),
+    (ShellKey::StepOut, STEP_OUT),
     (ShellKey::StepBack, STEP_BACK),
     (ShellKey::ToggleBreakpoint, TOGGLE_BREAKPOINT),
     (ShellKey::Reset, RESET),
@@ -104,6 +110,8 @@ pub const HELP: [HelpSection; 3] = [
             (RUN, "Run, or continue after a pause or breakpoint"),
             (PAUSE, "Pause a running program"),
             (STEP, "Execute one instruction"),
+            (STEP_OVER, "Step over: execute one instruction, running a call (jal, jalr, bal) to its return"),
+            (STEP_OUT, "Step out: run until the current function returns to its caller"),
             (STEP_BACK, "Undo the last instruction (step back)"),
             (
                 TOGGLE_BREAKPOINT,
@@ -195,6 +203,8 @@ mod tests {
         assert_eq!(text(&ctx, &SAVE_AS), "Ctrl+Shift+S");
         assert_eq!(text(&ctx, &TOGGLE_COMMENT), "Ctrl+/");
         assert_eq!(text(&ctx, &TOGGLE_BREAKPOINT), "F9");
+        assert_eq!(text(&ctx, &STEP_OVER), "F10");
+        assert_eq!(text(&ctx, &STEP_OUT), "F11");
     }
 
     #[test]
@@ -203,10 +213,15 @@ mod tests {
         let key = press;
         let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
         let editor_keys = [Key::F, Key::H, Key::G, Key::Slash, Key::Z, Key::Y];
-        input.events = vec![key(Key::F7, Modifiers::NONE), key(Key::S, Modifiers { shift: true, ..ctrl })];
+        input.events = vec![
+            key(Key::F11, Modifiers::NONE),
+            key(Key::F7, Modifiers::NONE),
+            key(Key::S, Modifiers { shift: true, ..ctrl }),
+            key(Key::F10, Modifiers::NONE),
+        ];
         input.events.extend(editor_keys.iter().map(|&k| key(k, ctrl)));
         let got = consume(&mut input);
-        assert_eq!(got, vec![ShellKey::SaveAs, ShellKey::Step]);
+        assert_eq!(got, vec![ShellKey::SaveAs, ShellKey::Step, ShellKey::StepOver, ShellKey::StepOut]);
         // Ctrl+F, Ctrl+H, Ctrl+G, Ctrl+/, Ctrl+Z and Ctrl+Y are left for the editor, which handles them.
         assert_eq!(input.events.len(), editor_keys.len());
     }

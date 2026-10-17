@@ -8,8 +8,8 @@ mod common;
 use common::{End, Setup, format_diagnostics, line_diff, load_program, run_to_end};
 use mips_core::assembler::pseudo_mnemonics;
 use mips_core::{
-    AsmOptions, ConfirmChoice, DialogResponse, ExceptionCause, Halt, IoRequest, Machine, MachineConfig, MachineEvent,
-    MessageKind, Op, RunOutcome, SourceLoc, Status, assemble,
+    AsmOptions, ConfirmChoice, DialogResponse, ExceptionCause, Goal, Halt, IoRequest, Machine, MachineConfig,
+    MachineEvent, MessageKind, Op, RunOutcome, SourceLoc, Status, StepOutcome, assemble,
 };
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -77,9 +77,15 @@ fn asm_options(name: &str, delay_slots: bool) -> AsmOptions {
     AsmOptions { allow_pseudo: true, delay_slots, file_name: format!("{name}.asm"), base_dir: Some(examples_dir()) }
 }
 
-/// A fresh, empty temporary directory for one test.
+/// A fresh, empty temporary directory for one test. Each call gets its own
+/// directory: tests run in parallel, and two of them run the file_io golden
+/// case (`golden_examples_match_expected_output` and
+/// `examples_follow_the_calling_convention`), so a shared name would let one
+/// delete the other's file mid-run.
 fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("mips-core-{tag}-{}", std::process::id()));
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("mips-core-{tag}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
     dir
@@ -426,11 +432,57 @@ fn dialogs_example_handles_cancel_and_bad_input() {
             IoRequest::Confirm { message: "Do you enjoy assembly programming?".into() },
             IoRequest::Message { message: "No answer is an answer too.".into(), kind: MessageKind::Plain },
             IoRequest::InputFloat { message: "Enter a temperature in degrees Celsius:".into() },
+            info("You pressed Cancel, so I will skip this question."),
             IoRequest::InputDouble { message: "How tall are you, in meters?".into() },
+            info("You pressed Cancel, so I will skip this question."),
             value("Goodbye, ", "stranger"),
         ]
     );
     assert_eq!(m.console.text(), "Dialog demo finished. Name: stranger, age: 20\n");
+}
+
+fn info(message: &str) -> IoRequest {
+    IoRequest::Message { message: message.into(), kind: MessageKind::Information }
+}
+
+fn warning(message: &str) -> IoRequest {
+    IoRequest::Message { message: message.into(), kind: MessageKind::Warning }
+}
+
+/// The header promises a different message for each status of the number
+/// dialogs: -1 (not a number), -2 (Cancel) and -3 (empty field).
+#[test]
+fn dialogs_example_answers_each_status_with_its_own_message() {
+    let statuses = [
+        (input("twenty"), "That was not a whole number", "That was not a number"),
+        (DialogResponse::Input(None), "You pressed Cancel", "You pressed Cancel"),
+        (input(""), "You left the field empty", "You left the field empty"),
+    ];
+    for (answer, age_reason, skip_reason) in statuses {
+        let (m, seen) = run_dialogs(vec![
+            input("Ada"),
+            answer.clone(),
+            DialogResponse::Confirm(ConfirmChoice::Yes),
+            answer.clone(),
+            answer,
+        ]);
+        let age = warning(&format!("{age_reason}, so I will assume you are 20."));
+        let skip = info(&format!("{skip_reason}, so I will skip this question."));
+        let at = |req: &IoRequest| seen.iter().position(|r| r == req);
+        let (int_dialog, float_dialog, double_dialog) = (
+            at(&IoRequest::InputInt { message: "How old are you?".into() }).unwrap(),
+            at(&IoRequest::InputFloat { message: "Enter a temperature in degrees Celsius:".into() }).unwrap(),
+            at(&IoRequest::InputDouble { message: "How tall are you, in meters?".into() }).unwrap(),
+        );
+        assert_eq!(seen[int_dialog + 1], age, "{seen:?}");
+        assert_eq!(seen[float_dialog + 1], skip, "{seen:?}");
+        assert_eq!(seen[double_dialog + 1], skip, "{seen:?}");
+        assert_eq!(seen.iter().filter(|r| **r == skip).count(), 2, "{seen:?}");
+        assert!(
+            !seen.iter().any(|r| matches!(r, IoRequest::MessageValue { message, .. } if message.starts_with("In ")))
+        );
+        assert_eq!(m.console.text(), "Dialog demo finished. Name: Ada, age: 20\n");
+    }
 }
 
 #[test]
@@ -854,4 +906,116 @@ fn instructions_named_in_headers_are_used() {
     }
     assert!(named >= 10, "found only {named} instruction names; is the parser still right?");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Renamed macro labels (`name_M<n>`) that an example header names exist in
+/// the assembled program, so a student finds them in the Labels & Variables tab.
+#[test]
+fn renamed_macro_labels_named_in_headers_exist() {
+    let mut named = 0;
+    let mut failures = Vec::new();
+    for name in all_examples() {
+        let src = example_source(name);
+        let header = header_text(&src);
+        let program = assemble(&src, &asm_options(name, name == "delay_slots")).unwrap();
+        for word in header.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            let Some((base, n)) = word.rsplit_once("_M") else { continue };
+            if base.is_empty() || n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            named += 1;
+            if program.symbol(word).is_none() {
+                let renamed: Vec<&str> =
+                    program.symbols.iter().map(|s| s.name.as_str()).filter(|s| s.contains("_M")).collect();
+                failures.push(format!("{name}: the header names {word}, but the labels are {renamed:?}"));
+            }
+        }
+    }
+    assert!(named >= 4, "found only {named} renamed labels; is the parser still right?");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Check `goal` before every instruction, as the GUI's Step Over (F10) and
+/// Step Out (F11) do, and execute until it is reached.
+fn run_to_goal(m: &mut Machine, mut goal: Goal) {
+    let mut executed = 0;
+    while !m.goal_reached(&mut goal) {
+        let outcome = m.step();
+        assert!(matches!(outcome, StepOutcome::Executed), "{outcome:?}\n{}", common::describe(m));
+        executed += 1;
+        assert!(executed < EXAMPLE_CAP, "the goal was never reached");
+    }
+}
+
+/// Step until the next instruction is the `index`-th (0-based) one assembled from `source`.
+fn step_to_source(m: &mut Machine, source: &str, index: usize) -> u32 {
+    let program = Arc::clone(m.program.as_ref().unwrap());
+    let addr = program.text.iter().filter(|e| e.source == source).nth(index).expect("the statement exists").addr;
+    for _ in 0..EXAMPLE_CAP {
+        if m.cpu.pc == addr {
+            return addr;
+        }
+        assert!(matches!(m.step(), StepOutcome::Executed), "{}", common::describe(m));
+    }
+    panic!("never reached {source:?}");
+}
+
+/// factorial.asm: Step Over on main's "jal fact" computes a whole factorial
+/// in one command; Step Out inside fact stops one level up, just after the
+/// recursive "jal fact", with $sp back at that level's frame.
+#[test]
+fn factorial_step_over_and_step_out_hints_match() {
+    let header = header_text(&example_source("factorial"));
+    for claim in ["Step Over (F10) on the \"jal fact\" in main", "Step Out (F11) finishes only the current level"] {
+        assert!(header.contains(claim), "the header should say {claim:?}:\n{header}");
+    }
+    let mut m = load_example("factorial", false, MachineConfig::default()).unwrap();
+    // main's jal fact (the first one assembled), with n = 0, 1, 2, ...: step over it for n = 5.
+    for n in 0..=5u32 {
+        let call = step_to_source(&mut m, "jal fact", 0);
+        assert_eq!(common::reg(&m, "$a0"), n);
+        let sp = common::reg(&m, "$sp");
+        let goal = m.step_over_goal().expect("jal is a call");
+        run_to_goal(&mut m, goal);
+        assert_eq!(m.cpu.pc, call + 4, "stopped on the instruction after the call");
+        assert_eq!(common::reg(&m, "$v0"), (1..=n).product::<u32>(), "{n}! computed in one Step Over");
+        assert_eq!(common::reg(&m, "$sp"), sp);
+    }
+    // Into fact(6): go down to the recursive call that computes 3!, enter it, then step out.
+    let recursive = step_to_source(&mut m, "jal fact", 1);
+    while common::reg(&m, "$a0") != 3 {
+        m.step();
+        step_to_source(&mut m, "jal fact", 1);
+    }
+    let caller_sp = common::reg(&m, "$sp");
+    m.step(); // the jal: now inside fact(3)
+    m.step(); // its prologue pushes a frame
+    assert_eq!(common::reg(&m, "$sp"), caller_sp - 8);
+    let goal = m.step_out_goal();
+    run_to_goal(&mut m, goal);
+    assert_eq!(m.cpu.pc, recursive + 4, "stopped just after the recursive jal fact");
+    assert_eq!(common::reg(&m, "$sp"), caller_sp, "back at the frame of the level that called it");
+    assert_eq!(common::reg(&m, "$v0"), 6, "3! returned to the level computing 4!");
+}
+
+/// functions.asm: Step Over on a jal in main stops on main's next line, and
+/// Step Out from inside a function stops in its caller just after the jal.
+#[test]
+fn functions_step_over_and_step_out_hints_match() {
+    let header = header_text(&example_source("functions"));
+    assert!(header.contains("Step Over (F10) on a \"jal\" in main"), "{header}");
+    assert!(header.contains("Step Out (F11) inside a function"), "{header}");
+    let mut m = load_example("functions", false, MachineConfig::default()).unwrap();
+    let call = step_to_source(&mut m, "jal sum_of_squares", 0);
+    let goal = m.step_over_goal().expect("jal is a call");
+    run_to_goal(&mut m, goal);
+    assert_eq!(m.cpu.pc, call + 4);
+    assert_eq!(common::reg(&m, "$v0"), 25, "sum_of_squares(3, 4) ran to the end");
+    // Inside sum_of_squares at its second "jal square": step into square, then out of it.
+    let mut m = load_example("functions", false, MachineConfig::default()).unwrap();
+    let inner = step_to_source(&mut m, "jal square", 2);
+    m.step();
+    let goal = m.step_out_goal();
+    run_to_goal(&mut m, goal);
+    assert_eq!(m.cpu.pc, inner + 4, "back in sum_of_squares, just after the jal");
 }

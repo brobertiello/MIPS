@@ -14,8 +14,8 @@
 #      and shows what kind of input is expected. Type your name, press Enter,
 #      then type your age.
 #    * Open the Memory tab at .data (0x10010000) and find the "name" buffer
-#      (see the Labels tab for its address). Step (F7) through the strip loop
-#      and watch the '\n' byte (0x0a) turn into 0x00.
+#      (see the Labels & Variables tab for its address and its text). Step (F7)
+#      through the strip loop and watch the '\n' byte (0x0a) turn into 0x00.
 #    * Step back (F8) over the read_string syscall: the text you typed goes
 #      back into the input buffer and can be read again.
 #

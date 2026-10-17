@@ -18,6 +18,13 @@
 //! problem in terms of the program (which register holds what); the machine
 //! halts on them.
 //!
+//! **Characters are bytes in Latin-1**, as in MARS: strings in memory are
+//! printed one character per byte (print_string, print_char, writes to fd 1
+//! and 2, dialog messages, file names), and console input or dialog text is
+//! stored one byte per character, a character above U+00FF becoming `'?'`
+//! (read_string, read_char, read on fd 0, InputDialogString). See
+//! [`bytes_to_text`] and [`text_to_bytes`].
+//!
 //! | Module | Services |
 //! |---|---|
 //! | `console` | 1–8, 11, 12, 34–36 |
@@ -42,7 +49,10 @@ pub use files::{FIRST_FILE_FD, FileMode, FileTable, MAX_FDS, MAX_WRITE_LEN, Open
 pub use memio::MAX_STRING_LEN;
 pub use random::JavaRandom;
 pub use system::HEAP_LIMIT;
-pub use text::{bytes_to_text, java_double_string, java_float_string, parse_f32, parse_f64, parse_int};
+pub use text::{
+    DecodedText, TextEncoding, bytes_to_text, char_to_byte, decode_text, java_double_string, java_float_string,
+    parse_dialog_int, parse_f32, parse_f64, parse_int, text_to_bytes,
+};
 
 use crate::exceptions::{Exception, ExceptionCause};
 use crate::history::StepRecord;

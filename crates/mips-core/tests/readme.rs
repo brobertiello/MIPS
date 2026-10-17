@@ -37,7 +37,7 @@ fn with_commas(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -69,6 +69,27 @@ fn readme_states_the_real_undo_limit() {
         "README should say step back can undo up to {limit} instructions by default"
     );
     assert!(!text.contains("any number of instructions"), "the undo history is bounded");
+}
+
+/// The shortcut table lists every debugger key, including Step Over (F10)
+/// and Step Out (F11).
+#[test]
+fn readme_lists_every_debugger_shortcut() {
+    let text = readme();
+    let keys = [
+        ("F3", "Assemble"),
+        ("F5", "Run"),
+        ("F6", "Pause"),
+        ("F7", "Step"),
+        ("F8", "Step back"),
+        ("F9", "Toggle breakpoint"),
+        ("F10", "Step over"),
+        ("F11", "Step out"),
+        ("F12", "Reset"),
+    ];
+    for (key, action) in keys {
+        assert!(text.contains(&format!("| {key} | {action}")), "README's shortcut table should list {key} ({action})");
+    }
 }
 
 #[test]

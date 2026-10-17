@@ -95,7 +95,7 @@ fn audit(theme: egui::Theme) -> Vec<String> {
     check!("editor", editor::EditorPanel::new(), "Find", "Go to line");
     check!("messages", messages::MessagesPanel::new());
     check!("text segment", text_segment::TextSegmentPanel::new(), "0x00400008", "Binary");
-    check!("inspector", inspector::InspectorPanel::new(), "Decoder playground");
+    check!("inspector", inspector::InspectorPanel::new(), "Decoder playground", "Number converter");
     check!("labels", symbols::SymbolsPanel::new());
     check!("registers", registers::RegistersPanel::new(), "Floating point", "Coprocessor 0");
     check!("memory", memory::MemoryPanel::new());
@@ -123,6 +123,76 @@ fn every_panel_is_readable_in_the_light_theme() {
 fn every_panel_is_readable_in_the_dark_theme() {
     let problems = audit(egui::Theme::Dark);
     assert!(problems.is_empty(), "hard-to-read text in the dark theme:\n{}", problems.join("\n"));
+}
+
+/// Every palette colour that is used for text, with its name.
+fn text_colors(p: &crate::theme::Palette) -> Vec<(String, Color32)> {
+    let mut colors = vec![
+        ("pc_marker".to_string(), p.pc_marker),
+        ("changed".into(), p.changed),
+        ("breakpoint".into(), p.breakpoint),
+        ("error".into(), p.error),
+        ("warning".into(), p.warning),
+        ("success".into(), p.success),
+        ("info".into(), p.info),
+        ("muted".into(), p.muted),
+        ("syn_instruction".into(), p.syn_instruction),
+        ("syn_pseudo".into(), p.syn_pseudo),
+        ("syn_directive".into(), p.syn_directive),
+        ("syn_register".into(), p.syn_register),
+        ("syn_number".into(), p.syn_number),
+        ("syn_string".into(), p.syn_string),
+        ("syn_comment".into(), p.syn_comment),
+        ("syn_label".into(), p.syn_label),
+        ("syn_macro".into(), p.syn_macro),
+    ];
+    colors.extend(p.fields.iter().enumerate().map(|(i, &c)| (format!("fields[{i}]"), c)));
+    colors
+}
+
+/// WCAG AA: body text needs a contrast of at least 4.5:1.
+#[test]
+fn every_text_colour_meets_wcag_aa_in_both_themes() {
+    let mut problems = Vec::new();
+    for (name, palette, visuals) in
+        [("LIGHT", crate::theme::LIGHT, egui::Visuals::light()), ("DARK", crate::theme::DARK, egui::Visuals::dark())]
+    {
+        for bg in [visuals.panel_fill, visuals.window_fill, visuals.extreme_bg_color] {
+            for (what, color) in text_colors(&palette) {
+                let ratio = contrast(color, bg);
+                if ratio < 4.5 {
+                    problems.push(format!("{name}.{what} {color:?} on {bg:?}: {ratio:.2}:1"));
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "text colours below 4.5:1:\n{}", problems.join("\n"));
+}
+
+/// The editor's galley is stacked from separately coloured lines; the audit
+/// must still see each token's colour (not just the default text colour).
+#[test]
+fn the_audit_sees_the_editors_syntax_colours() {
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let mut h = busy_harness(theme);
+        let mut panel = editor::EditorPanel::new();
+        h.frames(3, |ui, cx| panel.ui(ui, cx));
+        let pal = crate::theme::palette_ctx(&h.ctx);
+        for (token, color) in [
+            ("main:", pal.syn_label),
+            ("li", pal.syn_pseudo),
+            ("$v0", pal.syn_register),
+            ("# comment", pal.syn_comment),
+            (".data", pal.syn_directive),
+            ("\"hi\"", pal.syn_string),
+        ] {
+            assert!(
+                h.colored.iter().any(|(t, c)| t == token && *c == color),
+                "{theme:?}: {token:?} not seen in {color:?}: {:?}",
+                h.colored
+            );
+        }
+    }
 }
 
 #[test]

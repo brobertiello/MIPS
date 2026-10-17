@@ -7,8 +7,9 @@
 #    * .macro name(%a, %b) ... .end_macro defines a macro. Each use is
 #      replaced by a copy of the body with the parameters substituted, so a
 #      macro is NOT a function call: there is no jal, no $ra, no stack.
-#    * Labels inside a macro are renamed for every expansion (loop_M0,
-#      loop_M1, ...), so the same macro can be used many times.
+#    * Labels inside a macro are renamed for every expansion (here
+#      rep_loop_M14 and rep_loop_M16: the number counts every macro
+#      expansion in the program), so the same macro can be used many times.
 #    * A macro can switch to .data to create a string on the spot.
 #    * Macros can be overloaded by their number of parameters, and one macro
 #      may use another.
@@ -18,8 +19,9 @@
 #    * Assemble (F3) and compare the source with the Text Segment: every
 #      macro use became several real instructions, all pointing back to the
 #      line where the macro was used.
-#    * The Labels tab shows the renamed labels (str_M..., rep_loop_M...)
-#      created by the expansions, and the strings print_str put in .data.
+#    * The Labels & Variables tab shows the renamed labels created by the
+#      expansions (str_M0, str_M1, ..., max_done_M2, ..., rep_loop_M14, ...),
+#      and the text of each string that print_str put in .data.
 #
 #  Settings: defaults (pseudo-instructions enabled).
 # =============================================================================

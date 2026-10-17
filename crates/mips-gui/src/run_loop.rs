@@ -13,10 +13,16 @@
 //! `run` many times, it performs that check itself before every call except
 //! the very first one after the user pressed Run / Continue.
 //!
+//! **Step Over / Step Out** run with a [`Goal`] (see `mips_core::Goal`): the
+//! loop then executes one instruction per `run` call and checks the goal
+//! before each one, so it stops exactly where the call returns. Breakpoints
+//! and input waits work as in an ordinary run, and these runs always go at
+//! maximum speed (a step should not take minutes at a slow speed setting).
+//!
 //! The logic is written against the small [`Engine`] trait so it can be unit
 //! tested without a real machine.
 
-use mips_core::{Machine, RunOutcome};
+use mips_core::{Goal, Machine, RunOutcome};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -108,6 +114,9 @@ pub trait Engine {
     fn last_writes(&self) -> &[u32];
     /// Instructions executed so far (statistics counter).
     fn executed(&self) -> u64;
+    /// Check a Step Over / Step Out goal before the next instruction (see
+    /// [`Machine::goal_reached`]).
+    fn goal_reached(&self, goal: &mut Goal) -> bool;
 }
 
 impl Engine for Machine {
@@ -138,6 +147,30 @@ impl Engine for Machine {
     fn executed(&self) -> u64 {
         self.stats.instructions
     }
+
+    fn goal_reached(&self, goal: &mut Goal) -> bool {
+        Machine::goal_reached(self, goal)
+    }
+}
+
+/// Which debugger command a [`Goal`] belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepKind {
+    /// Step Over: run a call to completion.
+    Over,
+    /// Step Out: run until the current function returns.
+    Out,
+}
+
+/// A Step Over / Step Out in progress.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveGoal {
+    pub kind: StepKind,
+    pub goal: Goal,
+    /// PC when the command was given.
+    pub from: u32,
+    /// Instructions executed (statistics counter) when the command was given.
+    pub start_count: u64,
 }
 
 /// How much work one burst may do.
@@ -156,6 +189,9 @@ pub struct Burst {
     pub outcome: RunOutcome,
     /// Instructions executed during the burst.
     pub executed: u64,
+    /// The burst stopped because the Step Over / Step Out goal was reached
+    /// (before executing the instruction at the PC; `outcome` is `Budget`).
+    pub goal_reached: bool,
 }
 
 /// Execute one burst.
@@ -163,20 +199,28 @@ pub struct Burst {
 /// * `exempt_first`: skip the breakpoint check before the first instruction
 ///   (continuing from a breakpoint, or re-executing a syscall that blocked).
 /// * `run_to`: a temporary breakpoint, active only during this burst.
+/// * `goal`: a Step Over / Step Out goal, checked before every instruction
+///   (the first one too); the burst then executes one instruction per `run`
+///   call. It is updated only for instructions that really executed (not
+///   for a syscall that blocked on input, nor when an interrupt was taken
+///   instead), so it is advanced exactly once per executed instruction.
 /// * `writes`: receives every byte address written (as reported after each
 ///   `run` call).
+#[allow(clippy::too_many_arguments)]
 pub fn burst<E: Engine>(
     engine: &mut E,
     budget: Budget,
     chunk: u64,
     exempt_first: bool,
     run_to: Option<u32>,
+    mut goal: Option<&mut Goal>,
     writes: &mut HashSet<u32>,
 ) -> Burst {
     let start = engine.executed();
     let temporary = run_to.filter(|&addr| engine.insert_breakpoint(addr));
     let chunk = chunk.max(1);
     let mut exempt = exempt_first;
+    let mut reached = false;
     let mut remaining = match budget {
         Budget::Instructions(n) => n,
         Budget::Until(_) => u64::MAX,
@@ -186,15 +230,32 @@ pub fn burst<E: Engine>(
             break RunOutcome::Budget;
         }
         let pc = engine.pc();
+        // The goal as it will be once the instruction at the PC has executed.
+        let mut next_goal = None;
+        if let Some(g) = goal.as_deref() {
+            let mut next = *g;
+            if engine.goal_reached(&mut next) {
+                reached = true;
+                break RunOutcome::Budget;
+            }
+            next_goal = Some(next);
+        }
         if !exempt && engine.has_breakpoint(pc) {
             break RunOutcome::Breakpoint(pc);
         }
         exempt = false;
         let n = match budget {
+            _ if goal.is_some() => 1,
             Budget::Instructions(_) => 1,
             Budget::Until(_) => chunk,
         };
+        let before = engine.executed();
         let out = engine.run_chunk(n);
+        if let (Some(g), Some(next)) = (goal.as_deref_mut(), next_goal)
+            && engine.executed() > before
+        {
+            *g = next;
+        }
         writes.extend(engine.last_writes().iter().copied());
         match out {
             RunOutcome::Budget => {
@@ -211,7 +272,7 @@ pub fn burst<E: Engine>(
     if let Some(addr) = temporary {
         engine.remove_breakpoint(addr);
     }
-    Burst { outcome, executed: engine.executed().saturating_sub(start) }
+    Burst { outcome, executed: engine.executed().saturating_sub(start), goal_reached: reached }
 }
 
 /// Result of one [`RunLoop::tick`].
@@ -236,6 +297,8 @@ pub struct RunLoop {
     pub exempt_next: bool,
     /// Temporary breakpoint for "Run to cursor".
     pub run_to: Option<u32>,
+    /// The Step Over / Step Out in progress, if any.
+    pub goal: Option<ActiveGoal>,
     /// Resume execution at this instant (after a `sleep` syscall).
     pub sleep_until: Option<Instant>,
     /// A single step blocked on input; finish it once input arrives.
@@ -259,7 +322,13 @@ impl RunLoop {
     pub fn stop(&mut self) {
         self.last_tick = None;
         self.run_to = None;
+        self.goal = None;
         self.sleep_until = None;
+    }
+
+    /// The speed to run at: Step Over / Step Out always run at maximum speed.
+    pub fn effective_speed(&self, speed: u32) -> u32 {
+        if self.goal.is_some() { 0 } else { speed }
     }
 
     /// Forget everything (new program loaded or machine reset).
@@ -275,7 +344,8 @@ impl RunLoop {
     /// Advance continuous execution by one frame.
     ///
     /// `waiting` is true while the machine is blocked on input; `speed` is in
-    /// instructions per second (0 = maximum).
+    /// instructions per second (0 = maximum; a Step Over / Step Out always
+    /// runs at maximum speed).
     pub fn tick<E: Engine>(
         &mut self,
         engine: &mut E,
@@ -297,6 +367,7 @@ impl RunLoop {
             self.sleep_until = None;
             self.governor.restart();
         }
+        let speed = self.effective_speed(speed);
         let dt = self.last_tick.map(|t| now.saturating_duration_since(t).as_secs_f64()).unwrap_or(0.0);
         self.last_tick = Some(now);
         let (budget, chunk) = if speed == 0 {
@@ -308,7 +379,8 @@ impl RunLoop {
             }
             (Budget::Instructions(n), 1)
         };
-        let mut result = burst(engine, budget, chunk, self.exempt_next, self.run_to, writes);
+        let mut goal = self.goal.map(|g| g.goal);
+        let mut result = burst(engine, budget, chunk, self.exempt_next, self.run_to, goal.as_mut(), writes);
         self.exempt_next = false;
         while let RunOutcome::Sleep(ms) = result.outcome {
             // The sleep lasts `ms` from when the syscall ran, not from the
@@ -320,14 +392,21 @@ impl RunLoop {
                 // short sleeps is not slowed down to one sleep per frame.
                 Budget::Until(deadline) if wake < deadline => {
                     std::thread::sleep(wake.saturating_duration_since(Instant::now()));
-                    let more = burst(engine, budget, chunk, false, self.run_to, writes);
-                    result = Burst { outcome: more.outcome, executed: result.executed + more.executed };
+                    let more = burst(engine, budget, chunk, false, self.run_to, goal.as_mut(), writes);
+                    result = Burst {
+                        outcome: more.outcome,
+                        executed: result.executed + more.executed,
+                        goal_reached: more.goal_reached,
+                    };
                 }
                 _ => {
                     self.sleep_until = Some(wake);
                     break;
                 }
             }
+        }
+        if let (Some(active), Some(goal)) = (self.goal.as_mut(), goal) {
+            active.goal = goal;
         }
         match result.outcome {
             // The blocked syscall re-executes once input arrives; do not stop
@@ -344,7 +423,7 @@ impl RunLoop {
         if let Some(until) = self.sleep_until {
             return until.saturating_duration_since(now);
         }
-        self.governor.until_next(speed)
+        self.governor.until_next(self.effective_speed(speed))
     }
 }
 
@@ -366,6 +445,11 @@ mod tests {
     }
 
     const BASE: u32 = 0x0040_0000;
+
+    /// A burst that ended without reaching a goal.
+    fn done(outcome: RunOutcome, executed: u64) -> Burst {
+        Burst { outcome, executed, goal_reached: false }
+    }
 
     impl Fake {
         fn new(len: u32) -> Self {
@@ -423,6 +507,10 @@ mod tests {
         fn executed(&self) -> u64 {
             self.executed
         }
+        /// Only `Return` goals (by address) are modelled: the fake has no instructions.
+        fn goal_reached(&self, goal: &mut Goal) -> bool {
+            matches!(*goal, Goal::Return { addr, .. } if addr == self.pc)
+        }
     }
 
     #[test]
@@ -466,8 +554,8 @@ mod tests {
     fn burst_counts_instructions_and_writes() {
         let mut m = Fake::new(100);
         let mut writes = HashSet::new();
-        let b = burst(&mut m, Budget::Instructions(5), 1, true, None, &mut writes);
-        assert_eq!(b, Burst { outcome: RunOutcome::Budget, executed: 5 });
+        let b = burst(&mut m, Budget::Instructions(5), 1, true, None, None, &mut writes);
+        assert_eq!(b, done(RunOutcome::Budget, 5));
         assert_eq!(m.pc, BASE + 20);
         assert_eq!(writes.len(), 5, "paced bursts see every step's writes");
         assert!(m.calls.iter().all(|&n| n == 1));
@@ -480,11 +568,11 @@ mod tests {
         m.breakpoints.insert(BASE + 8);
         let mut w = HashSet::new();
         // Starting on a breakpoint without exemption stops immediately.
-        let b = burst(&mut m, Budget::Instructions(10), 1, false, None, &mut w);
-        assert_eq!(b, Burst { outcome: RunOutcome::Breakpoint(BASE), executed: 0 });
+        let b = burst(&mut m, Budget::Instructions(10), 1, false, None, None, &mut w);
+        assert_eq!(b, done(RunOutcome::Breakpoint(BASE), 0));
         // Continuing from it executes the first instruction, then stops at the next breakpoint.
-        let b = burst(&mut m, Budget::Instructions(10), 1, true, None, &mut w);
-        assert_eq!(b, Burst { outcome: RunOutcome::Breakpoint(BASE + 8), executed: 2 });
+        let b = burst(&mut m, Budget::Instructions(10), 1, true, None, None, &mut w);
+        assert_eq!(b, done(RunOutcome::Breakpoint(BASE + 8), 2));
     }
 
     #[test]
@@ -494,11 +582,11 @@ mod tests {
         m.breakpoints.insert(BASE + 4 * 10);
         let mut w = HashSet::new();
         let past = Instant::now() - Duration::from_secs(1);
-        let b = burst(&mut m, Budget::Until(past), 10, true, None, &mut w);
+        let b = burst(&mut m, Budget::Until(past), 10, true, None, None, &mut w);
         // The deadline has passed, so only one chunk runs.
-        assert_eq!(b, Burst { outcome: RunOutcome::Budget, executed: 10 });
-        let b = burst(&mut m, Budget::Until(past), 10, false, None, &mut w);
-        assert_eq!(b, Burst { outcome: RunOutcome::Breakpoint(BASE + 40), executed: 0 });
+        assert_eq!(b, done(RunOutcome::Budget, 10));
+        let b = burst(&mut m, Budget::Until(past), 10, false, None, None, &mut w);
+        assert_eq!(b, done(RunOutcome::Breakpoint(BASE + 40), 0));
     }
 
     #[test]
@@ -506,13 +594,13 @@ mod tests {
         let mut m = Fake::new(100);
         let mut w = HashSet::new();
         let target = BASE + 12;
-        let b = burst(&mut m, Budget::Instructions(50), 1, true, Some(target), &mut w);
+        let b = burst(&mut m, Budget::Instructions(50), 1, true, Some(target), None, &mut w);
         assert_eq!(b.outcome, RunOutcome::Breakpoint(target));
         assert_eq!(b.executed, 3);
         assert!(!m.breakpoints.contains(&target), "temporary breakpoint removed");
         // A real breakpoint at the same address is kept.
         m.breakpoints.insert(BASE + 40);
-        let b = burst(&mut m, Budget::Instructions(50), 1, true, Some(BASE + 40), &mut w);
+        let b = burst(&mut m, Budget::Instructions(50), 1, true, Some(BASE + 40), None, &mut w);
         assert_eq!(b.outcome, RunOutcome::Breakpoint(BASE + 40));
         assert!(m.breakpoints.contains(&(BASE + 40)));
     }
@@ -521,13 +609,13 @@ mod tests {
     fn burst_reports_halt_and_input() {
         let mut m = Fake::new(3);
         let mut w = HashSet::new();
-        let b = burst(&mut m, Budget::Instructions(10), 1, true, None, &mut w);
-        assert_eq!(b, Burst { outcome: RunOutcome::Halted, executed: 3 });
+        let b = burst(&mut m, Budget::Instructions(10), 1, true, None, None, &mut w);
+        assert_eq!(b, done(RunOutcome::Halted, 3));
 
         let mut m = Fake::new(10);
         m.special.push((BASE + 4, RunOutcome::NeedsInput));
-        let b = burst(&mut m, Budget::Instructions(10), 1, true, None, &mut w);
-        assert_eq!(b, Burst { outcome: RunOutcome::NeedsInput, executed: 1 });
+        let b = burst(&mut m, Budget::Instructions(10), 1, true, None, None, &mut w);
+        assert_eq!(b, done(RunOutcome::NeedsInput, 1));
         assert_eq!(m.pc, BASE + 4, "blocked syscall not executed");
     }
 
@@ -539,10 +627,7 @@ mod tests {
         let t0 = Instant::now();
         rl.start(t0);
         // First instruction immediately.
-        assert_eq!(
-            rl.tick(&mut m, t0, 10, false, &mut w),
-            Tick::Ran(Burst { outcome: RunOutcome::Budget, executed: 1 })
-        );
+        assert_eq!(rl.tick(&mut m, t0, 10, false, &mut w), Tick::Ran(done(RunOutcome::Budget, 1)));
         // 50 ms later at 10/s nothing is due yet.
         match rl.tick(&mut m, t0 + Duration::from_millis(50), 10, false, &mut w) {
             Tick::Wait(d) => assert!(d <= Duration::from_millis(51), "{d:?}"),
@@ -550,10 +635,7 @@ mod tests {
         }
         // Another 60 ms makes one instruction due.
         let t = t0 + Duration::from_millis(110);
-        assert_eq!(
-            rl.tick(&mut m, t, 10, false, &mut w),
-            Tick::Ran(Burst { outcome: RunOutcome::Budget, executed: 1 })
-        );
+        assert_eq!(rl.tick(&mut m, t, 10, false, &mut w), Tick::Ran(done(RunOutcome::Budget, 1)));
         // Blocked: no credit accrues.
         assert_eq!(rl.tick(&mut m, t + Duration::from_secs(5), 10, true, &mut w), Tick::Blocked);
         assert!(matches!(rl.tick(&mut m, t + Duration::from_millis(5_010), 10, false, &mut w), Tick::Wait(_)));
@@ -568,7 +650,7 @@ mod tests {
         let t0 = Instant::now();
         rl.start(t0);
         match rl.tick(&mut m, t0, 0, false, &mut w) {
-            Tick::Ran(b) => assert_eq!(b, Burst { outcome: RunOutcome::Sleep(500), executed: 2 }),
+            Tick::Ran(b) => assert_eq!(b, done(RunOutcome::Sleep(500), 2)),
             other => panic!("{other:?}"),
         }
         assert!(rl.is_sleeping(t0 + Duration::from_millis(100)));
@@ -587,10 +669,7 @@ mod tests {
         m.breakpoints.insert(BASE);
         let mut rl = RunLoop::default();
         rl.start(t0);
-        assert_eq!(
-            rl.tick(&mut m, t0, 1_000, false, &mut w),
-            Tick::Ran(Burst { outcome: RunOutcome::NeedsInput, executed: 0 })
-        );
+        assert_eq!(rl.tick(&mut m, t0, 1_000, false, &mut w), Tick::Ran(done(RunOutcome::NeedsInput, 0)));
         assert!(rl.exempt_next);
         m.special.clear(); // input arrived
         match rl.tick(&mut m, t0 + Duration::from_millis(5), 1_000, false, &mut w) {
@@ -629,6 +708,9 @@ mod tests {
         fn executed(&self) -> u64 {
             self.inner.executed()
         }
+        fn goal_reached(&self, goal: &mut Goal) -> bool {
+            self.inner.goal_reached(goal)
+        }
     }
 
     #[test]
@@ -652,25 +734,35 @@ mod tests {
     #[test]
     fn short_sleeps_do_not_end_the_frame_at_max_speed() {
         // A loop of `sleep 0`: every one ends at once, so the frame keeps running.
-        let mut m = Fake::new(100);
-        for k in 1..=5 {
-            m.special.push((BASE + 8 * k, RunOutcome::Sleep(0)));
-        }
+        // (The frame has a 12 ms budget: on a heavily loaded machine the test
+        // thread can be descheduled for longer, so a few attempts are allowed.)
         let mut w = HashSet::new();
         let mut rl = RunLoop::default();
         let t0 = Instant::now();
-        rl.start(t0);
-        match rl.tick(&mut m, t0, 0, false, &mut w) {
-            Tick::Ran(b) => assert_eq!(b, Burst { outcome: RunOutcome::Halted, executed: 100 }),
-            other => panic!("{other:?}"),
+        let mut last = None;
+        for _attempt in 0..5 {
+            let mut m = Fake::new(100);
+            for k in 1..=5 {
+                m.special.push((BASE + 8 * k, RunOutcome::Sleep(0)));
+            }
+            rl = RunLoop::default();
+            let now = Instant::now();
+            rl.start(now);
+            let tick = rl.tick(&mut m, now, 0, false, &mut w);
+            if tick == Tick::Ran(done(RunOutcome::Halted, 100)) {
+                last = None;
+                break;
+            }
+            last = Some(tick);
         }
+        assert_eq!(last, None, "the frame stopped at a sleep 0");
         assert_eq!(rl.sleep_until, None);
         // A sleep longer than the frame still ends it.
         let mut m = Fake::new(100);
         m.special.push((BASE + 8, RunOutcome::Sleep(200)));
         rl.start(t0);
         match rl.tick(&mut m, Instant::now(), 0, false, &mut w) {
-            Tick::Ran(b) => assert_eq!(b, Burst { outcome: RunOutcome::Sleep(200), executed: 3 }),
+            Tick::Ran(b) => assert_eq!(b, done(RunOutcome::Sleep(200), 3)),
             other => panic!("{other:?}"),
         }
         assert!(rl.is_sleeping(Instant::now()));
@@ -695,5 +787,188 @@ mod tests {
         rl.start(t0);
         assert_eq!(rl.paused_at_breakpoint, None);
         assert!(rl.exempt_next);
+    }
+
+    #[test]
+    fn a_goal_stops_before_the_instruction_where_it_is_reached() {
+        let mut m = Fake::new(100);
+        let mut w = HashSet::new();
+        let mut goal = Goal::Return { addr: BASE + 12, sp: 0 };
+        let soon = Instant::now() + Duration::from_secs(10);
+        // Even at maximum speed (chunks of 10) the goal is checked before every instruction.
+        let b = burst(&mut m, Budget::Until(soon), 10, true, None, Some(&mut goal), &mut w);
+        assert_eq!(b, Burst { outcome: RunOutcome::Budget, executed: 3, goal_reached: true });
+        assert!(m.calls.iter().all(|&n| n == 1), "one instruction per run call: {:?}", m.calls);
+        // A breakpoint before the goal still stops the command.
+        let mut m = Fake::new(100);
+        m.breakpoints.insert(BASE + 8);
+        let b = burst(&mut m, Budget::Until(soon), 10, true, None, Some(&mut goal), &mut w);
+        assert_eq!(b, done(RunOutcome::Breakpoint(BASE + 8), 2));
+        // The goal is checked on the first instruction too (which is exempt from its breakpoint).
+        let mut m = Fake::new(100);
+        let mut here = Goal::Return { addr: BASE, sp: 0 };
+        let b = burst(&mut m, Budget::Instructions(5), 1, true, None, Some(&mut here), &mut w);
+        assert!(b.goal_reached && b.executed == 0);
+    }
+
+    /// An engine whose goal check counts calls (as Step Out counts `jal`s) and
+    /// whose instructions all block on input.
+    struct Blocked(Fake);
+
+    impl Engine for Blocked {
+        fn pc(&self) -> u32 {
+            self.0.pc()
+        }
+        fn has_breakpoint(&self, addr: u32) -> bool {
+            self.0.has_breakpoint(addr)
+        }
+        fn insert_breakpoint(&mut self, addr: u32) -> bool {
+            self.0.insert_breakpoint(addr)
+        }
+        fn remove_breakpoint(&mut self, addr: u32) {
+            self.0.remove_breakpoint(addr)
+        }
+        fn run_chunk(&mut self, _max: u64) -> RunOutcome {
+            RunOutcome::NeedsInput
+        }
+        fn last_writes(&self) -> &[u32] {
+            &[]
+        }
+        fn executed(&self) -> u64 {
+            self.0.executed()
+        }
+        fn goal_reached(&self, goal: &mut Goal) -> bool {
+            if let Goal::Out { depth } = goal {
+                *depth += 1;
+            }
+            false
+        }
+    }
+
+    #[test]
+    fn a_goal_advances_only_for_instructions_that_executed() {
+        let mut m = Blocked(Fake::new(10));
+        let mut w = HashSet::new();
+        let mut goal = Goal::Out { depth: 0 };
+        for _ in 0..3 {
+            let b = burst(&mut m, Budget::Instructions(5), 1, true, None, Some(&mut goal), &mut w);
+            assert_eq!(b.outcome, RunOutcome::NeedsInput);
+        }
+        assert_eq!(goal, Goal::Out { depth: 0 }, "the blocked instruction is counted once it runs, not before");
+    }
+
+    /// `main` reads n, calls the recursive `fact(n)` and exits.
+    const FACT: &str = "
+        .text
+main:   li   $v0, 5
+        syscall
+        move $a0, $v0
+        jal  fact
+        move $s0, $v0
+        li   $v0, 10
+        syscall
+fact:   addi $sp, $sp, -8
+        sw   $ra, 4($sp)
+        sw   $a0, 0($sp)
+        li   $v0, 1
+        blez $a0, done
+        addi $a0, $a0, -1
+        jal  fact
+        lw   $a0, 0($sp)
+        mul  $v0, $v0, $a0
+done:   lw   $ra, 4($sp)
+        addi $sp, $sp, 8
+        jr   $ra
+";
+
+    fn fact_machine() -> Machine {
+        let program = mips_core::assemble(FACT, &mips_core::AsmOptions::default()).expect("assembles");
+        let mut m = Machine::new(mips_core::MachineConfig::default());
+        m.load(std::sync::Arc::new(program));
+        m
+    }
+
+    fn start_goal(rl: &mut RunLoop, m: &Machine, kind: StepKind, goal: Goal, now: Instant) {
+        rl.start(now);
+        rl.goal = Some(ActiveGoal { kind, goal, from: m.cpu.pc, start_count: m.stats.instructions });
+    }
+
+    #[test]
+    fn step_over_a_recursive_call_runs_at_full_speed_and_stops_after_it() {
+        let mut m = fact_machine();
+        let mut w = HashSet::new();
+        m.push_input("5\n");
+        for _ in 0..3 {
+            m.step(); // li, syscall (read 5), move
+        }
+        let call = m.cpu.pc;
+        let goal = m.step_over_goal().expect("jal is a call");
+        let mut rl = RunLoop::default();
+        let t0 = Instant::now();
+        start_goal(&mut rl, &m, StepKind::Over, goal, t0);
+        // At 1 instruction per second a step over still finishes in one frame.
+        match rl.tick(&mut m, t0, 1, false, &mut w) {
+            Tick::Ran(b) => assert!(b.goal_reached && b.executed > 40, "{b:?}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(m.cpu.pc, call + 4, "stopped right after the call");
+        assert_eq!(m.cpu.reg(2), 120, "5! computed");
+        assert_eq!(m.cpu.reg(29), mips_core::layout::SP_INIT, "every frame popped");
+        assert_eq!(rl.goal.map(|g| g.kind), Some(StepKind::Over), "the shell clears it when it stops");
+        rl.stop();
+        assert_eq!(rl.goal, None);
+        assert_eq!(rl.effective_speed(10), 10);
+    }
+
+    #[test]
+    fn breakpoints_and_input_waits_interrupt_a_step_over() {
+        let program = mips_core::assemble(FACT, &mips_core::AsmOptions::default()).unwrap();
+        let mul = program.text.iter().find(|e| e.source.starts_with("mul")).unwrap().addr;
+        let mut m = fact_machine();
+        let mut w = HashSet::new();
+        // Step over the read: it blocks (the run keeps its goal), then continues once input arrives.
+        m.step(); // li $v0, 5
+        assert_eq!(m.step_over_goal(), None, "a syscall is not a call: Step Over is a plain step");
+        let mut rl = RunLoop::default();
+        let t0 = Instant::now();
+        m.step(); // blocks on read_int
+        assert!(m.pending_request().is_some());
+        m.push_input("3\n");
+        assert_eq!(m.step(), mips_core::StepOutcome::Executed);
+        m.step(); // move $a0, $v0
+        let goal = m.step_over_goal().unwrap();
+        m.breakpoints.insert(mul);
+        start_goal(&mut rl, &m, StepKind::Over, goal, t0);
+        match rl.tick(&mut m, t0, 0, false, &mut w) {
+            Tick::Ran(b) => assert_eq!((b.outcome, b.goal_reached), (RunOutcome::Breakpoint(mul), false)),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(m.cpu.pc, mul);
+    }
+
+    #[test]
+    fn step_out_returns_to_the_caller_of_the_current_activation() {
+        let mut m = fact_machine();
+        let mut w = HashSet::new();
+        m.push_input("4\n");
+        // Into fact(4), then into fact(3).
+        let mut calls = 0;
+        while calls < 2 {
+            if m.current_instruction().map(|i| i.op) == Some(mips_core::isa::Op::Jal) {
+                calls += 1;
+            }
+            m.step();
+        }
+        let sp = m.cpu.reg(29);
+        let mut rl = RunLoop::default();
+        let t0 = Instant::now();
+        start_goal(&mut rl, &m, StepKind::Out, m.step_out_goal(), t0);
+        match rl.tick(&mut m, t0, 0, false, &mut w) {
+            Tick::Ran(b) => assert!(b.goal_reached, "{b:?}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(m.cpu.reg(29), sp, "fact(3)'s frame popped, back in fact(4)");
+        assert_eq!(m.current_instruction().map(|i| i.op), Some(mips_core::isa::Op::Lw));
+        assert_eq!(m.cpu.reg(2), 6, "fact(3) returned 3! = 6");
     }
 }

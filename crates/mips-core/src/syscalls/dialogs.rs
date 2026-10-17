@@ -9,7 +9,9 @@
 //! registers. A response of an unexpected kind counts as "Cancel".
 
 use super::memio::{self, check_store, store_error};
-use super::text::{bytes_to_text, java_double_string, java_float_string, parse_f32, parse_f64, parse_int, utf8_prefix};
+use super::text::{
+    bytes_to_text, java_double_string, java_float_string, parse_dialog_int, parse_f32, parse_f64, text_to_bytes,
+};
 use super::{A0, A1, A2, SysResult, SyscallOutcome};
 use crate::history::StepRecord;
 use crate::io::{ConfirmChoice, DialogResponse, IoRequest, MessageKind};
@@ -74,12 +76,15 @@ pub fn confirm(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
 
 /// Syscall 51: ask for an integer; `$a0` = value, `$a1` = status
 /// (0 OK, -1 unparsable, -2 cancel, -3 empty). `$a0` is 0 unless OK.
+/// The answer is parsed like Java's `Integer.parseInt` (as MARS does): a
+/// decimal number with an optional sign and nothing else, so `" 42 "` and
+/// `"0x1F"` give -1 ([`parse_dialog_int`]).
 pub fn input_int(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
     let message = message(m, "InputDialogInt")?;
     let Some(response) = m.dialog_response.take() else {
         return Ok(SyscallOutcome::NeedsInput(IoRequest::InputInt { message }));
     };
-    let (value, status) = parse_answer(response, parse_int);
+    let (value, status) = parse_answer(response, parse_dialog_int);
     m.cpu.set_reg(A0, value as u32);
     m.cpu.set_reg(A1, status as u32);
     Ok(SyscallOutcome::Continue)
@@ -112,7 +117,8 @@ pub fn input_double(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
 /// Syscall 54: ask for a string, stored with a NUL (no newline) in the buffer
 /// at `$a1` of size `$a2`; `$a1` = status (0 OK, -2 cancel, -3 empty,
 /// -4 too long: truncated to `$a2`-1 bytes). On cancel or empty input the
-/// buffer is left unchanged.
+/// buffer is left unchanged. Each character is stored as one Latin-1 byte
+/// (`'?'` above U+00FF).
 pub fn input_string(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
     let message = message(m, "InputDialogString")?;
     let buf = m.cpu.reg(A1);
@@ -130,12 +136,14 @@ pub fn input_string(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
         Some(text) => {
             // Checked before subtracting: `max - 1` overflows for i32::MIN.
             let room = if max >= 1 { (max - 1) as usize } else { 0 };
+            let mut bytes = text_to_bytes(&text);
+            let too_long = bytes.len() > room;
             if max >= 1 {
-                let mut bytes = utf8_prefix(&text, room).to_vec();
+                bytes.truncate(room);
                 bytes.push(0);
                 memio::write_bytes(m, "InputDialogString", buf, &bytes)?;
             }
-            if text.len() > room { status::TOO_LONG } else { status::OK }
+            if too_long { status::TOO_LONG } else { status::OK }
         }
     };
     m.cpu.set_reg(A1, status as u32);

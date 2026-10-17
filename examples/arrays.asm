@@ -16,7 +16,10 @@
 #      first ten words are the array. Run, and watch "Reversed" rewrite them
 #      (recently written bytes are highlighted).
 #    * Hover a word in the Memory tab to see it as signed, unsigned and hex.
-#    * The Labels tab shows where "numbers" and "matrix" were placed.
+#    * The Labels & Variables tab shows where "numbers" and "matrix" were
+#      placed and their current values: once the reversal loop has run, the
+#      ten numbers of "numbers" are listed in the opposite order. Step Over
+#      (F10) on a "jal print_labeled" runs that whole call as one step.
 #
 #  Settings: defaults.
 # =============================================================================

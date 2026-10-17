@@ -18,6 +18,9 @@
 #    * Switch the Memory tab to its stack view while inside sum_of_squares to
 #      see the saved $ra, $s0 and $s1 at $sp+0, $sp+4 and $sp+8.
 #    * Step back (F8) over a "jr $ra" to return into the function again.
+#    * Step Over (F10) on a "jal" in main runs the whole call at once and
+#      stops on the next line of main; Step Out (F11) inside a function runs
+#      to its "jr $ra" and stops in the caller, just after the "jal".
 #
 #  Settings: defaults.
 # =============================================================================

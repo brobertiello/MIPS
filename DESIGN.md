@@ -81,7 +81,16 @@ crates/mips-gui/
      GUI / CLI ◄── Machine { cpu, mem(+devices), console, input, sys, files,
                              history, trace, stats, status, breakpoints, events }
                      step()/run()/step_back()/push_input()/respond_dialog()
+                     step_over_goal()/step_out_goal()/goal_reached()/is_executable()
 ```
+
+**Messages for students.** Every message the engine produces for the
+program's user (runtime errors, halt messages, `MachineEvent::Info` notes,
+syscall errors) is shown by both front ends, so it never names a GUI menu
+path such as "Settings > Self-modifying code": it names the setting or the
+fix instead ("turn on self-modifying code"), and the CLI's help maps settings
+to flags. Front ends may add their own hints (GUI tooltips, CLI help) that
+name their own menus or flags.
 
 * `isa` — instruction table `OPS` (real instructions only), `encode`, `decode`,
   `disassemble`, `field_layout`, register names. **Done.**
@@ -141,6 +150,10 @@ Entry = `Program::entry_point(config.start_at_main)`.
   self-modifying code is on and its memory page is mapped (in any segment; a
   zero word executes as `nop`), except that an all-zero word at the end of the
   user text counts as never written, so execution still drops off the end.
+  `Machine::is_executable(addr)` (machine/goals.rs) implements this rule and
+  is the single source of truth: fetch uses it, and so do the GUI's status
+  bar and Instruction Inspector when they tell whether the next step will
+  execute the word at the PC (alignment and range faults are separate).
   Instructions come from a decode cache that is refreshed when memory is
   edited from outside (debugger pokes) and when step-back restores code bytes.
 * If not executable: if PC equals the end of the user text (one past the last
@@ -252,7 +265,19 @@ returns `ExceptionTaken(Interrupt)`. Without a handler interrupts are ignored.
   use, else from the clock, so unseeded runs differ), `files.close_all()`,
   clear console, input, history, trace, stats, `last_writes` and
   `dialog_response`; status `Ready`. Breakpoints are kept (those no longer on
-  an instruction are dropped). `delay_slots`/`start_at_main` take effect here.
+  an instruction are dropped). `delay_slots`/`start_at_main`/`program_args`
+  take effect here.
+* **Program arguments** (MARS-compatible; `MachineConfig::program_args`):
+  when non-empty, `load()`/`reset()` copy the strings (Latin-1 bytes, each
+  NUL-terminated, in order) just below the initial stack pointer, then the
+  NULL-terminated argv pointer array (word-aligned) below them, preceded by a
+  word holding argc (as MARS and SPIM do); `$sp` points at the argc word and
+  is 8-byte aligned, `$a0 = argc`, `$a1 = argv` (`$sp + 4`). The whole area
+  is above the program's own stack. Without arguments `$a0`/`$a1` are 0 and
+  `$sp = 0x7fffeffc` as usual. These writes bypass the undo journal, like the
+  program image. GUI: the "Program arguments" field of the Settings window
+  (split like a shell command line: spaces separate, quotes group); CLI:
+  everything after `--` (§10).
 * `step()`: if not `Ready` → `NotRunnable`. Otherwise: snapshot a
   `StepRecord { cpu, stats, status }`, `mem.begin_log()`, tick devices,
   check interrupts, fetch/decode/execute, `mem.end_log()` into the record,
@@ -282,6 +307,23 @@ returns `ExceptionTaken(Interrupt)`. Without a handler interrupts are ignored.
 * `run(n)`: repeat `step()` up to `n` times; before each step except the
   first, stop with `Breakpoint(pc)` if `pc` has a breakpoint. Return the first
   non-`Executed`/`ExceptionTaken` outcome mapped to `RunOutcome`.
+* **Step Over / Step Out** (machine/goals.rs). `step_over_goal() ->
+  Option<Goal>`: when the instruction at the PC is a call (any linking
+  instruction: `jal`, `jalr`, `bal`/`bgezal`/`bltzal`) it returns
+  `Goal::Return { addr: pc + 4 (pc + 8 with delay slots), sp: $sp }`, else
+  `None` and Step Over is a plain `step()`. `step_out_goal() -> Goal` is
+  `Goal::Out { depth: 0 }`. A front end calls `goal_reached(&mut goal)`
+  before executing each instruction (exactly once per instruction) and stops
+  *before* that instruction when it returns true. `Return` is reached when
+  `pc == addr`, not in a delay slot, and `$sp >= sp` (a deeper recursive
+  activation returning to the same address has a smaller `$sp` and does not
+  stop). `Out` counts linking instructions (+1) and `jr $ra` (−1); the
+  `jr $ra` at depth 0 turns it into a `Return` goal for its target, so
+  execution stops in the caller just after the call, with the frame popped
+  (in `main`, which no call entered, Step Out runs on like Run). Breakpoints
+  still stop these commands (checked as in `run`, before every instruction
+  except the first), and so do halts and input waits; the GUI binds them to
+  F10 (Step Over) and F11 (Step Out).
 * `push_input(text)`: append to `input`; if waiting on a console read, become
   `Ready`. `respond_dialog(r)`: store in `dialog_response`, become `Ready`.
   `end_input()`: `files.set_stdin_eof(true)` (no more input will arrive, see
@@ -309,9 +351,12 @@ a bad statement), sorted by location, each with line and (when possible) column.
 * Labels: `name:` (identifier `[A-Za-z_.$][A-Za-z0-9_.$]*`, case-sensitive),
   several per line allowed, may stand alone on a line. A label may start with
   `$` if it is not a register name (operands then refer to it by that name).
-  A label may not be a register, an instruction/pseudo mnemonic (compared
-  case-insensitively, so `Add:` is rejected too), a directive or an `.eqv`
-  name. Duplicates → error.
+  A label may not be a register name ("'$t0' is a register name and can't be
+  used as a label"), a directive or an `.eqv` name. As in MARS, a label may be
+  named after an instruction or pseudo-instruction mnemonic in any case
+  (`b:`, `B:`, `abs:`, `div:`, `A:`): the `:` makes it a label, and operands
+  refer to it by that name (`b b` branches to the label `b`). Duplicates →
+  error.
 * Like MARS, commas between operands may be omitted where unambiguous
   (`add $t0 $t1 $t2`, `.word 1 2 3`). A `+`/`-` written against a number but
   separated by whitespace from a preceding literal starts a new value
@@ -322,6 +367,10 @@ a bad statement), sorted by location, each with line and (when possible) column.
 * Integers: decimal, `0x` hex, `0b` binary, leading `-`/`+`; character
   literals `'a'`, `'\n'`, `'\t'`, `'\r'`, `'\0'`, `'\\'`, `'\''`, `'"'`.
   Hex literals up to `0xffffffff` are accepted where 32-bit values are.
+* **Characters are bytes in Latin-1**, as in MARS: a character literal is
+  its code 0..255 (`'é'` = 233) and `.ascii`/`.asciiz` store one byte per
+  character. A character above U+00FF in a string or character literal is an
+  assembly error. (Run-time text follows the same rule, §6.2.)
 * Floats (`.float`, `.double`, `li.s`, `li.d`): `1.5`, `-2.0e-3`, `3`, `inf`, `nan`.
   A literal outside the single (`.float`, `li.s`) or double (`.double`,
   `li.d`) range is an error; only `inf`/`-inf` give Infinity.
@@ -330,6 +379,14 @@ a bad statement), sorted by location, each with line and (when possible) column.
   over integers, char literals, `.eqv` names, and labels (labels evaluate to
   their address in pass 2). Any operand that mentions a label is sized with
   the long (full 32-bit) expansion in pass 1.
+* **A label is an address, not an integer immediate.** Where an instruction
+  expects an integer immediate (`li $t1, len`, `addi $t2, $zero, label`,
+  `ori … label`, and the extended forms of §5.5), an expression whose value
+  is an address is an error: "'len' is a label (an address): use la to load
+  its address, or lw to load the word stored there". A difference of two
+  labels (`end - start`) is a constant and stays allowed. Labels remain
+  valid where an address is meant: `la`, load/store address operands, branch
+  and jump targets, and data directives (`.word label`).
 
 ### 5.2 Directives
 | Directive | Meaning |
@@ -469,7 +526,21 @@ one `TextEntry` per word with `source` = the statement text (labels and
 comment removed, whitespace collapsed, operands separated by `", "`, after
 `.eqv`/macro substitution) and `expansion_index/len`; `data` chunks;
 `symbols` sorted by address then name (labels only, including `.extern`);
-`diagnostics` = warnings.
+`data_items` (below); `diagnostics` = warnings.
+
+`data_items`: one `DataItem { addr, kind: DataKind, size, labels, loc }` per
+data declaration in `.data`/`.kdata`/`.extern`, sorted by address: every
+`.byte`, `.half`, `.word`, `.float`, `.double`, `.ascii`, `.asciiz`
+(`.asciz`), `.space` and `.extern` statement. `addr` is after automatic
+alignment, `size` the bytes the statement occupies (for `.asciiz` including
+every NUL; for `.space`/`.extern` the reserved bytes, which have no `data`
+chunk), `labels` the labels bound to `addr` by this declaration (possibly
+none), `loc` the statement's location. `Program::data_item_at(addr)` finds
+the declaration containing an address, and `Program::data_ranges()` returns
+the merged `[start, end)` ranges covered by declarations and data chunks
+(initialised data *and* `.space`/`.extern` areas). Views that show variables
+"as declared" (the GUI's Labels & Variables panel, §9.3) and data exports
+(§9.1) are built on these, reading the *current* bytes from memory.
 
 `assemble(src, opts)` returns the `Program` or every diagnostic (errors and
 warnings, sorted by location). `assemble_report(src, opts)` returns an
@@ -528,6 +599,7 @@ needs input must return `NeedsInput(req)` **before changing anything**.
 | 56–59 | MessageDialogInt/Float/Double/String | `$a0` msg + value in `$a1` (int) / `$f12` (float) / `$f12` (double) / `$a1` (string address) |
 
 Anything else → error "invalid or unimplemented syscall service N".
+Text services follow §6.2 (Latin-1 bytes).
 Random generators: one per id, independent, a bit-exact `java.util.Random`
 (48-bit LCG) so a program seeded with syscall 40 prints the same numbers as
 in MARS. An unseeded generator is seeded on first use from
@@ -576,6 +648,22 @@ zero-length answer only; an answer of blanks gives −1.
 * The undo record of a display write stores only the display length (or the
   old buffer on a form feed / trim), never a copy of the whole text.
 
+### 6.2 Text encoding and the console
+* **Latin-1.** Characters are bytes, as in MARS (§5.1). `print_string` (4),
+  `print_char` (11), `write` (15) to fd 1–2 and the dialog services decode
+  each byte as one Latin-1 character (byte 0xe9 shows `é`). Console input
+  consumed by `read_string` (8), `read_char` (12) and `read` (14) on fd 0,
+  and the answer of InputDialogString (54), is encoded to Latin-1, one byte
+  per character; a character above U+00FF becomes `'?'` (63). Program
+  arguments are stored the same way (§4.7). Files are read and written as
+  raw bytes.
+* **Console retention.** `io::Console` keeps at most 4 MiB of text; when
+  more is written the oldest text is dropped (`dropped_bytes() -> usize`
+  says how much). `Console::len()` and `truncate()` work on the *logical*
+  length (dropped + retained), so undo (which restores a length) stays exact;
+  truncating below the dropped point clears the retained text. Front ends
+  show a note "N earlier bytes not shown" above the retained text.
+
 ---
 
 ## 7. Docs (DOCS agent)
@@ -590,14 +678,23 @@ Fill every function in `docs/mod.rs`. Required coverage (unit-test it):
 * `directive_docs()`: every directive in §5.2.
 * `syscall_docs()`: every service in §6.
 * `gpr_docs()` (32 GPRs + hi, lo, pc), `fpr_docs()`, `cp0_docs()` with bit layouts.
+* `gpr_docs()` etc. give each register's conventional use; `preserved` is
+  true when the value survives a call, and `RegisterDoc::convention()` is
+  `Some(true)` (callee-saved), `Some(false)` (caller-saved) or `None` for
+  registers outside the convention (`$zero`, `$k0`, `$k1`, `pc`, CP0): views
+  show no "preserved" verdict for `None`.
 * `topics()`: at least these ids, written for beginners with examples:
   `getting-started` (using this simulator: edit, assemble F3, run F5, step F7,
-  step back F8, breakpoints F9, panels), `program-structure`,
+  Step Over F10, Step Out F11, step back F8, breakpoints F9, panels including
+  Labels & Variables, program arguments), `program-structure`,
   `registers-and-conventions`, `memory-layout`, `instruction-formats`,
   `number-representation`, `pseudo-instructions`, `branches-and-loops`,
   `functions-and-the-stack`, `arrays-and-strings`, `syscalls-and-io`,
   `floating-point`, `exceptions-and-interrupts`, `memory-mapped-io`,
-  `pipelining`, `delay-slots`, `macros-and-eqv`, `debugging-tips`.
+  `pipelining`, `delay-slots`, `macros-and-eqv`, `debugging-tips` (Step
+  Over/Step Out, Labels & Variables, program arguments, the assembler
+  messages students meet). Menu paths in topics are bold and must exist
+  (`MENU_PATHS` in the docs tests is a snapshot of the menus).
 
 ---
 
@@ -641,25 +738,44 @@ and statistics, with toggles for forwarding and branch stage
 Single window, IDE-style, built with egui + egui_dock (tabs can be dragged,
 split, undocked). Default layout (`app::default_layout`): left = Editor |
 Text Segment, below it Console | Messages | Pipeline; right = Registers, then
-Memory | Labels, then Instruction Inspector | Reference | Bitmap Display |
-Keyboard & Display.
+Memory | Labels & Variables, then Instruction Inspector | Reference | Bitmap
+Display | Keyboard & Display.
 
 ### 9.1 Shell (SHELL agent): app.rs, settings.rs, new files (e.g. `toolbar.rs`, `dialogs.rs`, `export.rs`, `settings_ui.rs`)
 * **Menu bar**: File (New, Open…, Open Recent ▸, Examples ▸ by category,
   Save, Save As…, Export ▸ [text segment as hex / binary text / raw bytes,
-  data segment dump, listing], Exit); Edit (Undo/Redo via editor, Find,
-  Replace, Go to line); Run (Assemble F3, Run/Continue F5, Pause F6, Step F7,
-  Step Back F8, Toggle Breakpoint F9, Run to Cursor, Reset F12, Clear All
-  Breakpoints); View (toggle/focus each panel, Reset layout, theme, font size
-  +/−); Settings (opens settings window); Help (Getting started, Reference,
-  Keyboard shortcuts, About).
-* **Toolbar** under the menu: Assemble, Run, Pause, Step, Step Back, Reset,
-  speed control (presets 1, 2, 5, 10, 30, 100, 1 000, 10 000 instr/s, Max),
-  delay-slot indicator/toggle, current status chip.
+  data segment dump, listing, Memory range…, Registers…], Exit); Edit
+  (Undo/Redo via editor, Find, Replace, Go to line); Run (Assemble F3,
+  Run/Continue F5, Pause F6, Step F7, Step Over F10, Step Out F11, Step Back
+  F8, Reset F12, Toggle Breakpoint F9, Run to Cursor, Breakpoints…, Clear All
+  Breakpoints, Speed ▸); View (toggle/focus each panel, Statistics…, Reset
+  layout, theme, font size +/−); Settings (common toggles, All settings…);
+  Help (Getting started, Reference, Keyboard shortcuts, About).
+  * Run ▸ Breakpoints… opens a window listing every breakpoint (address,
+    label, source line) with go-to and remove.
+  * View ▸ Statistics… opens a window with the instruction counts of
+    `machine.stats` by category, with percentages, and the pipeline model's
+    cycles per instruction.
+  * Data exports (data segment dump) cover `Program::data_ranges()` (plus
+    the heap allocated with sbrk and the stack in use) and read the
+    *current* bytes from memory, so `.space` buffers and values written at
+    run time are included; Export ▸ Memory range… saves any address range
+    (bounds given as addresses, labels or registers; prefilled with the rows
+    the Memory panel shows) as a hex + ASCII dump, words or raw bytes, and
+    Export ▸ Registers… the current value of every register. The state
+    exports need an assembled program.
+* **Toolbar** under the menu: Assemble, Run, Pause, Step, Step Over, Step
+  Out, Step Back, Reset, speed control (presets 1, 2, 5, 10, 30, 100, 1 000,
+  10 000 instr/s, Max), delay-slot indicator/toggle, breakpoint counter
+  (click → Breakpoints window), current status chip.
 * **Status bar**: status (Idle / Ready / Running / Paused at breakpoint /
   Waiting for input / Finished (exit code) / Error) colour-coded, PC, current
-  instruction (disassembled), instruction count, history depth, file name +
-  modified marker, cursor line:col if available.
+  instruction (disassembled; whether the PC holds something the CPU will
+  execute is decided by `Machine::is_executable`, §4.2), instruction count,
+  history depth, file name + modified marker, cursor line:col if available.
+* **Step Over / Step Out** (F10 / F11) use the goals of §4.7: the run loop
+  checks `goal_reached` before each instruction and breakpoints as Run does;
+  Step Over on a non-call is a plain Step.
 * **Run loop**: runs on the UI thread. Max speed: `run(10_000)` repeatedly for
   ≈12 ms per frame then `request_repaint()`. Slower speeds: accumulate
   `dt × speed` and step that many, `request_repaint_after`. Handle
@@ -684,12 +800,15 @@ Keyboard & Display.
 * **Syscall dialogs** (50–59): modal windows for `IoRequest` dialog kinds;
   answer with `machine.respond_dialog`.
 * **Settings window**: machine (delay slots, start at main, self-modifying
-  code, history limit, file I/O), assembler (allow pseudo), editor (font
-  sizes, tab width, line numbers), display (theme, register names, change
-  highlighting).
+  code, history limit, file I/O, **Program arguments**: a one-line field
+  split like a shell command line, spaces separate and quotes group, stored
+  in `MachineConfig::program_args` and passed at the next assemble/reset,
+  §4.7), assembler (allow pseudo), editor (font sizes, tab width, line
+  numbers), display (theme, register names, change highlighting).
 * **Welcome window** on first run with quick-start tips (toggle in settings).
-* Keyboard shortcuts as listed above plus Ctrl+N/O/S, Ctrl+Shift+S, Ctrl+F,
-  Ctrl+H, Ctrl+G, Ctrl+/ (toggle comment, handled by the editor).
+* Keyboard shortcuts as listed above (F3, F5–F12) plus Ctrl+N/O/S,
+  Ctrl+Shift+S, Ctrl+F, Ctrl+H, Ctrl+G, Ctrl+/ (toggle comment, handled by
+  the editor).
 * Apply theme and font sizes (body + monospace) to the egui style.
 
 ### 9.2 Editor & Messages (EDITOR agent)
@@ -730,11 +849,22 @@ Keyboard & Display.
   diagram from `isa::field_layout` (name, bit range, binary, value, meaning),
   docs summary + `render_operation`, live operand values from the registers,
   branch target and whether it would be taken now, memory address for
-  loads/stores. Plus a **decoder playground**: type a hex word → decode, or
-  type one assembly line → assemble (via `assemble` in a scratch program) and
-  show its encoding(s).
-* Labels: filterable table of symbols (name, address, segment, global,
-  line); click → `ShowInText` / `ShowInMemory` by segment; double-click → `GotoSource`.
+  loads/stores. Whether the word at the PC will execute (or the next step
+  halts with "dropped off the end" / "attempt to execute non-instruction")
+  comes from `Machine::is_executable` (§4.2). Plus a **decoder playground**:
+  type a hex word → decode, or type one assembly line → assemble (via
+  `assemble` in a scratch program) and show its encoding(s); and a **Number
+  converter** mode that shows a typed number in the other bases (decimal,
+  hexadecimal, binary).
+* **Labels & Variables** (tab title; `Tab::Symbols`): filterable table of
+  symbols (name, address, segment, global, line); click → `ShowInText` /
+  `ShowInMemory` by segment; double-click → `GotoSource`. Every data label
+  also shows its declaration from `Program::data_items` (§5.6): the declared
+  type (`.word`, `.asciiz`, `.double`, `.space`, …) and the **current**
+  value(s) read from live memory, decoded in readable form the way they were
+  declared: integers for `.byte`/`.half`/`.word`, floats for `.float`,
+  doubles for `.double`, text (Latin-1, §6.2) for `.ascii`/`.asciiz`, and
+  characters where useful. Values follow the program while it runs.
 
 ### 9.4 Registers & Memory (STATE agent)
 * Registers: tabs **Integer** (32 GPRs: number, name, value; plus PC, HI, LO),
@@ -765,8 +895,11 @@ Keyboard & Display.
   scroll), an input line (enabled when a program is loaded; Enter →
   `SubmitInput`; shows `IoRequest::prompt()` and validates ints/floats when the
   machine waits on `ReadInt`/`ReadFloat`/`ReadDouble`; in `ReadChar` mode a
-  single key submits), "Clear" and "Copy" buttons, a footer showing halt
-  status.
+  single key submits), "Clear", "Copy", "Save…" (write the console text to
+  a file) and "Load input…" (read a text file and hand its text to the
+  program as console input) buttons, a footer showing halt status. When
+  the console has dropped old text (§6.2) a note "N earlier bytes not shown"
+  heads the output.
 * Bitmap display: MARS-style; settings `settings.bitmap` (unit size, display
   size, base address presets: static data `0x10010000`, `$gp` `0x10008000`,
   heap `0x10040000`, MMIO `0xffff0000`, custom); each unit = word
@@ -796,17 +929,26 @@ Keyboard & Display.
   non-interactive example and compare console output (feed input where
   needed), plus focused semantic tests (each instruction category, pseudo
   expansions, exceptions/handlers, delay slots, undo round-trips: run N
-  steps, step back N, state equals the initial state).
+  steps, step back N, state equals the initial state). Hints in the example
+  headers are tested against the simulator (breakpoint lines, renamed macro
+  labels, Step Over/Step Out behaviour, dialog status messages).
 * `mips-cli`: `mips-cli run <file.asm> [--delay-slots] [--no-main]
   [--max-steps N (default 50_000_000)] [--input TEXT | --input-file PATH]
-  [--seed N] [--regs] [--stats] [--trace] [--self-modifying] [--no-pseudo]
-  [--no-echo] [-q|--quiet]`; console output to stdout, input from
-  `--input`/`--input-file` or stdin, dialogs on stdin/stderr; exit code =
-  program exit code, 2 assembly error, 3 runtime error, 4 step limit (64
-  usage, 66 unreadable file, 74 I/O error). Input is handed to the machine one
-  line at a time (CRLF → LF; a final line without newline gets one); consumed
-  input is echoed into the transcript unless stdin is a terminal or
-  `--no-echo` is given. When the input is exhausted
+  [--keys TEXT] [--seed N] [--regs] [--stats] [--trace] [--self-modifying]
+  [--no-pseudo] [--no-echo] [-q|--quiet] [-- ARG...]`; console output to
+  stdout, input from `--input`/`--input-file` or stdin, dialogs on
+  stdin/stderr; exit code = program exit code, 2 assembly error, 3 runtime
+  error, 4 step limit (64 usage, 66 unreadable file, 74 I/O error).
+  Everything after `--` is passed to the program as its arguments
+  (`MachineConfig::program_args`, §4.7), uninterpreted.
+  `--keys TEXT` (escapes `\n`, `\t`, `\\`) queues those keys into the
+  keyboard device (§6.1) at the start, as if typed in the Keyboard & Display
+  panel. Text the program writes to the MMIO display (`0xffff000c`) is
+  streamed to stdout as it appears, in order with the console output.
+  Input is handed to the machine one line at a time (CRLF → LF; a final line
+  without newline gets one); consumed input is echoed into the transcript
+  unless it is typed live at a terminal (no `--input`/`--input-file` and
+  stdin is a terminal) or `--no-echo` is given. When the input is exhausted
   the CLI calls `machine.end_input()` (§6 "End of input"), so reads see end of
   input instead of blocking. Undo history is off (`history_limit: 0`).
   `mips-cli asm <file.asm> [--format hex|bin|listing] [--delay-slots]

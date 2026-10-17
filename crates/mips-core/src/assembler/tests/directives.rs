@@ -4,7 +4,7 @@
 use super::{asm, asm_with, data_at, dis, errs_with, messages, sym, words};
 use crate::assembler::AsmOptions;
 use crate::layout::{EXCEPTION_HANDLER, KDATA_BASE, KTEXT_BASE};
-use crate::program::{Severity, SourceLoc};
+use crate::program::{DataKind, Severity, SourceLoc};
 use std::path::{Path, PathBuf};
 
 #[test]
@@ -22,6 +22,61 @@ fn data_layout_and_automatic_alignment() {
     assert_eq!(p.data.len(), 1);
     assert_eq!(p.data[0].addr, 0x1001_0000);
     assert_eq!(p.data_size(), 32);
+}
+
+#[test]
+fn data_declarations_are_recorded() {
+    let src = "
+        .extern counter 6
+        .data
+nums:   .word 1, 2, 3
+        .byte 'a'
+arr:
+first:  .half 7:3
+pi:     .float 3.14
+e:      .double 2.71, 1.0
+s:      .ascii \"ab\"
+z:      .asciiz \"hi\", \"x\"
+buf:    .space 10
+none:   .space 0
+        .align 2
+w:      .word nums
+        .text
+code:   .word 0x00000000
+        .kdata
+k:      .word 5
+";
+    let p = asm(src);
+    let items: Vec<(u32, DataKind, u32, Vec<&str>, u32)> = p
+        .data_items
+        .iter()
+        .map(|d| (d.addr, d.kind, d.size, d.labels.iter().map(String::as_str).collect(), d.loc.line))
+        .collect();
+    let d = 0x1001_0000;
+    assert_eq!(
+        items,
+        [
+            (0x1000_0000, DataKind::Extern, 6, vec!["counter"], 2),
+            (d, DataKind::Word, 12, vec!["nums"], 4),
+            (d + 12, DataKind::Byte, 1, vec![], 5),
+            (d + 14, DataKind::Half, 6, vec!["arr", "first"], 7),
+            (d + 20, DataKind::Float, 4, vec!["pi"], 8),
+            (d + 24, DataKind::Double, 16, vec!["e"], 9),
+            (d + 40, DataKind::Ascii, 2, vec!["s"], 10),
+            (d + 42, DataKind::Asciiz, 5, vec!["z"], 11),
+            (d + 47, DataKind::Space, 10, vec!["buf"], 12),
+            (d + 57, DataKind::Space, 0, vec!["none"], 13),
+            (d + 60, DataKind::Word, 4, vec!["w"], 15),
+            (KDATA_BASE, DataKind::Word, 4, vec!["k"], 19),
+        ]
+    );
+    // `.word` in .text is code, not a variable.
+    assert!(p.data_items.iter().all(|i| i.labels != ["code"]));
+    assert_eq!(p.data_items[3].count(), 3);
+    assert_eq!(p.data_item_at(d + 50).map(|i| i.kind), Some(DataKind::Space));
+    assert_eq!(p.data_item_at(d + 13), None, "alignment padding");
+    // Data ranges cover the .space and .extern areas too.
+    assert_eq!(p.data_ranges(), [(0x1000_0000, 0x1000_0006), (d, d + 64), (KDATA_BASE, KDATA_BASE + 4)]);
 }
 
 #[test]
@@ -87,9 +142,12 @@ fn strings_and_escapes() {
     assert_eq!(sym(&p, "u"), 0x1001_0006);
     let expected = b"q\n\t\r\\\"'\0A#not a comment\0";
     assert_eq!(data_at(&p, 0x1001_0006, expected.len()), expected);
-    // UTF-8 text is stored as its bytes.
-    let p = asm(".data\n.asciiz \"é\"");
-    assert_eq!(data_at(&p, 0x1001_0000, 3), [0xc3, 0xa9, 0]);
+    // Characters are single Latin-1 bytes, as in MARS: 'é' is the same byte
+    // in a string and as a character literal, and "café" is 4 bytes long.
+    let p = asm(".data\ns: .asciiz \"café\"\nc: .byte 'é'");
+    assert_eq!(data_at(&p, 0x1001_0000, 6), [b'c', b'a', b'f', 0xe9, 0, 0xe9]);
+    assert_eq!(sym(&p, "c"), 0x1001_0005);
+    assert!(messages(".data\n.asciiz \"→\"")[0].contains("only characters up to U+00FF are allowed"));
 }
 
 #[test]
@@ -244,14 +302,32 @@ fn comma_less_lists_with_signed_numbers() {
     assert_eq!(data_at(&p, sym(&p, "c"), 5), [3, 0xf9, 12, b'a', 0xff]);
     let f = sym(&p, "f");
     assert_eq!(data_at(&p, f, 8), [1.5f32.to_le_bytes(), (-2.5f32).to_le_bytes()].concat());
-    // ...while these stay expressions.
-    let p = asm(".data\na: .word 1 - 2\nb2: .word 1-2\nc: .word c -4\nd: .word (1) -2\ne: .word 5 - 2 -1");
+    // ...while these stay expressions: after a binary operator a signed
+    // number ends the expression, and with commas nothing is split.
+    let p = asm(
+        ".data\na: .word 1 - 2\nb2: .word 1-2\nc: .word c -4\nd: .word (1) -2\ne: .word 5 - 2 -1\nf: .word 10 * 2 -1\n\
+         g: .word 'z' - 'a' +1\nh: .word 1, 10 -1\ni: .word 0",
+    );
     assert_eq!(data_at(&p, sym(&p, "a"), 4), (-1i32).to_le_bytes());
     assert_eq!(data_at(&p, sym(&p, "b2"), 4), (-1i32).to_le_bytes());
     assert_eq!(data_at(&p, sym(&p, "c"), 4), (sym(&p, "c") - 4).to_le_bytes());
     assert_eq!(data_at(&p, sym(&p, "d"), 4), (-1i32).to_le_bytes());
-    assert_eq!(sym(&p, "e") - sym(&p, "d"), 4);
-    assert_eq!(data_at(&p, sym(&p, "e"), 8), [3u32.to_le_bytes(), (-1i32).to_le_bytes()].concat());
+    for (label, value) in [("e", 2u32), ("f", 19), ("g", 26)] {
+        assert_eq!(data_at(&p, sym(&p, label), 4), value.to_le_bytes(), "{label}");
+    }
+    assert_eq!(sym(&p, "f") - sym(&p, "e"), 4);
+    assert_eq!(data_at(&p, sym(&p, "h"), 8), [1u32.to_le_bytes(), 9u32.to_le_bytes()].concat());
+    assert_eq!(sym(&p, "i") - sym(&p, "h"), 8);
+    // Instruction operands too (as in `sw $ra, FRAME -4($sp)`).
+    assert_eq!(
+        words(".eqv FRAME 32\nsw $ra, FRAME -4($sp)\nlw $t0, 8 -4($sp)\nli $t0, 'z' - 'a' +1"),
+        words("sw $ra, 28($sp)\nlw $t0, 4($sp)\nli $t0, 26")
+    );
+    // `.eqv` substitutes text, as in MARS: `SIZE -1` reads like `10 -1`, two values.
+    let p = asm(".eqv SIZE 10\n.data\na: .word SIZE -1\nb: .word (SIZE) -1\nc: .word SIZE - 1");
+    assert_eq!(data_at(&p, sym(&p, "a"), 8), [10u32.to_le_bytes(), (-1i32).to_le_bytes()].concat());
+    assert_eq!(data_at(&p, sym(&p, "b"), 4), 9u32.to_le_bytes());
+    assert_eq!(data_at(&p, sym(&p, "c"), 4), 9u32.to_le_bytes());
 }
 
 #[test]
@@ -314,6 +390,29 @@ fn include_files() {
     assert_eq!(d.len(), 1);
     assert_eq!(d[0].loc, SourceLoc::new(1, 2));
     assert_eq!(d[0].column, Some(1));
+    // File names may use any character (strings themselves hold Latin-1 bytes).
+    write(&dir, "café.asm", "nop\n");
+    write(&dir, "日本.asm", "nop\nnop\n");
+    let p = asm_with(".include \"café.asm\"\n.include \"日本.asm\"", &opts);
+    assert_eq!(p.text.len(), 3);
+    assert_eq!(p.files[2].name, "日本.asm");
+    // An included UTF-16 file is one error, in that file.
+    let utf16: Vec<u8> = [0xff, 0xfe].into_iter().chain("nop\r\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    std::fs::write(dir.join("wide.asm"), utf16).unwrap();
+    let d = errs_with("nop\n.include \"wide.asm\"", &opts);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].message, "this file looks like UTF-16 text; save it as UTF-8 or ASCII");
+    assert_eq!(d[0].loc, SourceLoc::new(1, 1));
+    // Other bytes that are not UTF-8 are replaced, with a warning.
+    std::fs::write(dir.join("latin1.asm"), b"# caf\xe9\nnop\n").unwrap();
+    let p = asm_with(".include \"latin1.asm\"", &opts);
+    assert_eq!(p.text.len(), 1);
+    assert_eq!(p.diagnostics.len(), 1, "{:?}", p.diagnostics);
+    assert_eq!(p.diagnostics[0].severity, Severity::Warning);
+    assert_eq!(
+        p.diagnostics[0].message,
+        "'latin1.asm' is not valid UTF-8 text; unreadable bytes were replaced (save it as UTF-8)"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

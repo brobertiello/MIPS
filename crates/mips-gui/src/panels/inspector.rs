@@ -5,9 +5,12 @@
 //! hex, binary, disassembly, source line, format, a coloured bit-field
 //! diagram, the reference description, and what it would do with the current
 //! registers (operand values, memory address, branch decision, targets).
-//! A decoder playground decodes any typed word or assembles a single line.
+//! A decoder playground decodes any typed word or assembles a single line,
+//! and a number converter shows any value in every representation
+//! (two's complement, hex, binary, characters, IEEE-754 single and double).
 
 mod analysis;
+mod converter;
 mod fields;
 mod playground;
 
@@ -30,6 +33,8 @@ enum Mode {
     Instruction,
     /// Decode / assemble arbitrary input.
     Playground,
+    /// Convert a number between representations.
+    Converter,
 }
 
 /// The Instruction Inspector panel.
@@ -43,6 +48,7 @@ pub struct InspectorPanel {
     /// Error from the address box.
     note: Option<String>,
     playground: playground::Playground,
+    converter: converter::Converter,
 }
 
 impl Default for InspectorPanel {
@@ -60,6 +66,7 @@ impl InspectorPanel {
             addr_input: String::new(),
             note: None,
             playground: playground::Playground::default(),
+            converter: converter::Converter::default(),
         }
     }
 
@@ -84,12 +91,17 @@ impl InspectorPanel {
                     self.playground.ui(ui, cx.settings, &pal);
                 });
             }
+            Mode::Converter => {
+                egui::ScrollArea::both().id_salt("inspector_converter").auto_shrink([false, false]).show(ui, |ui| {
+                    self.converter.ui(ui, &pal);
+                });
+            }
             Mode::Instruction => {
                 let Some(program) = program else {
                     empty_state(
                         ui,
                         "Assemble the program (F3), then click an instruction in the Text Segment to inspect it.\n\
-                         The Decoder playground works at any time.",
+                         The Decoder playground and the Number converter work at any time.",
                     );
                     return;
                 };
@@ -139,6 +151,10 @@ impl InspectorPanel {
                 .on_hover_text("Inspect the selected instruction, or the one at the PC.");
             ui.selectable_value(&mut self.mode, Mode::Playground, "Decoder playground")
                 .on_hover_text("Decode any machine word, or assemble one line, and see how it is encoded.");
+            ui.selectable_value(&mut self.mode, Mode::Converter, "Number converter").on_hover_text(
+                "See any number as signed, unsigned, hex, binary and characters, and how IEEE-754 stores it \
+                 as a float and a double.",
+            );
             if self.mode != Mode::Instruction {
                 return;
             }
@@ -215,19 +231,7 @@ impl View<'_> {
 
         self.heading(ui, addr, entry, instr, actions);
         if entry.is_none() {
-            // With self-modifying code on, any mapped word can be executed (DESIGN §4.2).
-            let executable = self.machine.config.self_modifying_code && self.machine.mem.is_mapped(addr);
-            let text = if self.pc == Some(addr) && executable {
-                "No instruction was assembled at the PC; with self-modifying code enabled, \
-                 the word in memory below runs next."
-            } else if self.pc == Some(addr) {
-                "No instruction was assembled at the PC, so the next step stops the program. \
-                 Below, the memory contents are decoded as if they were an instruction."
-            } else {
-                "No instruction was assembled at this address. \
-                 Below, the memory contents are decoded as if they were an instruction."
-            };
-            ui.colored_label(self.pal.warning, text);
+            ui.colored_label(self.pal.warning, self.not_assembled_note(addr));
         }
         ui.add_space(4.0);
         self.overview(ui, addr, word, entry, instr);
@@ -249,6 +253,38 @@ impl View<'_> {
             .id_salt("inspector_live")
             .default_open(true)
             .show(ui, |ui| self.live(ui, &instr, addr, actions));
+    }
+
+    /// What happens with a word no instruction was assembled at. Whether the
+    /// CPU executes it is decided by `Machine::is_executable`, the rule the
+    /// fetch stage uses (DESIGN §4.2): with self-modifying code on, a word of
+    /// a mapped page runs (zero = `nop`), except a zero word just past the
+    /// program, where execution drops off the end.
+    fn not_assembled_note(&self, addr: u32) -> &'static str {
+        let executable = self.machine.is_executable(addr);
+        let past_end = self.program.user_text_range().is_some_and(|(_, end)| end == addr);
+        match (self.pc == Some(addr), executable) {
+            (true, true) => {
+                "No instruction was assembled at the PC; with self-modifying code on, \
+                 the word in memory below runs next."
+            }
+            (true, false) if past_end => {
+                "The PC is just past the program's last instruction, so the next step ends the program \
+                 (it drops off the end). Below, the memory contents are decoded as if they were an instruction."
+            }
+            (true, false) => {
+                "No instruction was assembled at the PC, so the next step stops the program. \
+                 Below, the memory contents are decoded as if they were an instruction."
+            }
+            (false, true) => {
+                "No instruction was assembled at this address, but with self-modifying code on the CPU \
+                 would execute this word if the program jumped here."
+            }
+            (false, false) => {
+                "No instruction was assembled at this address. \
+                 Below, the memory contents are decoded as if they were an instruction."
+            }
+        }
     }
 
     fn heading(
@@ -843,6 +879,78 @@ mod tests {
         h.nav.inspect_addr = Some(DATA_BASE);
         let text = h.frames(2, |ui, cx| panel.ui(ui, cx));
         assert!(text.contains("no source line"), "{text}");
+    }
+
+    #[test]
+    fn says_what_the_cpu_does_at_a_pc_without_an_instruction() {
+        use mips_core::StepOutcome;
+        use mips_core::layout::HEAP_BASE;
+        // The note follows the fetch stage's own rule (Machine::is_executable),
+        // so it needs a machine that really loaded a program.
+        let program = mips_core::assemble(".text\nmain: li $t0, 1\n", &Default::default()).unwrap();
+        let end = program.user_text_range().unwrap().1;
+        let mut m = Machine::new(MachineConfig { self_modifying_code: true, ..Default::default() });
+        m.load(std::sync::Arc::new(program));
+        // A zeroed heap word (mapped by the store) runs as a nop with self-modifying code on.
+        m.mem.poke_u32(HEAP_BASE, 0);
+        m.cpu.set_pc(HEAP_BASE);
+        let mut h = Harness::new(m);
+        let mut panel = InspectorPanel::new();
+        let text = h.frames(2, |ui, cx| panel.ui(ui, cx));
+        assert!(text.contains("the word in memory below runs next"), "{text}");
+        assert_eq!(h.machine.step(), StepOutcome::Executed, "the CPU agrees: a nop runs");
+        assert!(h.machine.step_back());
+
+        // The zero word just past the program: execution drops off the end.
+        h.machine.cpu.set_pc(end);
+        let text = h.frames(2, |ui, cx| panel.ui(ui, cx));
+        assert!(text.contains("drops off the end"), "{text}");
+        h.machine.step();
+        assert!(matches!(h.machine.status, Status::Halted(Halt::DroppedOff { .. })), "{:?}", h.machine.status);
+        h.machine.status = Status::Ready;
+
+        // Without self-modifying code an unassembled word stops the program.
+        h.machine.config.self_modifying_code = false;
+        h.machine.mem.allow_text_write = false;
+        h.machine.cpu.set_pc(HEAP_BASE);
+        let text = h.frames(2, |ui, cx| panel.ui(ui, cx));
+        assert!(text.contains("the next step stops the program"), "{text}");
+        // An address the user picked (not the PC) that would run if jumped to.
+        h.machine.mem.allow_text_write = true;
+        h.nav.inspect_addr = Some(HEAP_BASE);
+        h.machine.cpu.set_pc(TEXT_BASE);
+        let text = h.frames(2, |ui, cx| panel.ui(ui, cx));
+        assert!(text.contains("would execute this word if the program jumped here"), "{text}");
+    }
+
+    #[test]
+    fn number_converter_mode() {
+        let mut h = Harness::new(Machine::new(MachineConfig::default())).with_screen_size(1000.0, 2000.0);
+        let mut panel = InspectorPanel::new();
+        h.frames(2, |ui, cx| panel.ui(ui, cx));
+        h.click_text("Number converter", false, |ui, cx| panel.ui(ui, cx));
+        assert_eq!(panel.mode, Mode::Converter);
+        let text = h.frames(2, |ui, cx| panel.ui(ui, cx));
+        for expected in [
+            "IEEE-754 single precision",
+            "0.100000001490116119384765625",
+            "cannot be stored exactly as a float",
+            "0x3fb999999999999a",
+            "01111111011 = 1019 → 1019 - 1023 = -4",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+        // Clicking the float's sign bit (the box under the "s" label) flips it.
+        let s = h.exact_text_rect("s").expect("sign field label");
+        h.click_at(egui::pos2(s.left() + 3.0, s.bottom() + 10.0), false, |ui, cx| panel.ui(ui, cx));
+        assert_eq!(panel.converter.input, "0xbdcccccd", "-0.1 as a float");
+        let text = h.frames(2, |ui, cx| panel.ui(ui, cx));
+        assert!(text.contains("1: negative"), "{text}");
+        panel.converter.input = "-5".into();
+        let text = h.frames(2, |ui, cx| panel.ui(ui, cx));
+        for expected in ["0xfffffffb", "4294967291", "1111 1111 1111 1111 1111 1111 1111 1011", "cvt.s.w"] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
     }
 
     #[test]

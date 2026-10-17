@@ -19,9 +19,11 @@ pub(crate) enum TokKind {
     Int(i64),
     /// Floating-point literal (`1.5`, `2e-3`).
     Float(f64),
-    /// Character literal such as `'a'` (holds the character code).
+    /// Character literal such as `'a'` (holds the byte value: characters are
+    /// Latin-1, as in MARS).
     Char(i64),
-    /// String literal with escapes decoded (UTF-8 bytes).
+    /// String literal with escapes decoded: one byte per character (Latin-1,
+    /// as in MARS).
     Str(Vec<u8>),
     Comma,
     LParen,
@@ -122,6 +124,17 @@ fn is_ident_char(c: char) -> bool {
 
 /// Tokenise one line of source (without its line terminator).
 pub(crate) fn lex_line(line: &str) -> Result<Vec<Token>, LexError> {
+    lex_line_with(line, false)
+}
+
+/// Like [`lex_line`], but string literals may contain characters above
+/// U+00FF (their bytes are then meaningless). Used for `.include` lines, whose
+/// file name is taken from the literal's text (see [`string_literal_text`]).
+pub(crate) fn lex_line_wide_strings(line: &str) -> Result<Vec<Token>, LexError> {
+    lex_line_with(line, true)
+}
+
+fn lex_line_with(line: &str, wide_strings: bool) -> Result<Vec<Token>, LexError> {
     let chars: Vec<char> = line.chars().collect();
     let mut toks = Vec::new();
     let mut i = 0;
@@ -168,6 +181,12 @@ pub(crate) fn lex_line(line: &str) -> Result<Vec<Token>, LexError> {
                 TokKind::Star
             }
             '/' => {
+                if let Some(&next @ ('/' | '*')) = chars.get(i + 1) {
+                    return Err(LexError {
+                        msg: format!("'/{next}' is not a comment in MIPS assembly - comments start with '#'"),
+                        col,
+                    });
+                }
                 i += 1;
                 TokKind::Slash
             }
@@ -211,7 +230,7 @@ pub(crate) fn lex_line(line: &str) -> Result<Vec<Token>, LexError> {
                 }
             }
             '"' => {
-                let (bytes, end) = lex_string(&chars, i)?;
+                let (bytes, end) = lex_string(&chars, i, wide_strings)?;
                 i = end;
                 TokKind::Str(bytes)
             }
@@ -317,6 +336,14 @@ fn lex_number(chars: &[char], start: usize) -> Result<(TokKind, usize), LexError
     if i < chars.len() && is_ident_char(chars[i]) {
         let end = word_end(i);
         let text: String = chars[start..end].iter().collect();
+        // `1loop:` at the start of a statement is meant as a label.
+        let at_statement_start = chars[..start].iter().rev().find(|c| !c.is_whitespace()).is_none_or(|&c| c == ':');
+        if at_statement_start && chars[end..].iter().find(|c| !c.is_whitespace()) == Some(&':') {
+            return Err(LexError {
+                msg: format!("labels can't start with a digit ('{text}:'); start the name with a letter or '_'"),
+                col,
+            });
+        }
         return Err(LexError { msg: format!("'{text}' is not a valid number"), col });
     }
     let text: String = chars[start..i].iter().collect();
@@ -328,8 +355,19 @@ fn lex_number(chars: &[char], start: usize) -> Result<(TokKind, usize), LexError
     }
     match text.parse::<i64>() {
         Ok(v) => Ok((TokKind::Int(v), i)),
-        Err(_) => Err(LexError { msg: format!("number {text} is too large"), col }),
+        // Too large for an integer, but a fine value for `.double` or
+        // `li.d` (an integer context reports "number ... is too large").
+        Err(_) => text
+            .parse::<f64>()
+            .map(|v| (TokKind::Float(v), i))
+            .map_err(|_| LexError { msg: format!("number {text} is too large"), col }),
     }
+}
+
+/// True for the text of a decimal integer literal (digits only): a [`TokKind::Float`]
+/// with such text is a whole number too large for an integer.
+pub(crate) fn is_decimal_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Decode one escape sequence; `i` points just past the backslash. Returns
@@ -367,8 +405,15 @@ fn lex_escape(chars: &[char], i: usize, quote: char) -> Result<(u8, usize), LexE
     Ok((v, i + 1))
 }
 
-/// Lex a string literal starting at the opening quote.
-fn lex_string(chars: &[char], start: usize) -> Result<(Vec<u8>, usize), LexError> {
+/// The byte a source character is stored as: characters are Latin-1 (one
+/// byte each, as in MARS), so only U+0000..U+00FF can be stored.
+fn latin1(c: char) -> Option<u8> {
+    u8::try_from(u32::from(c)).ok()
+}
+
+/// Lex a string literal starting at the opening quote. With `wide`,
+/// characters above U+00FF are accepted (stored as `?`).
+fn lex_string(chars: &[char], start: usize, wide: bool) -> Result<(Vec<u8>, usize), LexError> {
     let mut bytes = Vec::new();
     let mut i = start + 1;
     while i < chars.len() {
@@ -380,13 +425,54 @@ fn lex_string(chars: &[char], start: usize) -> Result<(Vec<u8>, usize), LexError
                 i = next;
             }
             c => {
-                let mut buf = [0u8; 4];
-                bytes.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+                match latin1(c) {
+                    Some(b) => bytes.push(b),
+                    None if wide => bytes.push(b'?'),
+                    None => {
+                        return Err(LexError {
+                            msg: format!(
+                                "the character '{c}' (U+{:04X}) can't be stored in a string: strings hold one byte \
+                                 per character (Latin-1, as in MARS), so only characters up to U+00FF are allowed",
+                                u32::from(c)
+                            ),
+                            col: i as u32 + 1,
+                        });
+                    }
+                }
                 i += 1;
             }
         }
     }
     Err(LexError { msg: "string is missing its closing '\"'".into(), col: start as u32 + 1 })
+}
+
+/// The text a string literal token stands for (its escapes decoded), as
+/// characters rather than bytes: used for `.include` file names, which may
+/// contain any character.
+pub(crate) fn string_literal_text(literal: &str) -> String {
+    let inner = literal.strip_prefix('"').unwrap_or(literal);
+    let inner = inner.strip_suffix('"').unwrap_or(inner);
+    let mut out = String::with_capacity(inner.len());
+    let mut it = inner.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('0') => out.push('\0'),
+            Some('x' | 'X') => {
+                let hex: String = it.by_ref().take(2).collect();
+                out.push(u8::from_str_radix(&hex, 16).map_or('?', char::from));
+            }
+            Some(other) => out.push(other),
+            None => {}
+        }
+    }
+    out
 }
 
 /// Lex a character literal starting at the opening `'`.
@@ -400,7 +486,20 @@ fn lex_char(chars: &[char], start: usize) -> Result<(i64, usize), LexError> {
             let (b, n) = lex_escape(chars, i + 1, '\'')?;
             (b as i64, n)
         }
-        Some(&c) => (c as i64, i + 1),
+        Some(&c) => match latin1(c) {
+            Some(b) => (b as i64, i + 1),
+            None if chars.get(i + 1) == Some(&'\'') => {
+                return Err(LexError {
+                    msg: format!(
+                        "the character '{c}' (U+{:04X}) doesn't fit in one byte: character literals hold one byte \
+                         (Latin-1, as in MARS), so only characters up to U+00FF are allowed",
+                        u32::from(c)
+                    ),
+                    col,
+                });
+            }
+            None => (0, i + 1),
+        },
     };
     if chars.get(next) == Some(&'\'') {
         return Ok((value, next + 1));
@@ -442,7 +541,26 @@ mod tests {
         assert!(lex_line("12abc").is_err());
         assert!(lex_line("0x").is_err());
         assert!(lex_line("0xfg").is_err());
-        assert!(lex_line("99999999999999999999").is_err());
+        // Beyond the integer range a decimal literal is still a fine double.
+        assert_eq!(kinds("99999999999999999999"), [TokKind::Float(99999999999999999999.0)]);
+        assert!(is_decimal_digits("99999999999999999999") && !is_decimal_digits("1e5") && !is_decimal_digits(""));
+        assert!(lex_line("0x1ffffffffffffffff").unwrap_err().msg.contains("too large"));
+    }
+
+    #[test]
+    fn helpful_lexical_errors() {
+        // C and Java comments.
+        let e = lex_line("add $t0, $t1, $t2 // sum").unwrap_err();
+        assert_eq!(e.msg, "'//' is not a comment in MIPS assembly - comments start with '#'");
+        assert_eq!(e.col, 19);
+        assert!(lex_line("/* note */").unwrap_err().msg.starts_with("'/*' is not a comment"));
+        assert_eq!(kinds("8/2"), [TokKind::Int(8), TokKind::Slash, TokKind::Int(2)]);
+        // A label starting with a digit.
+        let e = lex_line("1loop: nop").unwrap_err();
+        assert_eq!(e.msg, "labels can't start with a digit ('1loop:'); start the name with a letter or '_'");
+        assert_eq!(e.col, 1);
+        assert!(lex_line("a: 2nd :").unwrap_err().msg.contains("labels can't start with a digit"));
+        assert_eq!(lex_line("li $t0, 12abc").unwrap_err().msg, "'12abc' is not a valid number");
     }
 
     #[test]
@@ -463,6 +581,25 @@ mod tests {
         assert!(lex_line("\"abc").is_err());
         assert!(lex_line("'ab'").unwrap_err().msg.contains("more than one character"));
         assert!(lex_line(r#""\q""#).unwrap_err().msg.contains("unknown escape"));
+    }
+
+    #[test]
+    fn characters_are_latin1_bytes() {
+        // One byte per character, the same in strings and char literals (as MARS).
+        assert_eq!(
+            kinds("\"café\" 'é' 'ÿ'"),
+            [TokKind::Str(b"caf\xe9".to_vec()), TokKind::Char(0xe9), TokKind::Char(0xff)]
+        );
+        let e = lex_line(".asciiz \"5 €\"").unwrap_err();
+        assert!(e.msg.starts_with("the character '€' (U+20AC) can't be stored in a string"), "{}", e.msg);
+        assert_eq!(e.col, 12);
+        let e = lex_line("li $t0, '€'").unwrap_err();
+        assert!(e.msg.starts_with("the character '€' (U+20AC) doesn't fit in one byte"), "{}", e.msg);
+        assert_eq!(e.col, 9);
+        // `.include` names may use any character: they are read from the text.
+        let toks = lex_line_wide_strings(".include \"日本\\x41.asm\"").unwrap();
+        assert_eq!(string_literal_text(&toks[1].text), "日本A.asm");
+        assert_eq!(string_literal_text(r#""a\"b\\c\n""#), "a\"b\\c\n");
     }
 
     #[test]

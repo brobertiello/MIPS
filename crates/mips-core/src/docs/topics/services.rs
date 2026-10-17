@@ -27,6 +27,30 @@ Every service is described in the Reference panel under Syscalls. A service numb
 
 Nothing adds a newline automatically: print one yourself with service 11, or end your strings with `\n`.
 
+## Characters are bytes
+
+As in MARS, every character is one byte, in the Latin-1 character set: the 128 ASCII characters plus 128 more, such as the accented letters é, ü and ñ. `.ascii` and `.asciiz` store one byte for each character of the string, and a character literal such as `'é'` is a number from 0 to 255 (here 233). A character outside Latin-1, such as € or an emoji, in a string or a character literal is an assembly error, because it does not fit in a byte.
+
+- Output: print_string (4), print_char (11) and writes to file descriptors 1 and 2 show each byte as its Latin-1 character, so printing the byte 233 shows é.
+- Input: what you type for read_string (8), read_char (12) or a read from file descriptor 0 reaches the program as Latin-1 bytes, one per character; a character outside Latin-1 arrives as `?` (63).
+
+```
+# Characters are bytes: prints é twice
+        .data
+word:   .asciiz "é"             # one byte (233) and the terminating 0
+        .text
+main:   li   $v0, 4             # print_string
+        la   $a0, word
+        syscall                 # prints é
+        li   $a0, 0xe9          # 233, the Latin-1 code of 'é'
+        li   $v0, 11            # print_char
+        syscall                 # prints é
+        li   $v0, 10
+        syscall
+```
+
+In the Memory panel the string is the single byte 0xe9 followed by 0x00.
+
 ## Reading input
 
 - Service 5 reads an integer into `$v0`, service 6 a float into `$f0`, and service 7 a double into `$f0`/`$f1`.
@@ -117,7 +141,7 @@ no_answer:
 
 ## Files
 
-Services 13 to 16 open, read, write and close files. Open takes the file name in `$a0` and flags in `$a1` (0 to read, 1 to write and create, 9 to append) and returns a file descriptor in `$v0`, or -1 on failure. Relative file names are resolved against the folder of your source file, and file access can be disabled in Settings.
+Services 13 to 16 open, read, write and close files. Open takes the file name in `$a0` and flags in `$a1` (0 to read, 1 to write and create, 9 to append) and returns a file descriptor in `$v0`, or -1 on failure. Relative file names are resolved against the folder of your saved source file; for a program that has not been saved yet (for example one opened from **File > Examples**, or an example pasted into a new editor), against the simulator's working directory, the folder it was started from. mips-cli resolves them against the current directory. File access can be disabled in Settings.
 
 ```
 # Write a line to out.txt

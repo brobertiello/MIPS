@@ -123,7 +123,7 @@ pub static EXAMPLES: &[Example] = &[
         "Dialog boxes",
         "System calls",
         "dialogs.asm",
-        "Input and message dialogs (syscalls 50-59) with every status code handled."
+        "Input and message dialogs (syscalls 50-59) that check every status code and answer each one."
     ),
     example!(
         "File I/O",

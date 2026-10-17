@@ -8,7 +8,7 @@ use crate::settings::Settings;
 use eframe::egui::{self, pos2, vec2};
 use mips_core::isa::{Fields, Op, encode};
 use mips_core::layout::{DATA_BASE, EXCEPTION_HANDLER, TEXT_BASE};
-use mips_core::program::{DataChunk, Program, SourceFile, SourceLoc, Symbol, TextEntry};
+use mips_core::program::{DataChunk, DataItem, DataKind, Program, SourceFile, SourceLoc, Symbol, TextEntry};
 use mips_core::{CpuState, Machine, MachineConfig, Status};
 use std::sync::Arc;
 
@@ -60,6 +60,13 @@ pub(crate) fn sample_program() -> Program {
             sym("msg", DATA_BASE, false, 2),
             sym("handler", EXCEPTION_HANDLER, false, 20),
         ],
+        data_items: vec![DataItem {
+            addr: DATA_BASE,
+            kind: DataKind::Asciiz,
+            size: 5,
+            labels: vec!["msg".to_string()],
+            loc: SourceLoc::new(0, 2),
+        }],
         diagnostics: vec![],
     }
 }
@@ -199,6 +206,11 @@ impl Harness {
         self.texts.iter().find(|(t, _)| t.contains(needle)).map(|(_, r)| *r)
     }
 
+    /// The screen rectangle of the first painted text that is exactly `text`.
+    pub(crate) fn exact_text_rect(&self, text: &str) -> Option<egui::Rect> {
+        self.texts.iter().find(|(t, _)| t == text).map(|(_, r)| *r)
+    }
+
     fn frame(&mut self, events: Vec<egui::Event>, draw: &mut impl FnMut(&mut egui::Ui, &mut PanelCtx)) {
         self.time += 1.0 / 60.0;
         let input = egui::RawInput {
@@ -229,22 +241,68 @@ impl Harness {
     }
 }
 
+/// The colour a glyph or section is painted in.
+fn painted_color(t: &egui::epaint::TextShape, color: egui::Color32) -> egui::Color32 {
+    match t.override_text_color {
+        Some(c) => c,
+        None if color == egui::Color32::PLACEHOLDER => t.fallback_color,
+        None => color,
+    }
+}
+
+/// Runs of text with the colour their glyphs are actually painted in, read
+/// from the galley's meshes. Galleys stacked from separately laid-out rows
+/// (`Galley::concat`, as the editor's highlighter builds them) keep their
+/// colours only there: their job has a single default-coloured section.
+fn mesh_runs(t: &egui::epaint::TextShape) -> Vec<(String, egui::Color32)> {
+    let mut runs = Vec::new();
+    for row in &t.galley.rows {
+        let vertices = &row.visuals.mesh.vertices;
+        let mut current: Option<(String, egui::Color32)> = None;
+        for g in &row.glyphs {
+            let v = g.first_vertex as usize;
+            if g.uv_rect.is_nothing() || v >= vertices.len() {
+                // Spaces have no vertices; they belong to the run they are in.
+                if let Some((s, _)) = &mut current {
+                    s.push(g.chr);
+                }
+                continue;
+            }
+            let color = painted_color(t, vertices[v].color);
+            match &mut current {
+                Some((s, c)) if *c == color => s.push(g.chr),
+                _ => {
+                    runs.extend(current.take());
+                    current = Some((g.chr.to_string(), color));
+                }
+            }
+        }
+        runs.extend(current.take());
+    }
+    runs.into_iter().map(|(s, c)| (s.trim().to_string(), c)).filter(|(s, _)| !s.is_empty()).collect()
+}
+
 fn collect_text(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>, colored: &mut Vec<(String, egui::Color32)>) {
     match shape {
         egui::Shape::Text(t) => {
             out.push((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2())));
             let text = &t.galley.job.text;
+            let mut from_sections = Vec::new();
             for section in &t.galley.job.sections {
                 let run = text.get(section.byte_range.start.0..section.byte_range.end.0).unwrap_or_default();
                 if run.trim().is_empty() {
                     continue;
                 }
-                let color = match t.override_text_color {
-                    Some(c) => c,
-                    None if section.format.color == egui::Color32::PLACEHOLDER => t.fallback_color,
-                    None => section.format.color,
-                };
-                colored.push((run.to_string(), color));
+                from_sections.push((run.to_string(), painted_color(t, section.format.color)));
+            }
+            // When the meshes show colours the job's sections do not describe,
+            // the meshes are what the user sees.
+            let from_mesh = mesh_runs(t);
+            let described = |c: &egui::Color32| from_sections.iter().any(|(_, s)| s == c);
+            if from_mesh.iter().any(|(_, c)| !described(c)) {
+                colored.extend(from_mesh);
+            } else {
+                colored.extend(from_sections);
             }
         }
         egui::Shape::Vec(shapes) => {

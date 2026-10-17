@@ -543,6 +543,33 @@ fn unaligned_word_loads_with_lwl_lwr() {
     assert_eq!(r(&m, T5), 0xAABB_01FF);
 }
 
+/// Only an access that includes byte 0 of a device register has side effects
+/// (DESIGN 6.1): `lwr` at receiver data + 1..3 reads bytes 1-3 only and must
+/// leave the key in the receiver; `lwr`/`lwl` that include byte 0 consume it.
+#[test]
+fn lwr_of_receiver_data_bytes_1_to_3_does_not_consume_the_key() {
+    use crate::layout::RECEIVER_CONTROL;
+    let run = |load: u32| {
+        let mut m = machine(ProgramBuilder::new(code![li(S1, RECEIVER_CONTROL), load, nop()]).build());
+        m.mem.devices.push_key(b'k');
+        assert_eq!(m.run(100), RunOutcome::Halted);
+        (m.mem.devices.receiver_ready(), r(&m, T1))
+    };
+    for offset in 5..=7 {
+        let (ready, value) = run(ls(Lwr, T1, offset, S1));
+        assert!(ready, "lwr {offset}($s1) must not consume the key");
+        assert_eq!(value, 0, "lwr {offset}($s1) merges the (zero) upper bytes of the data register");
+    }
+    // Accesses that include byte 0 of receiver data consume the key.
+    assert_eq!(run(ls(Lwr, T1, 4, S1)), (false, b'k' as u32));
+    assert!(!run(ls(Lwl, T1, 4, S1)).0);
+    // So does byte 0 read by lb, but not bytes 1-3 (unchanged behaviour).
+    assert!(!run(ls(Lb, T1, 4, S1)).0);
+    assert!(run(ls(Lb, T1, 5, S1)).0);
+    // The receiver control register has no read side effects at all.
+    assert!(run(ls(Lwr, T1, 1, S1)).0);
+}
+
 #[test]
 fn unaligned_word_stores_with_swl_swr() {
     let value = 0x4433_2211u32;

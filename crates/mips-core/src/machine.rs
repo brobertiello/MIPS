@@ -22,9 +22,9 @@ use crate::cpu::{CpuState, cause, status};
 use crate::exceptions::{Exception, ExceptionCause, RuntimeError};
 use crate::history::{History, StepRecord};
 use crate::io::{Console, DialogResponse, InputBuffer, IoRequest};
-use crate::isa::registers::{CP0_BADVADDR, CP0_CAUSE, CP0_EPC, CP0_STATUS};
-use crate::isa::{Category, Instr, Op, decode};
-use crate::layout::{EXCEPTION_HANDLER, Segment, TEXT_BASE};
+use crate::isa::registers::{self, CP0_BADVADDR, CP0_CAUSE, CP0_EPC, CP0_STATUS, gpr_display};
+use crate::isa::{Category, DisasmOptions, Instr, Op, decode, disassemble};
+use crate::layout::{EXCEPTION_HANDLER, SP_INIT, Segment, TEXT_BASE};
 use crate::memory::{MemError, MemFault, MemUndo, Memory};
 use crate::mmio::Devices;
 use crate::program::{Program, SourceLoc};
@@ -115,6 +115,19 @@ pub enum MachineEvent {
     Info(String),
 }
 
+/// A completed control transfer: a taken branch, a jump or `eret`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControlTransfer {
+    /// Address of the branch, jump or `eret`.
+    pub from: u32,
+    /// Its instruction word.
+    pub word: u32,
+    /// Where it sent execution (for `jr`/`jalr` the register value, for
+    /// `eret` the EPC). With delay slots on, the delay-slot instruction runs
+    /// first.
+    pub target: u32,
+}
+
 /// The whole simulated computer plus debugger state.
 pub struct Machine {
     /// Registers.
@@ -165,6 +178,8 @@ pub struct Machine {
     has_handler: bool,
     /// Delay-slot mode of the current run (fixed at load/reset).
     delay_slots: bool,
+    /// The most recent taken branch, jump or `eret` (undone by step-back).
+    last_transfer: Option<ControlTransfer>,
 }
 
 /// What the fetch stage found at the PC.
@@ -212,6 +227,7 @@ impl Machine {
             mem_generation,
             user_text_end: TEXT_BASE,
             has_handler: false,
+            last_transfer: None,
         }
     }
 
@@ -222,6 +238,10 @@ impl Machine {
     /// random generators; the generators are seeded from `config.random_seed`
     /// when they are first used) and close files. Breakpoints that no longer
     /// point at an instruction are dropped. Status becomes `Ready`.
+    ///
+    /// With `config.program_args`, the arguments are placed on the stack and
+    /// passed in `$a0` (argc) and `$a1` (argv), see
+    /// [`Machine::program_args_layout`].
     pub fn load(&mut self, program: Arc<Program>) {
         self.mem.clear();
         self.mem.allow_text_write = self.config.self_modifying_code;
@@ -232,6 +252,7 @@ impl Machine {
             self.mem.load_image(chunk.addr, &chunk.bytes);
         }
         self.cpu = CpuState::reset(program.entry_point(self.config.start_at_main));
+        self.place_program_args();
         self.delay_slots = self.config.delay_slots;
         self.code = CodeMap::build(&program);
         self.code_dirty = false;
@@ -271,8 +292,8 @@ impl Machine {
     }
 
     /// Apply a new configuration. History/trace limits and self-modifying
-    /// code apply immediately; `delay_slots` and `start_at_main` take effect on
-    /// the next load/reset.
+    /// code apply immediately; `delay_slots`, `start_at_main` and
+    /// `program_args` take effect on the next load/reset.
     pub fn set_config(&mut self, config: MachineConfig) {
         self.history.set_limit(config.history_limit);
         self.trace.set_capacity(config.trace_capacity);
@@ -314,7 +335,8 @@ impl Machine {
         }
         self.sync_code_cache();
 
-        let rec = StepRecord::new(self.cpu, self.stats, Status::Ready);
+        let mut rec = StepRecord::new(self.cpu, self.stats, Status::Ready);
+        rec.last_transfer = self.last_transfer;
         self.mem.begin_log();
         self.mem.tick_devices();
         self.mirror_interrupt_lines();
@@ -333,14 +355,17 @@ impl Machine {
                 );
                 return self.raise(rec, pc, word, None, None, in_delay_slot, e);
             }
-            Fetched::Fault(e) => return self.fetch_fault(rec, e),
+            Fetched::Fault(mut e) => {
+                e.message.push_str(&self.arrival_note(pc));
+                return self.fetch_fault(rec, e);
+            }
             Fetched::DroppedOff => return self.halt_without_executing(rec, Halt::DroppedOff { pc }),
             Fetched::NotCode => {
                 let error = RuntimeError {
                     pc,
                     cause: None,
                     bad_addr: None,
-                    message: format!("attempt to execute non-instruction at 0x{pc:08x}"),
+                    message: format!("attempt to execute non-instruction at 0x{pc:08x}{}", self.arrival_note(pc)),
                 };
                 return self.halt_without_executing(rec, Halt::Error(error));
             }
@@ -355,6 +380,14 @@ impl Machine {
         };
 
         let taken = self.advance(flow);
+        if taken {
+            let target = match flow {
+                Flow::Branch { target, .. } | Flow::Jump(target) => target,
+                // `eret` continues at EPC immediately.
+                _ => self.cpu.pc,
+            };
+            self.last_transfer = Some(ControlTransfer { from: pc, word: ins.word, target });
+        }
         count_category(&mut self.stats, ins.op, taken);
         self.stats.instructions += 1;
         let trace = ExecRecord {
@@ -409,10 +442,11 @@ impl Machine {
         let Some(rec) = self.history.pop() else {
             return false;
         };
-        let StepRecord { cpu, stats, status, mem, sys, console_len, input_consumed, traced } = rec;
+        let StepRecord { cpu, stats, status, mem, sys, console_len, input_consumed, traced, last_transfer } = rec;
         self.cpu = cpu;
         self.stats = stats;
         self.status = status;
+        self.last_transfer = last_transfer;
         self.last_writes.clear();
         self.last_writes.extend(mem.bytes.iter().map(|&(addr, _)| addr));
         normalize_addresses(&mut self.last_writes);
@@ -508,10 +542,126 @@ impl Machine {
         std::mem::take(&mut self.events)
     }
 
+    /// The most recent taken branch, jump or `eret` of this run (step-back
+    /// restores the previous one), e.g. to show where execution came from.
+    pub fn last_transfer(&self) -> Option<ControlTransfer> {
+        self.last_transfer
+    }
+
+    /// Where the program arguments (`config.program_args`) are placed by
+    /// `load`/`reset`, for a run with `args`: `None` without arguments.
+    ///
+    /// As in MARS and SPIM, `$sp` points at a word holding argc, followed by
+    /// the argv array (argc string pointers and a NULL word) at `$sp + 4`; the
+    /// strings themselves (Latin-1 bytes, each NUL-terminated, in order) lie
+    /// just below the initial stack pointer, so the whole area is above the
+    /// new `$sp` and the program's own stack grows below it. `$sp` is 8-byte
+    /// aligned.
+    pub fn program_args_layout(args: &[String]) -> Option<ProgramArgsLayout> {
+        if args.is_empty() {
+            return None;
+        }
+        let strings: u32 = args.iter().map(|a| a.chars().count() as u32 + 1).sum();
+        let strings_start = SP_INIT.wrapping_sub(strings);
+        let argv_words = args.len() as u32 + 1;
+        let sp = (strings_start & !3).wrapping_sub(4 * argv_words + 4) & !7;
+        Some(ProgramArgsLayout { sp, argv: sp + 4, strings: strings_start })
+    }
+
     // ================================================================ internals
+
+    /// Store `config.program_args` as described by
+    /// [`Machine::program_args_layout`] and set `$a0`, `$a1` and `$sp`. Loading
+    /// bypasses the undo journal, like the program image.
+    fn place_program_args(&mut self) {
+        let Some(layout) = Self::program_args_layout(&self.config.program_args) else { return };
+        let argc = self.config.program_args.len() as u32;
+        let mut pointers = Vec::with_capacity(self.config.program_args.len() + 1);
+        let mut addr = layout.strings;
+        for arg in &self.config.program_args {
+            pointers.push(addr);
+            let mut bytes = latin1_bytes(arg);
+            bytes.push(0);
+            self.mem.load_image(addr, &bytes);
+            addr += bytes.len() as u32;
+        }
+        pointers.push(0);
+        let words: Vec<u8> = std::iter::once(argc).chain(pointers).flat_map(u32::to_le_bytes).collect();
+        self.mem.load_image(layout.sp, &words);
+        self.cpu.set_reg(registers::SP, layout.sp);
+        self.cpu.set_reg(registers::A0, argc);
+        self.cpu.set_reg(registers::A1, layout.argv);
+    }
+
+    /// Explain how execution reached `pc`, which holds no instruction (or
+    /// cannot be fetched), for the error message: the jump that led there,
+    /// with a hint for the classic mistake of ending `main` with `jr $ra`, or
+    /// the instruction that execution ran on from. Empty when neither applies
+    /// (e.g. the PC was edited in the debugger).
+    fn arrival_note(&self, pc: u32) -> String {
+        if let Some(t) = self.last_transfer.filter(|t| t.target == pc) {
+            let program = self.program.as_deref();
+            let ins = decode(t.word);
+            let text = program
+                .and_then(|p| p.text_at(t.from))
+                .filter(|e| e.word == t.word && !e.source.is_empty())
+                .map(|e| e.source.clone())
+                .or_else(|| ins.map(|i| disassemble(&i, t.from, &DisasmOptions::default())))
+                .unwrap_or_else(|| format!("0x{:08x}", t.word));
+            let line = program.and_then(|p| describe_line(p, t.from)).unwrap_or_default();
+            let with = if line.is_empty() { " with" } else { ", with" };
+            let (verb, register) = match ins.map(|i| (i.op, i.rs())) {
+                Some((Op::Jr | Op::Jalr, rs)) => {
+                    ("jumped", format!("{with} {} = 0x{:08x}", gpr_display(rs, true), t.target))
+                }
+                Some((Op::Eret, _)) => ("returned", format!("{with} EPC = 0x{:08x}", t.target)),
+                _ => ("jumped", String::new()),
+            };
+            let hint = match ins {
+                Some(i) if i.op == Op::Jr && i.rs() == registers::RA && t.target == 0 => {
+                    " - did main return with jr $ra instead of calling exit (syscall 10)?"
+                }
+                _ => "",
+            };
+            return format!(" ({verb} here from '{text}' at 0x{:08x}{line}{register}{hint})", t.from);
+        }
+        let previous = pc.wrapping_sub(4);
+        if pc >= TEXT_BASE + 4 && pc & 3 == 0 && self.is_executable(previous) {
+            let hint = if Segment::of(pc) == Segment::KText { " - end the exception handler with eret" } else { "" };
+            return format!(" (execution ran past the last instruction, at 0x{previous:08x}{hint})");
+        }
+        String::new()
+    }
+
+    /// A clearer message for a `break` that belongs to the expansion of a
+    /// pseudo-instruction that checks with `break`: `div`/`divu`/`rem`/`remu`
+    /// with a register divisor (division by zero) and `mulo`/`mulou`
+    /// (overflow), so the message names the student's statement rather than
+    /// a `break` they never wrote. The exception cause stays Breakpoint.
+    fn explain_break(&self, pc: u32, e: &mut Exception) {
+        let Some(entry) = self.program.as_deref().and_then(|p| p.text_at(pc)) else { return };
+        if !entry.is_expanded() || entry.word != self.mem.peek_u32(pc) {
+            return;
+        }
+        let source = entry.source.as_str();
+        let (mnemonic, operands) = source.split_once(' ').unwrap_or((source, ""));
+        let operands: Vec<&str> = operands.split(',').map(str::trim).collect();
+        e.message = match mnemonic.to_ascii_lowercase().as_str() {
+            "div" | "divu" | "rem" | "remu" => match operands.as_slice() {
+                [_, _, divisor] => format!("division by zero in '{source}' (the divisor {divisor} is 0)"),
+                _ => format!("division by zero in '{source}'"),
+            },
+            "mulo" => {
+                format!("arithmetic overflow in '{source}' (the product does not fit in a signed 32-bit register)")
+            }
+            "mulou" => format!("arithmetic overflow in '{source}' (the product does not fit in 32 bits)"),
+            _ => return,
+        };
+    }
 
     /// Reset everything that belongs to one execution of a program.
     fn clear_run_state(&mut self) {
+        self.last_transfer = None;
         self.console.clear();
         self.input.clear();
         self.sys = SysState::new();
@@ -546,36 +696,34 @@ impl Machine {
         *c = (*c & !cause::IP_MASK) | (lines & cause::IP_MASK);
     }
 
-    /// Fetch stage (DESIGN 4.2).
+    /// Fetch stage (DESIGN 4.2). Whether the PC holds an instruction is
+    /// decided by [`Machine::is_executable`], the one implementation of that
+    /// rule (views use it too).
     #[inline]
     fn fetch(&mut self, pc: u32) -> Fetched {
         if pc & 3 != 0 || pc < TEXT_BASE {
             return Fetched::Fault(fetch_address_error(pc));
         }
-        if !self.mem.allow_text_write {
-            if let Some(w) = self.code.get(pc) {
-                return match w.instr() {
-                    Some(ins) => Fetched::Instr(ins),
-                    None => Fetched::Reserved(w.word),
-                };
-            }
-        } else if self.code.contains(pc)
-            || (self.mem.is_mapped(pc) && (pc != self.user_text_end || self.mem.peek_u32(pc) != 0))
+        if !self.is_executable(pc) {
+            return if pc == self.user_text_end { Fetched::DroppedOff } else { Fetched::NotCode };
+        }
+        if !self.mem.allow_text_write
+            && let Some(w) = self.code.get(pc)
         {
-            // Self-modifying code: words come from memory, and every word of a
-            // mapped page is executable, a zero word being a `nop` (DESIGN
-            // 4.2). The one exception is an all-zero word at the end of the
-            // user text, which counts as never written, so that execution
-            // still drops off the end of the program.
-            return match self.mem.fetch(pc) {
-                Ok(word) => match decode(word) {
-                    Some(ins) => Fetched::Instr(ins),
-                    None => Fetched::Reserved(word),
-                },
-                Err(_) => Fetched::Fault(fetch_address_error(pc)),
+            // The decode cache holds exactly the program's words, up to date.
+            return match w.instr() {
+                Some(ins) => Fetched::Instr(ins),
+                None => Fetched::Reserved(w.word),
             };
         }
-        if pc == self.user_text_end { Fetched::DroppedOff } else { Fetched::NotCode }
+        // Self-modifying code: words come from memory (a zero word is a `nop`).
+        match self.mem.fetch(pc) {
+            Ok(word) => match decode(word) {
+                Some(ins) => Fetched::Instr(ins),
+                None => Fetched::Reserved(word),
+            },
+            Err(_) => Fetched::Fault(fetch_address_error(pc)),
+        }
     }
 
     /// Update `pc`/`npc`/`in_delay_slot` after an instruction completed.
@@ -659,8 +807,11 @@ impl Machine {
         op: Option<Op>,
         mem: Option<MemAccess>,
         in_delay_slot: bool,
-        e: Exception,
+        mut e: Exception,
     ) -> StepOutcome {
+        if e.cause == ExceptionCause::Breakpoint {
+            self.explain_break(pc, &mut e);
+        }
         self.stats.instructions += 1;
         self.stats.exceptions += 1;
         let cause = e.cause;
@@ -737,8 +888,13 @@ impl Machine {
                 StepOutcome::Halted
             }
             // Syscall errors always halt; they are never routed to a handler.
+            // CP0 records them like any other unhandled exception (MARS sets
+            // the registers for syscall exceptions too), so the Coprocessor 0
+            // registers explain the halt. The PC has not advanced, so EPC is
+            // the syscall; step-back restores CP0 from the record.
             Err(e) => {
                 exception = Some(e.cause);
+                self.record_exception(e.cause, e.bad_addr);
                 self.halt(Halt::Error(RuntimeError::from_exception(pc, &e)));
                 StepOutcome::Halted
             }
@@ -784,6 +940,7 @@ impl Machine {
         }
         self.cpu = rec.cpu;
         self.stats = rec.stats;
+        self.last_transfer = rec.last_transfer;
         // The syscall contract says nothing changes before `NeedsInput`, but
         // restore defensively so a waiting machine is always consistent.
         if let Some(sys) = rec.sys {
@@ -850,6 +1007,35 @@ impl Machine {
         self.events.push(MachineEvent::Halted(halt.clone()));
         self.status = Status::Halted(halt);
     }
+}
+
+/// Where `load`/`reset` put the program arguments (see
+/// [`Machine::program_args_layout`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProgramArgsLayout {
+    /// The initial `$sp`: the word holding argc (8-byte aligned).
+    pub sp: u32,
+    /// The argv array (`$a1`): argc string pointers, then a NULL word.
+    pub argv: u32,
+    /// The first byte of the first argument string; the strings follow one
+    /// another (each NUL-terminated) up to just below the usual initial `$sp`.
+    pub strings: u32,
+}
+
+/// `text` as Latin-1 bytes, the simulator's character set (as in MARS):
+/// characters above U+00FF become `'?'`.
+fn latin1_bytes(text: &str) -> Vec<u8> {
+    text.chars().map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')).collect()
+}
+
+/// `", line N"` (plus `" of file.asm"` for an included file) for the
+/// statement that produced the instruction at `addr`.
+fn describe_line(program: &Program, addr: u32) -> Option<String> {
+    let loc = program.text_at(addr)?.loc;
+    Some(match program.files.get(loc.file as usize) {
+        Some(file) if loc.file != 0 => format!(", line {} of {}", loc.line, file.name),
+        _ => format!(", line {}", loc.line),
+    })
 }
 
 /// Interrupts are taken when enabled (IE = 1), not already handling an

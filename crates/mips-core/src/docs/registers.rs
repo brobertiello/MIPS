@@ -8,6 +8,13 @@ const fn reg(name: &'static str, number: u32, usage: &'static str, preserved: bo
     RegisterDoc { name, number, usage, preserved }
 }
 
+/// Registers outside the caller-saved / callee-saved convention (see
+/// [`RegisterDoc::convention`]): `$zero`, the kernel registers, `pc` and every
+/// coprocessor-0 register.
+pub(super) fn outside_convention(name: &str) -> bool {
+    matches!(name, "$zero" | "$k0" | "$k1" | "pc") || CP0_DOCS.iter().any(|d| d.name == name)
+}
+
 /// Usage text shared by the temporaries `$t0`..`$t9`.
 macro_rules! temp {
     () => {

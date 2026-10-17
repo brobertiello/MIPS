@@ -1,4 +1,8 @@
 //! Semantic colours shared by every panel, for dark and light themes.
+//!
+//! Every colour used for text has a contrast of at least 4.5:1 (WCAG AA for
+//! body text) against the theme's panel, window and text-field backgrounds;
+//! `theme_audit` checks it.
 
 use eframe::egui::{Color32, Context, Ui};
 
@@ -41,12 +45,12 @@ pub const DARK: Palette = Palette {
     pc_marker: Color32::from_rgb(255, 214, 10),
     changed: Color32::from_rgb(255, 140, 90),
     changed_bg: Color32::from_rgba_premultiplied(110, 50, 20, 110),
-    breakpoint: Color32::from_rgb(230, 60, 60),
+    breakpoint: Color32::from_rgb(233, 83, 83),
     error: Color32::from_rgb(255, 95, 95),
     warning: Color32::from_rgb(240, 190, 70),
     success: Color32::from_rgb(110, 210, 120),
     info: Color32::from_rgb(120, 180, 255),
-    muted: Color32::from_rgb(125, 125, 135),
+    muted: Color32::from_rgb(132, 132, 142),
     syn_instruction: Color32::from_rgb(86, 156, 214),
     syn_pseudo: Color32::from_rgb(78, 201, 176),
     syn_directive: Color32::from_rgb(197, 134, 192),
@@ -70,31 +74,31 @@ pub const DARK: Palette = Palette {
 
 pub const LIGHT: Palette = Palette {
     current_line_bg: Color32::from_rgba_unmultiplied_const(250, 235, 120, 150),
-    pc_marker: Color32::from_rgb(160, 100, 0),
+    pc_marker: Color32::from_rgb(155, 97, 0),
     changed: Color32::from_rgb(200, 60, 0),
     changed_bg: Color32::from_rgba_unmultiplied_const(255, 200, 160, 160),
     breakpoint: Color32::from_rgb(210, 30, 30),
     error: Color32::from_rgb(200, 30, 30),
-    warning: Color32::from_rgb(170, 110, 0),
-    success: Color32::from_rgb(20, 140, 40),
+    warning: Color32::from_rgb(150, 95, 0),
+    success: Color32::from_rgb(15, 120, 35),
     info: Color32::from_rgb(20, 90, 200),
-    muted: Color32::from_rgb(120, 120, 130),
+    muted: Color32::from_rgb(105, 105, 115),
     syn_instruction: Color32::from_rgb(0, 70, 190),
-    syn_pseudo: Color32::from_rgb(0, 130, 120),
+    syn_pseudo: Color32::from_rgb(0, 122, 112),
     syn_directive: Color32::from_rgb(140, 40, 150),
     syn_register: Color32::from_rgb(130, 90, 0),
     syn_number: Color32::from_rgb(20, 120, 60),
     syn_string: Color32::from_rgb(170, 60, 20),
-    syn_comment: Color32::from_rgb(90, 130, 70),
-    syn_label: Color32::from_rgb(180, 90, 0),
+    syn_comment: Color32::from_rgb(75, 115, 60),
+    syn_label: Color32::from_rgb(170, 85, 0),
     syn_macro: Color32::from_rgb(130, 40, 190),
     fields: [
         Color32::from_rgb(190, 40, 40),
         Color32::from_rgb(20, 100, 200),
-        Color32::from_rgb(20, 140, 50),
-        Color32::from_rgb(170, 120, 0),
+        Color32::from_rgb(18, 125, 45),
+        Color32::from_rgb(145, 102, 0),
         Color32::from_rgb(130, 60, 190),
-        Color32::from_rgb(0, 140, 140),
+        Color32::from_rgb(0, 122, 122),
         Color32::from_rgb(190, 50, 130),
         Color32::from_rgb(100, 100, 100),
     ],

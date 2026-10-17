@@ -117,13 +117,37 @@ fn starts_signed_number(t: &Token, next: &Token, after: Option<&Token>) -> bool 
         && after.is_some_and(|a| !a.space_before && matches!(a.kind, TokKind::Int(_) | TokKind::Float(_)))
 }
 
+/// The literal at `i` is a whole value on its own: it begins its item
+/// (`start`), possibly after unary signs (`-2`, `~0`), or follows the ':' of
+/// a `value:count` item. A literal after a binary operator (`10 * 2 -1`) is
+/// the end of an expression instead.
+fn literal_begins_item(toks: &[Token], start: usize, i: usize) -> bool {
+    i == start
+        || toks[i - 1].kind == TokKind::Colon
+        || toks[start..i].iter().all(|t| matches!(t.kind, TokKind::Plus | TokKind::Minus | TokKind::Tilde))
+}
+
 /// Split operand tokens at top-level commas. Like MARS, commas may be left
 /// out where the boundary is unambiguous: after a register (`add $t0 $t1 $t2`)
-/// or between two adjacent values (`.word 1 2 3`, `.word 1 -2`).
+/// or between two adjacent values (`.word 1 2 3`). In a list written without
+/// commas, a value followed by a signed number starts a new value
+/// (`.word 1 -2`); once the statement separates its operands with commas,
+/// `x -1` is always an expression (`sw $ra, 32 -4($sp)`).
 pub(crate) fn split_operands(toks: &[Token]) -> Result<Vec<&[Token]>, AsmError> {
     let mut out = Vec::new();
     let mut start = 0;
     let mut depth = 0usize;
+    let has_comma = {
+        let mut d = 0usize;
+        toks.iter().any(|t| {
+            match t.kind {
+                TokKind::LParen => d += 1,
+                TokKind::RParen => d = d.saturating_sub(1),
+                _ => {}
+            }
+            t.kind == TokKind::Comma && d == 0
+        })
+    };
     for i in 0..toks.len() {
         let t = &toks[i];
         match t.kind {
@@ -146,7 +170,8 @@ pub(crate) fn split_operands(toks: &[Token]) -> Result<Vec<&[Token]>, AsmError> 
         let split = if t.register().is_some() {
             !matches!(next.kind, TokKind::Comma | TokKind::RParen)
         } else {
-            (ends_value(t) && starts_value(next)) || starts_signed_number(t, next, toks.get(i + 2))
+            (ends_value(t) && starts_value(next))
+                || (!has_comma && starts_signed_number(t, next, toks.get(i + 2)) && literal_begins_item(toks, start, i))
         };
         if split {
             out.push(&toks[start..=i]);
@@ -181,12 +206,37 @@ pub(crate) fn parse_operand(toks: &[Token], is_dollar_label: &dyn Fn(&str) -> bo
             ));
         }
     }
+    // `4($sp))`: point at the ')' that has no '(' (the shape no longer looks
+    // like offset(base), so the expression parser would blame the '(').
+    let mut depth = 0usize;
+    for t in toks {
+        match t.kind {
+            TokKind::LParen => depth += 1,
+            TokKind::RParen if depth == 0 => return Err(AsmError::new("unmatched ')'", t.col)),
+            TokKind::RParen => depth -= 1,
+            _ => {}
+        }
+    }
     let n = toks.len();
     if n >= 3 && toks[n - 1].kind == TokKind::RParen && toks[n - 3].kind == TokKind::LParen {
         let reg_tok = &toks[n - 2];
         match reg_tok.register() {
             Some(RegTok::Gpr { num, .. }) => {
-                let off = if n == 3 { None } else { Some(parse_expr(&toks[..n - 3], is_dollar_label)?) };
+                let off_toks = &toks[..n - 3];
+                // `4($t1)($t2)`: a second base register.
+                let k = off_toks.len();
+                if k >= 3
+                    && off_toks[k - 1].kind == TokKind::RParen
+                    && off_toks[k - 3].kind == TokKind::LParen
+                    && off_toks[k - 2].register().is_some()
+                {
+                    return Err(AsmError::new(
+                        "a memory operand has only one '(register)': write 'offset($base)', e.g. '4($t1)' (to add \
+                         two registers, add them into one first)",
+                        toks[n - 3].col,
+                    ));
+                }
+                let off = if n == 3 { None } else { Some(parse_expr(off_toks, is_dollar_label)?) };
                 return Ok(Opnd::Mem { off, base: num, col, text });
             }
             Some(RegTok::Fpr(_)) => {
@@ -284,6 +334,17 @@ mod tests {
         assert_eq!(split("x -2"), ["x -2"]);
         assert_eq!(split("(1) -2"), ["(1) -2"]);
         assert_eq!(split("1 -x"), ["1 -x"]);
+        assert_eq!(split("-1 -2"), ["-1", "-2"]);
+        // After a binary operator the literal ends the expression...
+        assert_eq!(split("10 * 2 -1"), ["10 * 2 -1"]);
+        assert_eq!(split("'z' - 'a' +1"), ["'z' - 'a' +1"]);
+        assert_eq!(split("5 - 2 -1"), ["5 - 2 -1"]);
+        // ...and once the operands are separated by commas, `x -1` is
+        // always an expression.
+        assert_eq!(split("$t0, 8 -4($sp)"), ["$t0", "8 -4($sp)"]);
+        assert_eq!(split("$ra, 32 -4($sp)"), ["$ra", "32 -4($sp)"]);
+        assert_eq!(split("1, 10 -1"), ["1", "10 -1"]);
+        assert_eq!(split("$t0 8 -4($sp)"), ["$t0", "8", "-4($sp)"]);
         let toks = lex_line("$t0,,$t1").unwrap();
         assert!(split_operands(&toks).is_err());
         let toks = lex_line("$t0,").unwrap();
@@ -308,6 +369,16 @@ mod tests {
         assert_eq!(parse_operand(&toks, &|_| false).unwrap_err().msg, "'$t10' is not a register");
         let toks = lex_line("\"hi\"").unwrap();
         assert!(parse_operand(&toks, &|_| false).is_err());
+        // A stray ')' is reported where it is, not at the '(' before it.
+        let err = |s: &str| parse_operand(&lex_line(s).unwrap(), &|_| false).unwrap_err();
+        assert_eq!(err("4($sp))"), AsmError::new("unmatched ')'", 7));
+        assert_eq!(err("(4))"), AsmError::new("unmatched ')'", 4));
+        assert_eq!(err("x)"), AsmError::new("unmatched ')'", 2));
+        // Two base registers: point at the second.
+        let e = err("4($t1)($t2)");
+        assert!(e.msg.starts_with("a memory operand has only one '(register)'"), "{}", e.msg);
+        assert_eq!(e.col, Some(7));
+        assert!(matches!(op("(4)($t1)"), Opnd::Mem { base: 9, .. }));
     }
 
     #[test]

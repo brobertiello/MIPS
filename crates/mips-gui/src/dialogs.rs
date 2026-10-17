@@ -289,7 +289,8 @@ pub const WELCOME_TIPS: [(&str, &str); 6] = [
     ),
     (
         "Run with F5 or step with F7.",
-        "Watch the Registers (changed values are highlighted), Memory and the Console as each instruction executes.",
+        "Watch the Registers (changed values are highlighted), Memory and the Console as each instruction \
+         executes. F10 steps over a function call, F11 steps out of the current function.",
     ),
     ("Step back with F8.", "Undo instructions one at a time, so you can experiment freely."),
     ("Set breakpoints.", "Click next to a line number in the editor, or press F9, to make execution stop there."),
@@ -299,6 +300,12 @@ pub const WELCOME_TIPS: [(&str, &str); 6] = [
          Instruction Inspector shows how an instruction is encoded in binary.",
     ),
 ];
+
+/// Hover text of the welcome window's "show on startup" checkbox, naming the
+/// Help menu item exactly.
+pub fn reopen_hint() -> String {
+    format!("You can reopen it any time from Help › {}.", crate::menus::WELCOME_TIPS_LABEL)
+}
 
 /// The welcome window. `example` is the index of the example offered as a first program.
 pub fn welcome_window(
@@ -357,8 +364,7 @@ pub fn welcome_window(
                 }
             });
             ui.add_space(4.0);
-            ui.checkbox(show_on_startup, "Show this window when the simulator starts")
-                .on_hover_text("You can reopen it any time from Help › Welcome.");
+            ui.checkbox(show_on_startup, "Show this window when the simulator starts").on_hover_text(reopen_hint());
         });
     if close {
         *open = false;
@@ -553,5 +559,10 @@ mod tests {
         assert_eq!(message_kind_label(MessageKind::Warning), "Warning");
         assert_eq!(message_kind_label(MessageKind::Plain), "Message");
         assert_eq!(WELCOME_TIPS.len(), 6);
+    }
+
+    #[test]
+    fn the_reopen_hint_names_the_help_menu_item() {
+        assert_eq!(reopen_hint(), "You can reopen it any time from Help › Welcome tips.");
     }
 }

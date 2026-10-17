@@ -19,6 +19,10 @@
 #    * Then remove the breakpoint and step (F7) through the returns: $v0
 #      grows 1, 2, 6, 24, ... as the frames are popped.
 #    * Use Step Back (F8) to rewind a return and watch the frame reappear.
+#    * Step Over (F10) on the "jal fact" in main computes a whole factorial,
+#      recursion included, in one step. Inside fact, Step Out (F11) finishes
+#      only the current level: it stops just after the "jal fact" of the
+#      fact one level up, with $sp back at that level's frame.
 #
 #  Settings: defaults.
 # =============================================================================

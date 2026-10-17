@@ -5,7 +5,8 @@
 #    * Input dialogs return a value AND a status code in $a1:
 #        0 = OK, -1 = could not parse the number, -2 = Cancel pressed,
 #        -3 = OK pressed with an empty field, -4 = text too long (truncated).
-#      A robust program checks the status before using the value.
+#      A robust program checks the status before using the value, and this
+#      one answers each status with its own message.
 #        51 InputDialogInt     -> $a0 = value
 #        52 InputDialogFloat   -> $f0 = value
 #        53 InputDialogDouble  -> $f0/$f1 = value
@@ -18,8 +19,8 @@
 #
 #  Try this in the simulator
 #    * Run (F5) and answer the dialogs. Then run again and press Cancel,
-#      leave fields empty or type letters where a number is expected, to see
-#      every error path.
+#      leave fields empty or type letters where a number is expected: each
+#      of these gives a different message, so you can see every error path.
 #    * After each dialog closes, look at $a0, $a1 and $f0 in the Registers
 #      tab to see exactly what the service returned.
 #
@@ -28,27 +29,32 @@
 # =============================================================================
 
         .data
-name:        .space  32             # filled in by InputDialogString
-default_name: .asciiz "stranger"
-ask_name:    .asciiz "What is your name?"
-ask_age:     .asciiz "How old are you?"
-ask_like:    .asciiz "Do you enjoy assembly programming?"
-ask_temp:    .asciiz "Enter a temperature in degrees Celsius:"
-ask_height:  .asciiz "How tall are you, in meters?"
-msg_bad_age: .asciiz "That was not a whole number, so I will assume you are 20."
-msg_next:    .asciiz "Next year you will be "
-msg_great:   .asciiz "Great! Keep stepping through programs."
-msg_soon:    .asciiz "Give it time: it grows on you."
-msg_cancel:  .asciiz "No answer is an answer too."
-msg_fahr:    .asciiz "In Fahrenheit that is "
-msg_feet:    .asciiz "In feet that is "
-msg_bye:     .asciiz "Goodbye, "
-s_done:      .asciiz "Dialog demo finished. Name: "
-s_age:       .asciiz ", age: "
-nine:        .float  9.0
-five:        .float  5.0
-thirty_two:  .float  32.0
-feet_per_m:  .double 3.28084
+name:            .space  32             # filled in by InputDialogString
+default_name:    .asciiz "stranger"
+ask_name:        .asciiz "What is your name?"
+ask_age:         .asciiz "How old are you?"
+ask_like:        .asciiz "Do you enjoy assembly programming?"
+ask_temp:        .asciiz "Enter a temperature in degrees Celsius:"
+ask_height:      .asciiz "How tall are you, in meters?"
+msg_bad_age:     .asciiz "That was not a whole number, so I will assume you are 20."
+msg_age_cancel:  .asciiz "You pressed Cancel, so I will assume you are 20."
+msg_age_empty:   .asciiz "You left the field empty, so I will assume you are 20."
+msg_skip_bad:    .asciiz "That was not a number, so I will skip this question."
+msg_skip_cancel: .asciiz "You pressed Cancel, so I will skip this question."
+msg_skip_empty:  .asciiz "You left the field empty, so I will skip this question."
+msg_next:        .asciiz "Next year you will be "
+msg_great:       .asciiz "Great! Keep stepping through programs."
+msg_soon:        .asciiz "Give it time: it grows on you."
+msg_cancel:      .asciiz "No answer is an answer too."
+msg_fahr:        .asciiz "In Fahrenheit that is "
+msg_feet:        .asciiz "In feet that is "
+msg_bye:         .asciiz "Goodbye, "
+s_done:          .asciiz "Dialog demo finished. Name: "
+s_age:           .asciiz ", age: "
+nine:            .float  9.0
+five:            .float  5.0
+thirty_two:      .float  32.0
+feet_per_m:      .double 3.28084
 
         .text
         .globl  main
@@ -65,14 +71,19 @@ main:
         la      $s0, default_name   # cancelled or empty
 have_name:
 
-        # ---- 51: ask for an integer ----------------------------------------
+        # ---- 51: ask for an integer, with a message for each status ----------
         li      $v0, 51             # InputDialogInt
         la      $a0, ask_age
         syscall
         move    $s1, $a0            # the age (valid only if status is 0)
-        beqz    $a1, have_age
+        beqz    $a1, have_age       # status 0: OK
+        la      $a0, msg_bad_age    # -1: could not parse the number
+        beq     $a1, -1, age_warning
+        la      $a0, msg_age_cancel # -2: Cancel pressed
+        beq     $a1, -2, age_warning
+        la      $a0, msg_age_empty  # -3: OK pressed with an empty field
+age_warning:
         li      $v0, 55             # MessageDialog with a warning icon
-        la      $a0, msg_bad_age
         li      $a1, 2
         syscall
         li      $s1, 20
@@ -108,7 +119,10 @@ show_reply:
         li      $v0, 52             # InputDialogFloat -> $f0
         la      $a0, ask_temp
         syscall
-        bnez    $a1, skip_temp      # no usable number: skip this part
+        beqz    $a1, have_temp      # status 0: OK
+        jal     explain_skip        # say why there is no number ($a1 = status)
+        j       temp_done
+have_temp:
         l.s     $f1, nine           # F = C * 9 / 5 + 32
         mul.s   $f12, $f0, $f1
         l.s     $f1, five
@@ -118,19 +132,22 @@ show_reply:
         li      $v0, 57             # MessageDialogFloat shows $f12
         la      $a0, msg_fahr
         syscall
-skip_temp:
+temp_done:
 
         # ---- 53 + 58: read a double, show a double -------------------------
         li      $v0, 53             # InputDialogDouble -> $f0/$f1
         la      $a0, ask_height
         syscall
-        bnez    $a1, skip_height
+        beqz    $a1, have_height    # status 0: OK
+        jal     explain_skip
+        j       height_done
+have_height:
         l.d     $f2, feet_per_m
         mul.d   $f12, $f0, $f2      # meters * 3.28084
         li      $v0, 58             # MessageDialogDouble shows $f12/$f13
         la      $a0, msg_feet
         syscall
-skip_height:
+height_done:
 
         # ---- 59: a message followed by another string --------------------------
         li      $v0, 59             # MessageDialogString
@@ -157,3 +174,20 @@ skip_height:
 
         li      $v0, 10             # exit
         syscall
+
+# -----------------------------------------------------------------------------
+# explain_skip: tell the user why a question is skipped. $a1 = the status of an
+# input dialog that gave no number: -1 (not a number), -2 (Cancel) or -3 (empty).
+# A leaf function: it changes only $v0, $a0 and $a1.
+# -----------------------------------------------------------------------------
+explain_skip:
+        la      $a0, msg_skip_bad   # -1: could not parse the number
+        beq     $a1, -1, show_skip
+        la      $a0, msg_skip_cancel # -2: Cancel pressed
+        beq     $a1, -2, show_skip
+        la      $a0, msg_skip_empty # -3: OK pressed with an empty field
+show_skip:
+        li      $v0, 55             # MessageDialog with an information icon
+        li      $a1, 1
+        syscall
+        jr      $ra

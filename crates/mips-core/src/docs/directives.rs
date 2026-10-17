@@ -97,7 +97,7 @@ pub(super) static DIRECTIVE_DOCS: &[DirectiveDoc] = &[
         name: ".ascii",
         syntax: ".ascii \"text\" [, \"text\" ...]",
         summary: "Store string bytes without a terminator",
-        description: "Stores the characters of each string, one byte each, with no NUL terminator. Escapes \\n, \\t, \\r, \\0, \\\\, \\\", \\' and \\xHH are understood. Use it to build a string from pieces; the last piece is usually written with .asciiz.",
+        description: "Stores the characters of each string, one byte each, with no NUL terminator. Characters are Latin-1, as in MARS: ASCII plus accented letters such as é (233); a character outside Latin-1, such as an emoji, is an error. Escapes \\n, \\t, \\r, \\0, \\\\, \\\", \\' and \\xHH are understood. Use it to build a string from pieces; the last piece is usually written with .asciiz.",
         example: "        .data\ngreeting: .ascii \"Hello, \"\n          .asciiz \"world!\\n\"  # continues the same string",
     },
     DirectiveDoc {
@@ -126,7 +126,7 @@ pub(super) static DIRECTIVE_DOCS: &[DirectiveDoc] = &[
         name: ".globl",
         syntax: ".globl symbol [, symbol ...]",
         summary: "Mark symbols as global",
-        description: "Declares labels as global (visible to other files). In a single-file program it has no effect on execution, but it is conventional to write .globl main; the Labels panel shows which symbols are global. A warning is given if a declared symbol is never defined.",
+        description: "Declares labels as global (visible to other files). In a single-file program it has no effect on execution, but it is conventional to write .globl main; the Labels & Variables panel shows which symbols are global. A warning is given if a declared symbol is never defined.",
         example: "        .globl main\n        .text\nmain:   li   $v0, 10\n        syscall",
     },
     DirectiveDoc {

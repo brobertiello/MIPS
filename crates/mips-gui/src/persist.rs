@@ -2,6 +2,7 @@
 //! dock layout, and the open document (path, plus the text whenever it is
 //! not safely on disk — untitled or with unsaved changes).
 
+use crate::breakpoint_list::{BreakpointStore, SavedBreakpoint};
 use crate::document::Document;
 use crate::files::LineEnding;
 use crate::panels::Tab;
@@ -17,6 +18,8 @@ pub const KEY_SETTINGS: &str = "mips.settings";
 pub const KEY_DOCK: &str = "mips.dock";
 /// Storage key for [`Session`].
 pub const KEY_SESSION: &str = "mips.session";
+/// Storage key for the breakpoints remembered per file ([`BreakpointStore`]).
+pub const KEY_BREAKPOINTS: &str = "mips.breakpoints";
 
 /// The document as it was when the app last saved its state.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +35,8 @@ pub struct Session {
     pub example_name: Option<String>,
     /// Line ending used when saving the file.
     pub line_ending: LineEnding,
+    /// The document's breakpoints, by source line (restored after the next assemble).
+    pub breakpoints: Vec<SavedBreakpoint>,
 }
 
 impl Session {
@@ -46,6 +51,7 @@ impl Session {
             dirty: keep_text && doc.dirty,
             example_name: if doc.path.is_none() { example_name.map(str::to_string) } else { None },
             line_ending,
+            breakpoints: Vec::new(),
         }
     }
 }
@@ -69,7 +75,7 @@ pub fn sanitize_settings(s: &mut Settings) {
     s.tab_width = s.tab_width.clamp(1, 16);
     s.recent_files.truncate(10);
     s.pipeline.rows = s.pipeline.rows.clamp(1, 256);
-    // Older versions allowed 10,000,000 steps (about 8 GB of undo data).
+    // Older versions allowed 10,000,000 steps (about 7 GB of undo data).
     s.machine.history_limit = s.machine.history_limit.min(crate::settings_ui::MAX_HISTORY_LIMIT);
 }
 
@@ -86,10 +92,17 @@ pub fn dock_is_valid(dock: &DockState<Tab>) -> bool {
 }
 
 /// Write everything to storage.
-pub fn save(storage: &mut dyn eframe::Storage, settings: &Settings, dock: &DockState<Tab>, session: &Session) {
+pub fn save(
+    storage: &mut dyn eframe::Storage,
+    settings: &Settings,
+    dock: &DockState<Tab>,
+    session: &Session,
+    breakpoints: &BreakpointStore,
+) {
     eframe::set_value(storage, KEY_SETTINGS, settings);
     eframe::set_value(storage, KEY_DOCK, dock);
     eframe::set_value(storage, KEY_SESSION, session);
+    eframe::set_value(storage, KEY_BREAKPOINTS, breakpoints);
 }
 
 #[cfg(test)]
@@ -122,9 +135,18 @@ mod tests {
         let mut dock = crate::app::default_layout();
         let path = dock.find_tab(&Tab::Pipeline).unwrap();
         dock.remove_tab(path);
-        let session =
-            Session { file: Some("x.asm".into()), text: Some("nop".into()), dirty: true, ..Default::default() };
-        save(&mut storage, &settings, &dock, &session);
+        let bp = SavedBreakpoint { file: Some("lib.asm".into()), line: 4, word: 1 };
+        let session = Session {
+            file: Some("x.asm".into()),
+            text: Some("nop".into()),
+            dirty: true,
+            breakpoints: vec![bp.clone()],
+            ..Default::default()
+        };
+        let mut store = BreakpointStore::default();
+        store.set(std::path::Path::new("y.asm"), vec![bp]);
+        settings.machine.program_args = vec!["a b".into(), "c".into()];
+        save(&mut storage, &settings, &dock, &session, &store);
 
         let st: Option<&dyn eframe::Storage> = Some(&storage);
         assert_eq!(load_settings(st), settings);
@@ -132,6 +154,18 @@ mod tests {
         assert!(back.find_tab(&Tab::Pipeline).is_none());
         assert!(back.find_tab(&Tab::Editor).is_some());
         assert_eq!(load::<Session>(st, KEY_SESSION), Some(session));
+        assert_eq!(load::<BreakpointStore>(st, KEY_BREAKPOINTS), Some(store));
+    }
+
+    /// Sessions saved before breakpoints were remembered still load.
+    #[test]
+    fn old_sessions_load_without_breakpoints() {
+        let mut storage = MemStorage::default();
+        storage.0.insert(KEY_SESSION.into(), "(file: Some(\"a.asm\"), dirty: false)".into());
+        let st: Option<&dyn eframe::Storage> = Some(&storage);
+        let s = load::<Session>(st, KEY_SESSION).expect("decodes");
+        assert_eq!(s.file, Some(PathBuf::from("a.asm")));
+        assert!(s.breakpoints.is_empty());
     }
 
     #[test]

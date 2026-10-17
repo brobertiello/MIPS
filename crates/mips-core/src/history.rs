@@ -9,7 +9,7 @@
 //! is discarded for every new one, so long runs keep the most recent steps.
 
 use crate::cpu::CpuState;
-use crate::machine::Status;
+use crate::machine::{ControlTransfer, Status};
 use crate::memory::MemUndo;
 use crate::syscalls::SysState;
 use crate::trace::Stats;
@@ -34,6 +34,8 @@ pub struct StepRecord {
     pub input_consumed: String,
     /// Whether the step pushed an entry onto the execution trace.
     pub traced: bool,
+    /// The machine's last control transfer before the step.
+    pub last_transfer: Option<ControlTransfer>,
 }
 
 impl StepRecord {
@@ -49,6 +51,7 @@ impl StepRecord {
             console_len: None,
             input_consumed: String::new(),
             traced: false,
+            last_transfer: None,
         }
     }
 

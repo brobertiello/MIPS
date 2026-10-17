@@ -12,8 +12,8 @@
 #      case numbers with a single test.
 #
 #  Try this in the simulator
-#    * In the Labels tab, look at jump_table in .data: its words hold the
-#      addresses of case_0 .. case_3 (compare with the Text Segment).
+#    * In the Labels & Variables tab, look at jump_table in .data: its words
+#      hold the addresses of case_0 .. case_3 (compare with the Text Segment).
 #    * Step (F7) through the switch and watch $t2 receive a code address just
 #      before "jr $t2" jumps there.
 #    * Watch $at in the Registers tab: pseudo branches with constants use it.

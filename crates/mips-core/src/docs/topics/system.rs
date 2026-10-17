@@ -199,7 +199,7 @@ wait_tx:
         syscall
 ```
 
-Run it (F5), click into the key area of the Keyboard & Display panel and type. Polling is simple but wastes time: the processor spends almost all of it spinning in the `poll` loop. Run the program at a slow speed to watch this in the Text Segment.
+Run it (F5), click into the key area of the Keyboard & Display panel and type. From the command line, give the keys with `--keys`, as in `mips-cli run echo.asm --keys "hello q"`: the characters the program writes to the display appear on standard output, in order with its console output. Polling is simple but wastes time: the processor spends almost all of it spinning in the `poll` loop. Run the program at a slow speed to watch this in the Text Segment.
 
 ## Interrupt-driven I/O
 
@@ -408,9 +408,10 @@ pub(super) const DEBUGGING_TIPS: &str = r##"Assembly programs rarely work the fi
 
 When assembling (F3) fails, the Messages panel lists every error with its line, and the editor marks the lines; click a message to jump there. Typical messages and their causes:
 
-- An unknown instruction usually means a typo (`addd`), or a pseudo-instruction while pseudo-instructions are disabled in Settings.
+- An unknown instruction usually means a typo (`addd`); the message suggests the closest instruction name. With pseudo-instructions turned off (**Settings > Pseudo-instructions**), a pseudo-instruction such as `li` or `blt` is reported as "pseudo-instruction ... not allowed (turn on pseudo-instructions)" instead.
 - Wrong operands: too few or too many operands, a missing `$` on a register, or a register where a constant is expected.
-- A value out of range: for example a shift amount above 31 or `andi` with a negative constant.
+- A label where a number is expected: `li $t1, len` or `addi $t2, $zero, len` with a label `len` is reported as "'len' is a label (an address): use la to load its address, or lw to load the word stored there". The difference of two labels, such as `end - start`, is a number and is fine.
+- A value out of range: for example a shift amount above 31 (`sll $t0, $t1, 32`), or, with pseudo-instructions turned off, an `andi` constant outside 0 to 65535. (With pseudo-instructions on, a constant that does not fit is built in `$at` instead, so `andi $t0, $t1, -1` is not an error.)
 - An undefined label: misspelled, or wrong capitalisation (labels are case-sensitive).
 - A duplicate label: the same name defined twice.
 - An instruction in the data segment: the `.text` directive is missing.
@@ -424,6 +425,9 @@ When the program stops with an error, the message gives the address of the fault
 ## Step, predict, check
 
 - **Step (F7)** one instruction at a time. Before each step, predict what will change; afterwards, the changed registers are highlighted in the Registers panel and changed memory is highlighted in the Memory panel. The first time a prediction is wrong, you have found the bug or a misunderstanding.
+- **Step Over (F10)** on a `jal` (or another call such as `jalr` or `bal`) runs the whole function call and stops at the instruction after it, so you can skip functions you already trust. On any other instruction it is the same as Step. A recursive call is run to the end too: Step Over stops only when the call it started has returned.
+- **Step Out (F11)** runs until the function you are in returns, and stops in the caller just after its `jal`. Use it when you have stepped into a function and seen enough. In `main`, which no `jal` called, it runs on like Run.
+- Breakpoints still work with Step Over and Step Out: if the program reaches a breakpoint before the call returns, it stops there.
 - **Step Back (F8)** undoes steps. If a register suddenly holds a strange value, step back until it changes back, and you are at the instruction that wrote it.
 - **Breakpoints (F9)** let you run quickly (F5) to the interesting part instead of stepping through everything before it. **Run > Run to Cursor** (or Run to here in the Text Segment's right-click menu) does the same without leaving a breakpoint behind.
 - **Pause (F6)** stops a program that runs too long, for example an infinite loop; the Text Segment then shows where it was.
@@ -433,7 +437,7 @@ When the program stops with an error, the message gives the address of the fault
 
 - Registers: hover over a value to see it as signed, unsigned, hex and float at once. Switch to decimal when you are thinking about counters, to hex when you are thinking about addresses.
 - Memory: jump to your data with the .data button or by typing a label, and use the Stack view to check stack frames: every saved `$ra` should be a text-segment address such as 0x004000xx.
-- Labels: confirm where each label really is. A data label that is not a multiple of 4 cannot be used with `lw`.
+- Labels & Variables: confirm where each label really is, and read your variables the way you declared them: the current values of a `.word` array as integers, a `.asciiz` string as text, a `.float` or `.double` as a number. A data label that is not a multiple of 4 cannot be used with `lw`.
 - Instruction Inspector: check exactly what an instruction does with the current values, which address a load will read and whether a branch will be taken.
 - Console: your program's output, and where it reads input; the status bar says Waiting for input when the program is waiting for you.
 
@@ -468,6 +472,35 @@ main:   li   $t0, 0x1234
 ```
 
 (Do not use it to show `$sp` itself, which it changes while it runs.)
+
+## Testing with the same input every time
+
+A bug that appears only for some inputs is easier to chase when every run gets the same input.
+
+- Program arguments: type them into the Program arguments field of the Settings window (**Settings > All settings…**), separated by spaces, with quotes around an argument that contains spaces. Each run then starts with the number of arguments in `$a0` (argc) and the address of an array of pointers to the argument strings in `$a1` (argv), the array ending with a zero word.
+- Console input: the Console's Load input… button reads a text file and hands its lines to the program as if you had typed them, and Save… keeps the output of a run so you can compare it with the next one.
+- Random numbers: a fixed seed in the Settings window makes services 40 to 44 produce the same numbers every run.
+
+This program prints its arguments, one per line. Give it the arguments `one "two words" 3` and step through it with the Memory panel at `$a1` to see the pointer array:
+
+```
+# Print the program arguments, one per line
+        .text
+main:   move $s0, $a0           # argc: how many arguments
+        move $s1, $a1           # argv: address of the first pointer
+next:   beqz $s0, done
+        lw   $a0, 0($s1)        # argv[i]: address of one argument string
+        li   $v0, 4             # print_string
+        syscall
+        li   $a0, '\n'
+        li   $v0, 11            # print_char
+        syscall
+        addiu $s1, $s1, 4       # next pointer
+        addiu $s0, $s0, -1
+        b    next
+done:   li   $v0, 10
+        syscall
+```
 
 ## Common bugs and their symptoms
 

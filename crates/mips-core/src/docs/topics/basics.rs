@@ -28,6 +28,7 @@ Everything after a `#` is a comment. `.data` and `.text` say where things go in 
 - **Run (F5)** runs the program until it ends, reaches a breakpoint or waits for input. Output appears in the **Console** panel. Press F5 again to continue after a breakpoint.
 - **Pause (F6)** stops a running program so you can look at its state. It is also how you escape from an infinite loop.
 - **Step (F7)** executes exactly one instruction. This is the heart of learning with a simulator: predict what the next instruction will do, press F7, and check that the registers changed the way you expected.
+- **Step Over (F10)** works like Step, except on a function call (`jal`, `jalr`, `bal`): it runs the whole call and stops at the instruction after it. **Step Out (F11)** runs until the current function returns and stops in its caller. Both stop early at a breakpoint.
 - **Step Back (F8)** undoes the last instruction, restoring registers, memory and console output. You can step back many times, even after the program has finished, to find the moment something went wrong.
 - **Reset (F12)** puts the program back at its first instruction with fresh registers and memory, ready to run again.
 
@@ -35,7 +36,7 @@ If you edit the source and then press Run or Step, the simulator assembles it ag
 
 ## Breakpoints
 
-A breakpoint makes Run stop just before a chosen instruction executes. Press **F9** (Toggle Breakpoint) to set or clear one on the current line, or click in the editor gutter next to a line number, or click the breakpoint column of the Text Segment. A dot marks each breakpoint. Then press F5: the program runs at full speed and pauses when it reaches the breakpoint, and the Text Segment shows where it stopped. **Run > Run to Cursor** runs up to the line with the editor's text cursor, and **Run > Clear All Breakpoints** removes them all.
+A breakpoint makes Run stop just before a chosen instruction executes. Press **F9** (Toggle Breakpoint) to set or clear one on the current line, or click in the editor gutter next to a line number, or click the breakpoint column of the Text Segment. A dot marks each breakpoint. Then press F5: the program runs at full speed and pauses when it reaches the breakpoint, and the Text Segment shows where it stopped. **Run > Run to Cursor** runs up to the line with the editor's text cursor, **Run > Breakpoints…** lists every breakpoint with its address, label and source line (go to one or remove it from there), and **Run > Clear All Breakpoints** removes them all.
 
 ## A tour of the panels
 
@@ -45,10 +46,10 @@ The window is made of panels arranged as tabs. Drag a tab to move it, to split t
 - **Text Segment**: the assembled program, one row per machine instruction, showing the breakpoint column, the label, the address, the machine code in hex, the basic (real) instruction and the source line it came from. A pseudo-instruction that became several real instructions shows each of them. The row about to execute is highlighted with an arrow. Double-click a row to jump to its source line; right-click it to run to it, show it in memory or open its reference page.
 - **Registers**: the 32 general-purpose registers plus PC, HI and LO (Integer tab), the 32 floating-point registers and the condition flags (Floating point tab), and the exception registers BadVAddr, Status, Cause and EPC with their bit fields decoded (Coprocessor 0 tab). Values changed by the last step or run are highlighted. A format selector shows values in hex, decimal and other forms; hover over a register to see its conventional use; double-click a value to change it while the program is paused.
 - **Memory**: a view of memory with 16 bytes per row and an ASCII column, shown as Words or Bytes. The Jump to buttons (.data, .extern, $gp, heap, $sp, .text, .ktext, .kdata and MMIO) go to each region, and you can type an address or a label to go to. Recently written bytes are highlighted and the addresses in $sp, $fp and $gp are marked. The Stack view lists the words starting at $sp with their offsets, which makes stack frames easy to read.
-- **Console**: everything your program prints. When the program reads input (read_int, read_string and similar services), type into the input line at the bottom and press Enter. The Clear and Copy buttons empty the console or copy its text.
+- **Console**: everything your program prints. When the program reads input (read_int, read_string and similar services), type into the input line at the bottom and press Enter. The Clear and Copy buttons empty the console or copy its text, Save… writes it to a file, and Load input… queues the lines of a text file as input, one line for each read, as if you had typed them. A program that prints a lot keeps only its last 4 MiB of output on screen; a note says how much earlier text is not shown.
 - **Messages**: assembler errors and warnings, plus run-time messages such as exceptions and the exit status of the program. Click a message to jump to the source line it refers to.
-- **Labels**: every label in the program with its address and segment. Click one to show it in the Text Segment or in Memory, double-click to see where it is defined.
-- **Instruction Inspector**: everything about one instruction. It shows the 32 bits split into fields (op, rs, rt, rd, shamt, funct, immediate, ...) with the meaning of each, the instruction format, what the instruction does written with its actual registers, the current values of its operands, the target of a branch and whether it would be taken now, and the memory address a load or store would use. Click a row in the Text Segment to inspect it, or let it follow the PC. Its decoder playground turns a hex word you type into an instruction, or one line of assembly into machine code.
+- **Labels & Variables**: every label in the program with its address and segment. For a variable in a data segment it also shows how it was declared (`.word`, `.byte`, `.float`, `.double`, `.asciiz`, `.space`, ...) and its current value, written the way it was declared: whole numbers, floating-point numbers, characters or text. The values follow the program as it runs, so this is the easiest place to watch your variables change. Click a label to show it in the Text Segment or in Memory, double-click to see where it is defined.
+- **Instruction Inspector**: everything about one instruction. It shows the 32 bits split into fields (op, rs, rt, rd, shamt, funct, immediate, ...) with the meaning of each, the instruction format, what the instruction does written with its actual registers, the current values of its operands, the target of a branch and whether it would be taken now, and the memory address a load or store would use. Click a row in the Text Segment to inspect it, or let it follow the PC. Its decoder playground turns a hex word you type into an instruction, or one line of assembly into machine code, and its Number converter mode shows a number you type in decimal, hexadecimal and binary at once.
 - **Reference**: this documentation. Besides the tutorials it has a page for every instruction, pseudo-instruction, directive, syscall, register and exception, and a search box.
 - **Pipeline**: how the instructions that just ran would flow through a classic five-stage pipeline, with stalls, forwarding and hazards explained. See the Five-Stage Pipeline topic.
 - **Bitmap Display**: a grid of coloured pixels drawn from memory, for graphics programs. See the Memory-Mapped I/O topic.
@@ -56,19 +57,23 @@ The window is made of panels arranged as tabs. Drag a tab to move it, to split t
 
 ## The toolbar and the status bar
 
-The toolbar has buttons for Assemble, Run (Continue when the program is paused), Pause, Step, Back (Step Back) and Reset, and a speed control. At **Max** the program runs as fast as possible; choose a slow speed such as 2 or 5 instr/s (instructions per second) to watch a program run, with every panel updating after each instruction. The Delay slots checkbox shows and changes whether branch delay slots are simulated (they are off by default; see the Branch Delay Slots topic).
+The toolbar has buttons for Assemble, Run (Continue when the program is paused), Pause, Step, Step Over, Step Out, Back (Step Back) and Reset, and a speed control. At **Max** the program runs as fast as possible; choose a slow speed such as 2 or 5 instr/s (instructions per second) to watch a program run, with every panel updating after each instruction. The Delay slots checkbox shows and changes whether branch delay slots are simulated (they are off by default; see the Branch Delay Slots topic).
 
-The status bar at the bottom shows the state of the program (Idle, Ready, Running, Paused, Paused at breakpoint, Waiting for input, Finished (exit code N), Finished (end of program), or Error), the PC and the instruction stored there, how many instructions have run and how many steps can be undone, the file name with a marker when it has unsaved changes, and the line and column of the text cursor.
+The status bar at the bottom shows the state of the program (Idle, Ready, Running, Paused, Paused at breakpoint, Waiting for input, Finished (exit code N), Finished (end of program), or Error), the PC and the instruction stored there, how many instructions have run and how many steps can be undone, the file name with a marker when it has unsaved changes, and the line and column of the text cursor. For more numbers, **View > Statistics…** shows how many instructions have run and of which kinds (arithmetic and logic, loads, stores, branches, jumps, syscalls, floating point), with percentages and the cycles per instruction of the pipeline model, which is a quick way to compare two versions of a program.
 
 ## Files and examples
 
 - **File > New** (Ctrl+N), **File > Open…** (Ctrl+O), **File > Save** (Ctrl+S) and **File > Save As…** (Ctrl+Shift+S) work as usual, and **File > Open Recent** lists the files you used last. Source files normally end in .asm (.s and .mips are accepted too). The simulator also remembers your text between sessions, so closing the window does not lose unsaved work.
 - **File > Examples** has ready-made programs grouped by category (Basics, Arrays and strings, Functions and more). Each starts with a comment that explains what it teaches and what to watch while it runs.
-- **File > Export** saves the machine code (as hex words, as binary text or as raw bytes), a dump of the data segment, or a listing with addresses, machine code and source side by side.
+- **File > Export** saves the machine code (as hex words, as binary text or as raw bytes), a dump of the data (the data segments, the heap and the stack in use), or a listing with addresses, machine code and source side by side. **File > Export > Memory range…** saves any part of memory (give the start and end as addresses, labels or registers such as `$sp`), and **File > Export > Registers…** saves the value of every register. These exports show the current contents, so you can save the state of a program in the middle of a run.
 
 ## Settings
 
 The Settings menu switches the most common options directly, and **Settings > All settings…** opens the Settings window with all of them. Settings control how programs run and look: whether branch delay slots are simulated, whether execution starts at the label `main`, whether a program may modify its own code, how many steps can be undone, whether syscalls may read and write files, whether pseudo-instructions are allowed (turn them off to practise with real instructions only), the editor font and tab width, the colour theme, and whether registers are shown by name (`$t0`) or by number (`$8`).
+
+## Program arguments
+
+A program can receive arguments when it starts, like the command-line arguments of a C program's `main(int argc, char *argv[])`. Type them into the **Program arguments** field of the Settings window, separated by spaces; put quotes around an argument that contains spaces, as in `"New York" 42`. When the program starts (after F3 or F12), `$a0` holds the number of arguments (argc) and `$a1` the address of an array of pointers to the argument strings (argv), followed by a zero word. The strings and the array are stored at the top of the stack, and `$sp` starts below them, so the program's own stack does not overwrite them. With no arguments, `$a0` and `$a1` start as 0. From the command line, write the arguments after `--`: `mips-cli run program.asm -- one two`. The Debugging Tips topic has a program that prints its arguments.
 
 ## A suggested first session
 
@@ -111,13 +116,13 @@ main:
         syscall
 ```
 
-Assemble it (F3) and run it (F5): the Console shows `x + y = 42`. Then look at the Memory panel at address 0x10010000 to find x, y and result, and at the Labels panel to see the address of every label.
+Assemble it (F3) and run it (F5): the Console shows `x + y = 42`. Then look at the Memory panel at address 0x10010000 to find x, y and result, and at the Labels & Variables panel to see the address of every label and the current values of x, y, result and msg.
 
 ## The parts of a line
 
 A line has up to four parts, all optional: `label: mnemonic operands # comment`.
 
-- **Labels** end with a colon and give a name to the address of whatever follows: a variable, an array, or an instruction you want to branch to. A label may stand alone on a line, and then names the next item. Label names are case-sensitive, contain letters, digits, `_`, `.` and `$`, and may not start with a digit. A label cannot be an instruction name, a register or a directive, and each label may be defined only once.
+- **Labels** end with a colon and give a name to the address of whatever follows: a variable, an array, or an instruction you want to branch to. A label may stand alone on a line, and then names the next item. Label names are case-sensitive, contain letters, digits, `_`, `.` and `$`, and may not start with a digit. A label cannot be a register name (`$t0:`) or a directive (`.data:`), and each label may be defined only once. As in MARS, a label may have the same name as an instruction (`b:` or `div:` is accepted, because the `:` makes it a label), but a name that is not also an instruction is easier to read.
 - **Mnemonics** name an instruction (`add`, `lw`, `beq`) or, when they start with a dot, a directive (`.word`, `.text`). Mnemonics and directives are not case-sensitive: `ADD` works like `add`.
 - **Operands** follow the mnemonic, separated by commas: registers such as `$t0` (the `$` is required), numbers, labels, and memory operands such as `4($sp)`.
 - **Comments** start with `#` and run to the end of the line. Comment generously: assembly code is hard to read later without them.
@@ -142,9 +147,10 @@ The Reference panel lists every directive with examples.
 
 - Integers can be decimal (`42`, `-7`), hexadecimal (`0x2a`) or binary (`0b101010`).
 - Character literals such as `'A'`, `'\n'` and `'0'` stand for their ASCII codes: `li $t0, 'A'` puts 65 into `$t0`.
-- Strings use double quotes and understand the escapes `\n`, `\t`, `\0`, `\\` and `\"`.
+- Strings use double quotes and understand the escapes `\n`, `\t`, `\0`, `\\` and `\"`. Each character takes one byte: besides ASCII, the accented letters of the Latin-1 character set (such as `'é'`, 233) are allowed, but a character outside it, such as an emoji, is an error (see System Calls and Console I/O).
 - Floating-point numbers such as `3.14` or `-2.5e-3` are used with `.float`, `.double`, `li.s` and `li.d`.
 - Constant expressions are evaluated by the assembler: `.word 4*10`, `.space SIZE*4` with an `.eqv` constant, or `lw $t0, array+8` for the third word of an array.
+- A label stands for an address. Use it with `la`, with loads and stores, as a branch or jump target, or in `.word`. Where an instruction expects a plain number, as in `li` or `addi`, a label is an error ("'len' is a label (an address): use la to load its address, or lw to load the word stored there"), but the distance between two labels, such as `end - start`, is a number and is allowed.
 
 ## Where execution starts and how it ends
 
@@ -166,7 +172,8 @@ Some of the instructions in the example, such as `li`, `la`, `move` and `lw $t0,
 - No exit syscall at the end, so the program runs into whatever follows.
 - Using `.ascii` instead of `.asciiz` for a string printed with service 4, so the output continues into the next variable.
 - Writing a register without the `$`, such as `add t0, t1, t2`.
-- Using the same label twice, or naming a label after an instruction (`loop` is fine, `add` is not).
+- Using the same label twice, or naming a label after a register (`$t0:`).
+- Writing `li $t0, msg` to get the address of a variable: `li` takes a number, so use `la $t0, msg` for the address (or `lw $t0, msg` for the word stored there).
 "##;
 
 /// `registers-and-conventions`: the register file and the software conventions.

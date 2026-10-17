@@ -7,10 +7,11 @@
 //! whether an operand mentions a label ([`Val::label`]) and on label-free
 //! constant values, so both passes always choose the same expansion.
 
-use super::AsmError;
 use super::expr::Expr;
 use super::operands::{K, Opnd};
+use super::{AsmError, is_mnemonic};
 use crate::isa::{EVEN_FD, EVEN_FS, EVEN_FT, Fields, ImmKind, Op, Syntax};
+use crate::layout::Segment;
 
 const ZERO: u32 = 0;
 const AT: u32 = 1;
@@ -74,6 +75,11 @@ impl Gen {
             Gen::Branch { op, fields, target, text, col } => {
                 let t = target_addr(*target, text, *col, "branch")?;
                 let disp = (t as i64 - (pc as i64 + 4)) / 4;
+                // A label must name code; a numeric address that can be
+                // encoded is taken as written (it may come from a disassembly).
+                if target.label || !fits_s16(disp) {
+                    not_code_target(t, text, *col, "branch")?;
+                }
                 if !fits_s16(disp) {
                     return Err(AsmError::new(
                         format!(
@@ -90,6 +96,9 @@ impl Gen {
             Gen::Jump { op, target, text, col } => {
                 let t = target_addr(*target, text, *col, "jump")?;
                 let region = pc.wrapping_add(4) & 0xF000_0000;
+                if target.label || t & 0xF000_0000 != region {
+                    not_code_target(t, text, *col, "jump")?;
+                }
                 if t & 0xF000_0000 != region {
                     return Err(AsmError::new(
                         format!(
@@ -110,6 +119,30 @@ impl Gen {
 
 fn describe_target(text: &str, t: u32) -> String {
     if text.starts_with(|c: char| c.is_ascii_digit()) { format!("0x{t:08x}") } else { format!("'{text}' (0x{t:08x})") }
+}
+
+/// A branch or jump to an address outside the code segments (typically a
+/// data label) can never be right, and "use 'j'" would not help either.
+fn not_code_target(t: u32, text: &str, col: u32, what: &str) -> Result<(), AsmError> {
+    let seg = Segment::of(t);
+    if seg.is_code() {
+        return Ok(());
+    }
+    let place = match seg {
+        Segment::Reserved => "in the reserved area below .text".to_string(),
+        Segment::Heap => "in the heap".to_string(),
+        Segment::Stack => "in the stack".to_string(),
+        Segment::Mmio => "in the memory-mapped I/O area".to_string(),
+        other => format!("in the {} segment", other.name()),
+    };
+    Err(AsmError::new(
+        format!(
+            "{what} target {} is {place}, not in code - branches and jumps must go to instructions in .text (or \
+             .ktext)",
+            describe_target(text, t)
+        ),
+        col,
+    ))
 }
 
 fn target_addr(v: Val, text: &str, col: u32, what: &str) -> Result<u32, AsmError> {
@@ -301,6 +334,8 @@ pub(crate) struct Expander<'a> {
     /// Evaluates an expression (pass-dependent).
     pub resolve: &'a mut dyn FnMut(&Expr) -> Result<Val, AsmError>,
     out: Vec<Gen>,
+    /// The mnemonic being expanded (for messages).
+    mn: String,
 }
 
 fn internal(what: &str) -> AsmError {
@@ -312,6 +347,18 @@ fn gpr(o: &Opnd) -> Result<u32, AsmError> {
         Opnd::Gpr { num, .. } => Ok(*num as u32),
         _ => Err(internal("expected an integer register")),
     }
+}
+
+/// The operand is the register `$at`.
+fn is_at(o: &Opnd) -> bool {
+    matches!(o, Opnd::Gpr { num, .. } if u32::from(*num) == AT)
+}
+
+/// GPR loads/stores whose expansion would go wrong if `$rt` were `$at` and
+/// `$at` had to hold the address first: stores read `$rt` (and `sc` writes
+/// it back), `lwl`/`lwr` merge into it.
+fn reads_rt(op: Op) -> bool {
+    matches!(op, Op::Sb | Op::Sh | Op::Sw | Op::Swl | Op::Swr | Op::Sc | Op::Lwl | Op::Lwr)
 }
 
 fn imm_expr(o: &Opnd) -> Result<&Expr, AsmError> {
@@ -327,13 +374,15 @@ impl<'a> Expander<'a> {
         delay_slots: bool,
         resolve: &'a mut dyn FnMut(&Expr) -> Result<Val, AsmError>,
     ) -> Self {
-        Self { allow_pseudo, delay_slots, resolve, out: Vec::new() }
+        Self { allow_pseudo, delay_slots, resolve, out: Vec::new(), mn: String::new() }
     }
 
     /// Expand `mn` (lowercase mnemonic) with `ops`. Returns `Ok(None)` if the
     /// mnemonic is neither a real nor a pseudo instruction.
     pub fn expand(&mut self, mn: &str, ops: &[Opnd]) -> Result<Option<Vec<Gen>>, AsmError> {
         self.out.clear();
+        self.mn.clear();
+        self.mn.push_str(mn);
         let kinds: Vec<K> = ops.iter().map(Opnd::kind).collect();
         if let Some(form) = PFORMS.iter().find(|f| f.kinds == kinds.as_slice() && f.mnemonics.contains(&mn)) {
             // `nop` is a basic instruction in MARS (it is simply the word 0), so
@@ -365,10 +414,67 @@ impl<'a> Expander<'a> {
         (self.resolve)(e)
     }
 
+    /// The value of an operand that must be an integer (not an address):
+    /// `li $t1, len` and `addi $t2, $zero, label` almost always mean the
+    /// value stored at the label, so a label (or label + constant) is an
+    /// error here, as in MARS. A difference of labels is a constant.
+    /// Checked once the labels are known (pass 2), so that an undefined name
+    /// is reported as such.
+    fn int_val(&mut self, e: &Expr) -> Result<Val, AsmError> {
+        let v = self.val(e)?;
+        if v.known
+            && let Some(label) = e.address_label()
+        {
+            let msg = if e.as_symbol().is_some() {
+                format!(
+                    "'{label}' is a label (an address): use la to load its address, or lw to load the word stored there"
+                )
+            } else {
+                format!(
+                    "'{}' is an address (it uses the label '{label}'): use la to load an address, or lw to load the \
+                     word stored there",
+                    e.text
+                )
+            };
+            return Err(AsmError::new(msg, e.col));
+        }
+        Ok(v)
+    }
+
+    /// `o` is `$at`, which this expansion overwrites as its scratch register
+    /// while it still needs `o`.
+    fn at_clash(&self, o: &Opnd) -> AsmError {
+        AsmError::new(
+            format!(
+                "'{}' can't use '{}' here: its expansion needs $at as a scratch register - use another register",
+                self.mn,
+                o.text()
+            ),
+            o.col(),
+        )
+    }
+
+    /// Error if `o` is `$at` (see [`Expander::at_clash`]).
+    fn not_at(&self, o: &Opnd) -> Result<(), AsmError> {
+        if is_at(o) { Err(self.at_clash(o)) } else { Ok(()) }
+    }
+
+    /// `$at` is the base register of an address that is built in `$at`.
+    fn at_base_clash(&self, col: u32) -> AsmError {
+        AsmError::new(
+            format!(
+                "'{}' can't use '$at' as the base register here: with this offset its expansion needs $at as a \
+                 scratch register - use another register",
+                self.mn
+            ),
+            col,
+        )
+    }
+
     /// Value of an immediate operand checked against `lo..=hi`.
     fn ranged(&mut self, o: &Opnd, lo: i64, hi: i64, what: &str) -> Result<u32, AsmError> {
         let e = imm_expr(o)?;
-        let v = self.val(e)?;
+        let v = self.int_val(e)?;
         if !v.known {
             return Ok(0);
         }
@@ -471,10 +577,13 @@ impl<'a> Expander<'a> {
         self.i(Op::Ori, AT, AT, (w & 0xFFFF) as i64);
     }
 
-    /// `li $at, imm` for an immediate operand; returns `$at`.
-    fn li_operand_at(&mut self, o: &Opnd) -> Result<u32, AsmError> {
+    /// `li $at, imm` for an immediate operand; returns `$at`. `src` is the
+    /// register operand the expansion reads after this, which therefore must
+    /// not be `$at`.
+    fn li_operand_at(&mut self, o: &Opnd, src: &Opnd) -> Result<u32, AsmError> {
         let e = imm_expr(o)?;
-        let v = self.val(e)?;
+        let v = self.int_val(e)?;
+        self.not_at(src)?;
         self.li(AT, v, e)?;
         Ok(AT)
     }
@@ -489,6 +598,9 @@ impl<'a> Expander<'a> {
         if v.short_signed() {
             self.i(Op::Addi, rt, base, v.v);
         } else {
+            if base == AT {
+                return Err(self.at_base_clash(e.col));
+            }
             let w = self.word32(v, e)?;
             self.li32_at(w);
             self.r(Op::Add, rt, base, AT);
@@ -527,10 +639,10 @@ impl<'a> Expander<'a> {
                 let cc = if rest.is_empty() { 0 } else { self.ranged(&ops[2], 0, 7, "condition code")? };
                 self.word(op, Fields { rd: gpr(&ops[0])?, rs: gpr(&ops[1])?, cc, ..d });
             }
-            (S::RtRsImm, [G, G, I]) => self.imm_op(op, gpr(&ops[0])?, gpr(&ops[1])?, &ops[2])?,
+            (S::RtRsImm, [G, G, I]) => self.imm_op(op, gpr(&ops[0])?, &ops[1], &ops[2])?,
             (S::RtImm, [G, I]) => {
                 let e = imm_expr(&ops[1])?;
-                let v = self.val(e)?;
+                let v = self.int_val(e)?;
                 if v.known && !fits_u16(v.v) {
                     // `li` is a pseudo-instruction: only suggest it when it is available.
                     let hint = if self.allow_pseudo { "; use li for 32-bit values" } else { "" };
@@ -547,7 +659,7 @@ impl<'a> Expander<'a> {
             }
             (S::RsImm, [G, I]) => {
                 let e = imm_expr(&ops[1])?;
-                let v = self.val(e)?;
+                let v = self.int_val(e)?;
                 if v.known && !fits_s16(v.v) {
                     return Err(AsmError::new(
                         format!(
@@ -560,10 +672,10 @@ impl<'a> Expander<'a> {
                 }
                 self.i(op, 0, gpr(&ops[0])?, v.v);
             }
-            (S::RtMem, [G, M | I]) => self.load_store(op, gpr(&ops[0])?, &ops[1])?,
+            (S::RtMem, [G, M | I]) => self.load_store(op, gpr(&ops[0])?, Some(&ops[0]), &ops[1])?,
             (S::FtMem, [F, M | I]) => {
                 let ft = self.fpr(op, &ops[0], EVEN_FT)?;
-                self.load_store(op, ft, &ops[1])?;
+                self.load_store(op, ft, None, &ops[1])?;
             }
             (S::RsRtLabel, [G, G, I]) => {
                 let f = Fields { rs: gpr(&ops[0])?, rt: gpr(&ops[1])?, ..d };
@@ -651,9 +763,10 @@ impl<'a> Expander<'a> {
 
     /// `addi`-style instruction with a 16-bit immediate, extended to
     /// `li32 $at, imm` + the register form when the value does not fit.
-    fn imm_op(&mut self, op: Op, rt: u32, rs: u32, o: &Opnd) -> Result<(), AsmError> {
+    fn imm_op(&mut self, op: Op, rt: u32, rs_op: &Opnd, o: &Opnd) -> Result<(), AsmError> {
+        let rs = gpr(rs_op)?;
         let e = imm_expr(o)?;
-        let v = self.val(e)?;
+        let v = self.int_val(e)?;
         let signed = op.info().imm == ImmKind::Signed;
         let fits = if signed { v.short_signed() } else { v.short_unsigned() };
         if fits {
@@ -661,6 +774,7 @@ impl<'a> Expander<'a> {
             return Ok(());
         }
         if self.allow_pseudo {
+            self.not_at(rs_op)?;
             let rop = match op {
                 Op::Addi => Op::Add,
                 Op::Addiu => Op::Addu,
@@ -682,7 +796,7 @@ impl<'a> Expander<'a> {
             return Err(AsmError::new(
                 format!(
                     "immediate {} is out of range for '{}' ({range}) - build the value in a register with lui and \
-                     ori, or enable pseudo-instructions",
+                     ori, or turn on pseudo-instructions",
                     show(e, v.v),
                     op.mnemonic()
                 ),
@@ -695,7 +809,8 @@ impl<'a> Expander<'a> {
 
     /// Load or store with any address form (`off($rs)`, `($rs)`, `imm`,
     /// `label`, `label+k($rs)`, ...).
-    fn load_store(&mut self, op: Op, reg: u32, addr: &Opnd) -> Result<(), AsmError> {
+    /// `reg_op` is the operand naming `reg` when it is an integer register.
+    fn load_store(&mut self, op: Op, reg: u32, reg_op: Option<&Opnd>, addr: &Opnd) -> Result<(), AsmError> {
         match addr {
             Opnd::Mem { off: None, base, .. } => {
                 self.mem(op, reg, *base as u32, 0);
@@ -703,18 +818,28 @@ impl<'a> Expander<'a> {
             }
             Opnd::Mem { off: Some(e), base, .. } => {
                 let v = self.val(e)?;
-                self.mem_access(op, reg, Some(*base as u32), v, e)
+                self.mem_access(op, reg, reg_op, Some(*base as u32), v, e)
             }
             Opnd::Imm(e) => {
                 let v = self.val(e)?;
-                self.mem_access(op, reg, None, v, e)
+                self.mem_access(op, reg, reg_op, None, v, e)
             }
             _ => Err(internal("expected an address operand")),
         }
     }
 
     /// One load/store of `reg` at `v(base)` (absolute when `base` is None).
-    fn mem_access(&mut self, op: Op, reg: u32, base: Option<u32>, v: Val, e: &Expr) -> Result<(), AsmError> {
+    /// `reg_op` is the operand naming `reg` when it is an integer register
+    /// the user wrote (checked against the `$at` the long form needs).
+    fn mem_access(
+        &mut self,
+        op: Op,
+        reg: u32,
+        reg_op: Option<&Opnd>,
+        base: Option<u32>,
+        v: Val,
+        e: &Expr,
+    ) -> Result<(), AsmError> {
         if v.short_signed() {
             self.mem(op, reg, base.unwrap_or(ZERO), v.v);
             return Ok(());
@@ -730,12 +855,22 @@ impl<'a> Expander<'a> {
             }
             return Err(AsmError::new(
                 format!(
-                    "offset {} does not fit in 16 bits (-32768 to 32767); enable pseudo-instructions to use 32-bit \
+                    "offset {} does not fit in 16 bits (-32768 to 32767); turn on pseudo-instructions to use 32-bit \
                      addresses",
                     show(e, v.v)
                 ),
                 e.col,
             ));
+        }
+        // The long form builds the address in $at first.
+        if base == Some(AT) {
+            return Err(self.at_base_clash(e.col));
+        }
+        if let Some(o) = reg_op
+            && reads_rt(op)
+            && is_at(o)
+        {
+            return Err(self.at_clash(o));
         }
         let a = self.word32(v, e)?;
         let hi = (a.wrapping_add(0x8000) >> 16) & 0xFFFF;
@@ -780,7 +915,8 @@ impl<'a> Expander<'a> {
             P::Move => self.r(Op::Addu, gpr(&ops[0])?, ZERO, gpr(&ops[1])?),
             P::Li | P::La => {
                 let e = imm_expr(&ops[1])?;
-                let v = self.val(e)?;
+                // `la` takes addresses; `li` takes values.
+                let v = if id == P::Li { self.int_val(e)? } else { self.val(e)? };
                 self.li(gpr(&ops[0])?, v, e)?;
             }
             P::LaMem => {
@@ -794,6 +930,9 @@ impl<'a> Expander<'a> {
             }
             P::Not => self.r(Op::Nor, gpr(&ops[0])?, gpr(&ops[1])?, ZERO),
             P::Abs => {
+                // $at holds the sign mask while both operands are still used.
+                self.not_at(&ops[1])?;
+                self.not_at(&ops[0])?;
                 let (rd, rs) = (gpr(&ops[0])?, gpr(&ops[1])?);
                 self.shift(Op::Sra, AT, rs, 31);
                 self.r(Op::Xor, rd, AT, rs);
@@ -802,21 +941,25 @@ impl<'a> Expander<'a> {
             P::TwoOpImm => {
                 let rt = gpr(&ops[0])?;
                 if mn == "subi" || mn == "subiu" {
-                    self.sub_imm(mn, rt, rt, &ops[1])?;
+                    self.sub_imm(mn, rt, &ops[0], &ops[1])?;
                 } else {
                     let op = Op::from_mnemonic(mn).ok_or_else(|| internal("two-operand immediate"))?;
-                    self.imm_op(op, rt, rt, &ops[1])?;
+                    self.imm_op(op, rt, &ops[0], &ops[1])?;
                 }
             }
-            P::SubImm => self.sub_imm(mn, gpr(&ops[0])?, gpr(&ops[1])?, &ops[2])?,
-            P::RegImm => self.reg_imm(mn, gpr(&ops[0])?, gpr(&ops[1])?, &ops[2])?,
+            P::SubImm => self.sub_imm(mn, gpr(&ops[0])?, &ops[1], &ops[2])?,
+            P::RegImm => self.reg_imm(mn, gpr(&ops[0])?, &ops[1], &ops[2])?,
             P::MulImm => {
-                let at = self.li_operand_at(&ops[2])?;
+                let at = self.li_operand_at(&ops[2], &ops[1])?;
                 self.r(Op::Mul, gpr(&ops[0])?, gpr(&ops[1])?, at);
             }
             P::MulReg | P::MulRegImm => {
+                if mn == "mulo" {
+                    // $at holds the high word until it is compared with $rd.
+                    self.not_at(&ops[0])?;
+                }
                 let (rd, rs) = (gpr(&ops[0])?, gpr(&ops[1])?);
-                let rt = if id == P::MulReg { gpr(&ops[2])? } else { self.li_operand_at(&ops[2])? };
+                let rt = if id == P::MulReg { gpr(&ops[2])? } else { self.li_operand_at(&ops[2], &ops[1])? };
                 match mn {
                     "mulu" => {
                         self.r(Op::Multu, 0, rs, rt);
@@ -848,10 +991,11 @@ impl<'a> Expander<'a> {
             }
             P::DivImm => {
                 let e = imm_expr(&ops[2])?;
-                let v = self.val(e)?;
+                let v = self.int_val(e)?;
                 if v.known && v.v == 0 {
                     return Err(AsmError::new(format!("division by zero: '{mn}' by the constant 0"), e.col));
                 }
+                self.not_at(&ops[1])?;
                 let (rd, rs) = (gpr(&ops[0])?, gpr(&ops[1])?);
                 self.li(AT, v, e)?;
                 self.divide(mn, rd, rs, AT);
@@ -859,7 +1003,7 @@ impl<'a> Expander<'a> {
             P::SetReg => self.set(mn, gpr(&ops[0])?, gpr(&ops[1])?, gpr(&ops[2])?),
             P::SetImm => {
                 let (rd, rs) = (gpr(&ops[0])?, gpr(&ops[1])?);
-                let at = self.li_operand_at(&ops[2])?;
+                let at = self.li_operand_at(&ops[2], &ops[1])?;
                 self.set(mn, rd, rs, at);
             }
             P::B => self.branch(Op::Beq, Fields::default(), &ops[0])?,
@@ -870,18 +1014,20 @@ impl<'a> Expander<'a> {
             }
             P::BranchImm => {
                 let rs = gpr(&ops[0])?;
-                let at = self.li_operand_at(&ops[1])?;
+                let at = self.li_operand_at(&ops[1], &ops[0])?;
                 let op = if mn == "beq" { Op::Beq } else { Op::Bne };
                 self.branch(op, Fields { rs, rt: at, ..Default::default() }, &ops[2])?;
             }
             P::CmpBranch | P::CmpBranchImm => {
                 let rs = gpr(&ops[0])?;
-                let rt = if id == P::CmpBranch { gpr(&ops[1])? } else { self.li_operand_at(&ops[1])? };
+                let rt = if id == P::CmpBranch { gpr(&ops[1])? } else { self.li_operand_at(&ops[1], &ops[0])? };
                 self.compare_branch(mn, rs, rt, &ops[2])?;
             }
             P::RotReg => {
                 let (rd, rt, rs) = (gpr(&ops[0])?, gpr(&ops[1])?, gpr(&ops[2])?);
                 if mn == "rol" {
+                    // $at holds the negated amount while $rt is still needed.
+                    self.not_at(&ops[1])?;
                     self.r(Op::Subu, AT, ZERO, rs);
                     self.r(Op::Rotrv, rd, AT, rt);
                 } else {
@@ -911,7 +1057,7 @@ impl<'a> Expander<'a> {
                     }
                     _ => return Err(internal("fp alias operand")),
                 };
-                self.load_store(op, ft, &ops[1])?;
+                self.load_store(op, ft, None, &ops[1])?;
             }
             P::MoveDouble => {
                 let rt = gpr(&ops[0])?;
@@ -956,14 +1102,16 @@ impl<'a> Expander<'a> {
     }
 
     /// `subi`/`subiu $rt, $rs, imm`.
-    fn sub_imm(&mut self, mn: &str, rt: u32, rs: u32, o: &Opnd) -> Result<(), AsmError> {
+    fn sub_imm(&mut self, mn: &str, rt: u32, rs_op: &Opnd, o: &Opnd) -> Result<(), AsmError> {
+        let rs = gpr(rs_op)?;
         let e = imm_expr(o)?;
-        let v = self.val(e)?;
+        let v = self.int_val(e)?;
         let neg = Val { v: v.v.wrapping_neg(), ..v };
         let (iop, rop) = if mn == "subi" { (Op::Addi, Op::Sub) } else { (Op::Addiu, Op::Subu) };
         if neg.short_signed() {
             self.i(iop, rt, rs, neg.v);
         } else {
+            self.not_at(rs_op)?;
             let w = self.word32(v, e)?;
             self.li32_at(w);
             self.r(rop, rt, rs, AT);
@@ -972,9 +1120,10 @@ impl<'a> Expander<'a> {
     }
 
     /// `add/addu/sub/subu/and/or/xor/nor/slt/sltu $rd, $rs, imm`.
-    fn reg_imm(&mut self, mn: &str, rd: u32, rs: u32, o: &Opnd) -> Result<(), AsmError> {
+    fn reg_imm(&mut self, mn: &str, rd: u32, rs_op: &Opnd, o: &Opnd) -> Result<(), AsmError> {
+        let rs = gpr(rs_op)?;
         let e = imm_expr(o)?;
-        let v = self.val(e)?;
+        let v = self.int_val(e)?;
         let neg = Val { v: v.v.wrapping_neg(), ..v };
         let short = match mn {
             "add" => v.short_signed().then_some((Op::Addi, v.v)),
@@ -993,6 +1142,7 @@ impl<'a> Expander<'a> {
             return Ok(());
         }
         let rop = Op::from_mnemonic(mn).ok_or_else(|| internal("register-immediate form"))?;
+        self.not_at(rs_op)?;
         self.li(AT, v, e)?;
         self.r(rop, rd, rs, AT);
         Ok(())
@@ -1049,16 +1199,6 @@ impl<'a> Expander<'a> {
         let rt = gpr(rt_op)?;
         // These expansions keep the address (or a byte) in $at, so $at can't
         // also be the register whose value is loaded or stored.
-        let at_conflict = || {
-            AsmError::new(
-                format!(
-                    "'{mn}' can't use '{}' here: its expansion needs $at as a scratch register - use another \
-                     register",
-                    rt_op.text()
-                ),
-                rt_op.col(),
-            )
-        };
         match mn {
             "ulw" | "usw" => {
                 let before = self.out.len();
@@ -1069,7 +1209,7 @@ impl<'a> Expander<'a> {
                         // `lwr` would overwrite the base before `lwl` uses it:
                         // address the word through $at instead.
                         if rt == AT {
-                            return Err(at_conflict());
+                            return Err(self.at_clash(rt_op));
                         }
                         self.i(Op::Addiu, AT, b, o);
                         (b, o) = (AT, 0);
@@ -1079,7 +1219,7 @@ impl<'a> Expander<'a> {
                 } else {
                     // The address setup would overwrite the value to store.
                     if rt == AT && setup {
-                        return Err(at_conflict());
+                        return Err(self.at_clash(rt_op));
                     }
                     self.mem(Op::Swr, rt, b, o);
                     self.mem(Op::Swl, rt, b, o + 3);
@@ -1087,7 +1227,7 @@ impl<'a> Expander<'a> {
             }
             "ulh" | "ulhu" => {
                 if rt == AT {
-                    return Err(at_conflict());
+                    return Err(self.at_clash(rt_op));
                 }
                 let (b, o) = self.multi_access_base(addr, 1)?;
                 let high = if mn == "ulh" { Op::Lb } else { Op::Lbu };
@@ -1104,7 +1244,7 @@ impl<'a> Expander<'a> {
             "ush" => {
                 let (b, o) = self.multi_access_base(addr, 1)?;
                 if rt == AT && b == AT {
-                    return Err(at_conflict());
+                    return Err(self.at_clash(rt_op));
                 }
                 self.mem(Op::Sb, rt, b, o);
                 if b == rt {
@@ -1134,8 +1274,33 @@ impl<'a> Expander<'a> {
                 let first = (rt, v);
                 let second = (rt + 1, v.offset(4));
                 let order = if op == Op::Lw && base == Some(rt) { [second, first] } else { [first, second] };
+                // A word access with a long address overwrites $at, so $at
+                // can't be stored after one, and a loaded $at can't be
+                // followed by one.
+                let mut at_overwritten = false;
+                let mut at_loaded = false;
                 for (reg, val) in order {
-                    self.mem_access(op, reg, base, val, &e)?;
+                    let long = !val.short_signed();
+                    if op == Op::Sw && reg == AT && (long || at_overwritten) {
+                        if rt == AT {
+                            return Err(self.at_clash(rt_op));
+                        }
+                        return Err(AsmError::new(
+                            format!(
+                                "'sd' can't store '{}' here: it stores the register pair {}/$at, and its expansion \
+                                 needs $at as a scratch register - use another register pair",
+                                rt_op.text(),
+                                rt_op.text()
+                            ),
+                            rt_op.col(),
+                        ));
+                    }
+                    if at_loaded && long {
+                        return Err(self.at_clash(rt_op));
+                    }
+                    self.mem_access(op, reg, None, base, val, &e)?;
+                    at_overwritten |= long;
+                    at_loaded |= op == Op::Lw && reg == AT;
                 }
             }
         }
@@ -1231,7 +1396,7 @@ fn usage_error(mn: &str, ops: &[Opnd]) -> AsmError {
         }
     }
     let exp = expected.iter().map(|k| k.expected()).collect::<Vec<_>>().join(" or ");
-    let hint = hint(mn, best, &expected, o);
+    let hint = hint(mn, best, &expected, o, ops);
     AsmError::new(
         format!(
             "operand {} of '{mn}' must be {exp}, but '{}' is {}{hint} (usage: {usage})",
@@ -1243,13 +1408,39 @@ fn usage_error(mn: &str, ops: &[Opnd]) -> AsmError {
     )
 }
 
-/// A targeted suggestion for a common operand mistake.
-fn hint(mn: &str, pos: usize, expected: &[K], o: &Opnd) -> String {
+/// A targeted suggestion for a common operand mistake (`o` is operand `pos`
+/// of `ops`).
+fn hint(mn: &str, pos: usize, expected: &[K], o: &Opnd, ops: &[Opnd]) -> String {
     let want = |k: K| expected.contains(&k);
     match o {
         Opnd::Fpr { .. } if want(G) && !want(F) => {
+            match (mn, ops) {
+                // `mtc1 $f0, $t0`: the integer register comes first in both directions.
+                ("mtc1" | "mfc1" | "mtc1.d" | "mfc1.d", [f @ Opnd::Fpr { .. }, g @ Opnd::Gpr { .. }]) => {
+                    let what = if mn.starts_with("mt") {
+                        format!("'{mn} $rt, $fs' copies integer register $rt into $fs")
+                    } else {
+                        format!("'{mn} $rt, $fs' copies $fs into integer register $rt")
+                    };
+                    return format!(" - the operands look swapped: {what}, so write '{mn} {}, {}'", g.text(), f.text());
+                }
+                ("move", [Opnd::Fpr { .. }, Opnd::Fpr { .. }]) => {
+                    return " - to copy a floating-point register use 'mov.s' (or 'mov.d' for a double)".to_string();
+                }
+                ("move", [Opnd::Fpr { text, .. }, Opnd::Gpr { text: g, .. }]) => {
+                    return format!(" - to copy an integer register into a $f register use 'mtc1 {g}, {text}'");
+                }
+                ("move", [Opnd::Gpr { text: g, .. }, Opnd::Fpr { text, .. }]) => {
+                    return format!(" - to copy a $f register into an integer register use 'mfc1 {g}, {text}'");
+                }
+                ("lw" | "sw", _) if pos == 0 => {
+                    let (real, alias) = if mn == "lw" { ("lwc1", "l.s") } else { ("swc1", "s.s") };
+                    return format!(" - for a $f register use '{real}' (or '{alias}')");
+                }
+                _ => {}
+            }
             let fp = format!("{mn}.s");
-            if Op::from_mnemonic(&fp).is_some() {
+            if is_mnemonic(&fp) {
                 return format!(" - for floating-point values use '{fp}' or '{mn}.d'");
             }
             " - only floating-point instructions (like add.s) use $f registers".to_string()

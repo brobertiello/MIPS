@@ -144,6 +144,16 @@ impl Entry {
         }
         Some(total)
     }
+
+    /// Whether every term names this entry: it is one of its keys (a
+    /// mnemonic, name or number) or most of one (`bc1` for `bc1f`, not `x`
+    /// for `xor`).
+    pub fn named_by(&self, terms: &[String]) -> bool {
+        let names = |t: &String| {
+            self.keys.iter().any(|k| k == t || t.len() >= 2 && 2 * t.len() >= k.len() && k.starts_with(t.as_str()))
+        };
+        !terms.is_empty() && terms.iter().all(names)
+    }
 }
 
 /// Which register file a register belongs to.
@@ -576,6 +586,21 @@ impl RefIndex {
         self.search(query).iter().enumerate().filter_map(|(i, s)| s.map(|s| (s, i))).min().map(|(_, i)| i)
     }
 
+    /// The best entry that `query` *names* (each word is a key of it, or
+    /// the start of one), as opposed to one that merely mentions the words
+    /// in its title or text. Used to jump straight to a page from elsewhere
+    /// (F1 in the editor); looser matches are only listed.
+    pub fn named_match(&self, query: &str) -> Option<usize> {
+        let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.named_by(&terms))
+            .filter_map(|(i, e)| e.score(&terms).map(|s| (s, i)))
+            .min()
+            .map(|(_, i)| i)
+    }
+
     /// Turn a navigation request into a page (or a search when nothing matches).
     pub fn resolve(&self, target: &RefTarget) -> Resolved {
         let page_if_known = |page: Page, fallback: &str| {
@@ -803,6 +828,21 @@ mod tests {
         assert!(count("add floating") < count("add"));
         // Empty query matches everything.
         assert!(idx.search("  ").iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn only_names_count_as_a_named_match() {
+        let idx = RefIndex::build();
+        let named = |q: &str| idx.named_match(q).map(|i| idx.entries[i].page.clone());
+        assert_eq!(named("sltiu"), Some(Page::Instruction(Op::Sltiu)));
+        assert_eq!(named("ADD.S"), Some(Page::Instruction(Op::AddS)));
+        // Words that only occur in descriptions name nothing (F1 on a label
+        // "main" used to open the div page because its text mentions "remainder").
+        for word in ["main", "count", "result", "done", "sum", "x"] {
+            assert_eq!(named(word), None, "{word}");
+            assert!(idx.best_match(word).is_some(), "{word} still has search results");
+        }
+        assert_eq!(named(""), None);
     }
 
     #[test]

@@ -8,13 +8,20 @@
 //! `config.file_io` is off, `open` always fails with -1. Failures return -1
 //! to the program (as MARS does) and add an explanatory
 //! [`MachineEvent::Info`] to the message log, so students can see *why*.
+//! A successful `open` also adds one, naming the absolute path of the file,
+//! so students can find the files their programs create.
+//!
+//! The console descriptors move text one Latin-1 byte per character (see the
+//! module documentation of `syscalls`): writes to fd 1 and 2 print each byte
+//! as one character, and `read` on fd 0 stores one byte per character typed.
+//! File descriptors from 3 up transfer bytes unchanged.
 //!
 //! File effects are not undoable: stepping back over a `write` does not
 //! remove the bytes from the file.
 
 use super::console::echo;
 use super::memio::{self, check_store, read_bytes, store_error};
-use super::text::bytes_to_text;
+use super::text::{bytes_to_text, text_to_bytes};
 use super::{A0, A1, A2, SysResult, SyscallOutcome, V0, emit};
 use crate::exceptions::{Exception, ExceptionCause};
 use crate::history::StepRecord;
@@ -241,7 +248,21 @@ pub fn open(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
             Some(mode) => {
                 let path = resolve(m, &name);
                 match m.files.open(path.clone(), mode) {
-                    Ok(fd) => fd as i32,
+                    Ok(fd) => {
+                        // Say where the file is: a relative name resolves
+                        // against a directory the student may not know (the
+                        // process's current one, for a program never saved).
+                        let shown = std::path::absolute(&path).unwrap_or(path);
+                        info(
+                            m,
+                            format!(
+                                "open: opened \"{}\" for {} (file descriptor {fd})",
+                                shown.display(),
+                                mode.describe()
+                            ),
+                        );
+                        fd as i32
+                    }
                     Err(why) => {
                         info(
                             m,
@@ -306,7 +327,10 @@ pub fn read(m: &mut Machine, rec: &mut StepRecord) -> SysResult {
 }
 
 /// `read` on descriptor 0: up to `max` bytes of console input, ending after a
-/// newline. Waits until a full line (or `max` bytes) is available.
+/// newline. Waits until a full line (or `max` characters) is available. Each
+/// character is one byte (Latin-1, `'?'` above U+00FF), so a small buffer
+/// never splits a character: `read(0, buf, 1)` returns the input one
+/// character at a time and nothing is lost.
 fn read_console(m: &mut Machine, rec: &mut StepRecord, buf: u32, max: i32) -> SysResult {
     if max < 0 {
         info(m, format!("read: the byte count in $a2 is negative ({max}); read returned -1"));
@@ -319,44 +343,25 @@ fn read_console(m: &mut Machine, rec: &mut StepRecord, buf: u32, max: i32) -> Sy
     }
     let max = max as usize;
     check_store(m, buf).map_err(|e| store_error("read", e))?;
-    // How many characters to take: up to and including a newline, or as many
-    // whole characters as fit in `max` bytes.
-    let pending = m.input.pending();
-    let mut bytes = 0;
-    let mut chars = 0;
-    let mut complete = false;
-    for c in pending.chars() {
-        if bytes + c.len_utf8() > max {
-            complete = true;
-            if chars == 0 {
-                // A single multi-byte character larger than the buffer: take it
-                // and store as many of its bytes as fit.
-                chars = 1;
-            }
-            break;
-        }
-        bytes += c.len_utf8();
-        chars += 1;
-        if c == '\n' {
-            complete = true;
-            break;
-        }
-    }
-    if !complete && !m.files.stdin_eof() {
+    // Take up to and including a newline, or `max` characters.
+    let take = if m.input.has_line() || m.input.len() >= max {
+        max
+    } else if m.files.stdin_eof() {
+        // End of input: what is left (the final line without '\n'), then 0.
+        m.input.len()
+    } else {
         // Partial line and room for more: wait for the rest (nothing changed yet).
         return Ok(SyscallOutcome::NeedsInput(IoRequest::ReadFile));
-    }
-    if chars == 0 {
-        // End of input.
+    };
+    if take == 0 {
         m.cpu.set_reg(V0, 0);
         return Ok(SyscallOutcome::Continue);
     }
-    let text = m.input.take_upto(chars).unwrap_or_default();
+    let text = m.input.take_upto(take).unwrap_or_default();
     rec.note_input(&text);
     echo(m, rec, &text);
-    // At most `max` bytes; only a single oversized character is cut short.
-    let data = &text.as_bytes()[..text.len().min(max)];
-    memio::write_bytes(m, "read", buf, data)?;
+    let data = text_to_bytes(&text);
+    memio::write_bytes(m, "read", buf, &data)?;
     m.cpu.set_reg(V0, data.len() as u32);
     Ok(SyscallOutcome::Continue)
 }

@@ -6,13 +6,17 @@
 //!   registers to [`Devices`]. They are what the CPU and syscalls use.
 //! * `peek_*` / `poke_*` are side-effect-free debug accessors for the GUI.
 //! * Between [`Memory::begin_log`] and [`Memory::end_log`] every byte written
-//!   is journaled (address + old value), and the device state is saved
-//!   ([`DeviceUndo`]) before its first mutation, so a step can be undone exactly.
+//!   is journaled (address + old value), so are the pages the step brought
+//!   into existence, and the device state is saved ([`DeviceUndo`]) before
+//!   its first mutation, so a step can be undone exactly. (Whether a page
+//!   exists matters: with self-modifying code on, every word of a mapped page
+//!   is executable.)
 
 use crate::exceptions::ExceptionCause;
 use crate::layout::{Segment, TEXT_BASE};
 use crate::mmio::{DeviceUndo, Devices};
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 pub const PAGE_BITS: u32 = 12;
 pub const PAGE_SIZE: usize = 1 << PAGE_BITS;
@@ -84,11 +88,15 @@ pub struct MemUndo {
     pub bytes: Vec<(u32, u8)>,
     /// Device state before its first mutation during the step.
     pub devices: Option<Box<DeviceUndo>>,
+    /// Page numbers (`addr >> PAGE_BITS`) of the pages the step created by
+    /// writing to them; undoing the step removes them again. Rare (a page's
+    /// first write only), so it is boxed to keep undo records small.
+    pub new_pages: Option<Box<[u32]>>,
 }
 
 impl MemUndo {
     pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty() && self.devices.is_none()
+        self.bytes.is_empty() && self.devices.is_none() && self.new_pages.is_none()
     }
 }
 
@@ -101,6 +109,8 @@ pub struct Memory {
     pub allow_text_write: bool,
     logging: bool,
     log: MemUndo,
+    /// Pages created while logging (moved into [`MemUndo::new_pages`] by `end_log`).
+    log_pages: Vec<u32>,
     generation: u64,
 }
 
@@ -124,6 +134,7 @@ impl Memory {
             allow_text_write: false,
             logging: false,
             log: MemUndo::default(),
+            log_pages: Vec::new(),
             generation: 0,
         }
     }
@@ -133,6 +144,7 @@ impl Memory {
         self.pages.clear();
         self.devices = Devices::default();
         self.log = MemUndo::default();
+        self.log_pages.clear();
         self.logging = false;
         self.generation += 1;
     }
@@ -152,10 +164,25 @@ impl Memory {
         }
     }
 
+    /// The page containing `addr`, created (zero-filled) if needed. A page
+    /// created while logging is journaled, so undo can remove it again.
+    #[inline]
+    fn page_mut(&mut self, addr: u32) -> &mut Page {
+        let key = addr >> PAGE_BITS;
+        match self.pages.entry(key) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => {
+                if self.logging {
+                    self.log_pages.push(key);
+                }
+                e.insert(Box::new([0u8; PAGE_SIZE]))
+            }
+        }
+    }
+
     #[inline]
     fn raw_write(&mut self, addr: u32, v: u8) {
-        let page = self.pages.entry(addr >> PAGE_BITS).or_insert_with(|| Box::new([0u8; PAGE_SIZE]));
-        page[(addr & PAGE_MASK) as usize] = v;
+        self.page_mut(addr)[(addr & PAGE_MASK) as usize] = v;
     }
 
     #[inline]
@@ -185,6 +212,7 @@ impl Memory {
     pub fn begin_log(&mut self) {
         self.log.bytes.clear();
         self.log.devices = None;
+        self.log_pages.clear();
         self.logging = true;
     }
 
@@ -195,7 +223,8 @@ impl Memory {
         // A step that wrote no bytes leaves the (empty) journal buffer here
         // for the next step instead of carrying its allocation away.
         let bytes = if self.log.bytes.is_empty() { Vec::new() } else { std::mem::take(&mut self.log.bytes) };
-        MemUndo { bytes, devices }
+        let new_pages = (!self.log_pages.is_empty()).then(|| self.log_pages.drain(..).collect());
+        MemUndo { bytes, devices, new_pages }
     }
 
     /// Give back the journal of a step that no longer needs undoing (e.g. one
@@ -213,10 +242,19 @@ impl Memory {
         }
     }
 
-    /// Undo a step's memory effects.
+    /// Undo a step's memory effects: restore the overwritten bytes, remove
+    /// the pages the step created (so the set of mapped pages is as before
+    /// the step, which decides what is executable with self-modifying code
+    /// on) and restore the devices. A created page that holds non-zero bytes
+    /// again (a debugger edit made since) is kept, so no edit is lost.
     pub fn rollback(&mut self, undo: MemUndo) {
         for &(addr, old) in undo.bytes.iter().rev() {
             self.raw_write(addr, old);
+        }
+        for key in undo.new_pages.iter().flatten() {
+            if self.pages.get(key).is_some_and(|p| p.iter().all(|&b| b == 0)) {
+                self.pages.remove(key);
+            }
         }
         if let Some(d) = undo.devices {
             self.devices.restore(*d);
@@ -301,6 +339,19 @@ impl Memory {
         Ok(self.raw_u32(addr))
     }
 
+    /// Load the aligned word at `word_addr` for an instruction that uses only
+    /// its bytes `first_byte..=3` (little-endian `lwr`, with `first_byte` =
+    /// address & 3). Checked like [`Memory::load_u32`], but a device register
+    /// only sees an access (with its side effects, such as consuming a key)
+    /// when the bytes used include byte 0, as for byte and halfword loads.
+    pub fn load_u32_from_byte(&mut self, word_addr: u32, first_byte: u32) -> Result<u32, MemError> {
+        self.check(word_addr, 4, false)?;
+        if Devices::contains(word_addr) {
+            return Ok(if first_byte & 3 == 0 { self.device_read(word_addr, 4) } else { self.devices.peek(word_addr) });
+        }
+        Ok(self.raw_u32(word_addr))
+    }
+
     pub fn store_u8(&mut self, addr: u32, v: u8) -> Result<(), MemError> {
         self.check(addr, 1, true)?;
         if Devices::contains(addr) {
@@ -333,13 +384,15 @@ impl Memory {
         }
         // Aligned, so the word lies within one page: a single page lookup.
         let off = (addr & PAGE_MASK) as usize;
-        let page = self.pages.entry(addr >> PAGE_BITS).or_insert_with(|| Box::new([0u8; PAGE_SIZE]));
-        if self.logging {
-            for i in 0..4 {
-                self.log.bytes.push((addr + i as u32, page[off + i]));
+        let logging = self.logging;
+        let page = self.page_mut(addr);
+        let old = [page[off], page[off + 1], page[off + 2], page[off + 3]];
+        page[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        if logging {
+            for (i, b) in old.into_iter().enumerate() {
+                self.log.bytes.push((addr + i as u32, b));
             }
         }
-        page[off..off + 4].copy_from_slice(&v.to_le_bytes());
         self.generation += 1;
         Ok(())
     }
@@ -563,6 +616,67 @@ mod tests {
     }
 
     #[test]
+    fn undo_removes_the_pages_a_step_created() {
+        use crate::layout::HEAP_BASE;
+        let page = |a: u32| a >> PAGE_BITS;
+        let mut m = Memory::new();
+        m.store_u32(DATA_BASE, 1).unwrap();
+        m.begin_log();
+        m.store_u8(DATA_BASE + 3, 9).unwrap(); // an existing page
+        m.store_u32(HEAP_BASE, 7).unwrap(); // a new page ...
+        m.store_u8(HEAP_BASE + 5, 1).unwrap(); // ... written again
+        m.store_u16(HEAP_BASE + 2 * PAGE_SIZE as u32, 3).unwrap(); // another new page
+        let undo = m.end_log();
+        assert_eq!(undo.new_pages.as_deref(), Some(&[page(HEAP_BASE), page(HEAP_BASE) + 2][..]));
+        assert!(!undo.is_empty());
+        m.rollback(undo);
+        assert_eq!(m.page_bases(), vec![DATA_BASE], "only the page that existed before is left");
+        assert_eq!(m.peek_u32(DATA_BASE), 1);
+        assert!(!m.is_mapped(HEAP_BASE));
+
+        // A debugger edit made to a created page after the step keeps the
+        // page (and the edit) when the step is undone.
+        m.begin_log();
+        m.store_u32(HEAP_BASE, 7).unwrap();
+        let undo = m.end_log();
+        m.poke_u8(HEAP_BASE + 100, 0x55);
+        m.rollback(undo);
+        assert_eq!((m.peek_u32(HEAP_BASE), m.peek_u8(HEAP_BASE + 100)), (0, 0x55));
+        m.poke_u8(HEAP_BASE + 100, 0);
+
+        // Writes outside a step (loading, debugger pokes) are not journaled,
+        // and a step that creates no page records none.
+        m.poke_u8(HEAP_BASE, 1);
+        m.begin_log();
+        m.store_u8(HEAP_BASE + 1, 2).unwrap();
+        let undo = m.end_log();
+        assert!(undo.new_pages.is_none());
+        m.rollback(undo);
+        assert!(m.is_mapped(HEAP_BASE));
+        assert_eq!(m.peek_u16(HEAP_BASE), 1);
+    }
+
+    #[test]
+    fn lwr_style_loads_touch_a_device_only_through_byte_0() {
+        use crate::layout::{RECEIVER_CONTROL, RECEIVER_DATA};
+        let mut m = Memory::new();
+        m.devices.push_key(b'k');
+        m.tick_devices();
+        for first in 1..4 {
+            assert_eq!(m.load_u32_from_byte(RECEIVER_DATA, first).unwrap(), b'k' as u32);
+            assert!(m.devices.receiver_ready(), "bytes {first}..=3 leave the key");
+        }
+        assert_eq!(m.load_u32_from_byte(RECEIVER_CONTROL, 2).unwrap(), 1);
+        assert_eq!(m.load_u32_from_byte(RECEIVER_DATA, 0).unwrap(), b'k' as u32);
+        assert!(!m.devices.receiver_ready(), "byte 0 consumes it");
+        // Ordinary memory and the usual checks.
+        m.store_u32(DATA_BASE, 0x1122_3344).unwrap();
+        assert_eq!(m.load_u32_from_byte(DATA_BASE, 3).unwrap(), 0x1122_3344);
+        assert_eq!(m.load_u32_from_byte(DATA_BASE + 2, 2).unwrap_err().fault, MemFault::Misaligned);
+        assert_eq!(m.load_u32_from_byte(0, 1).unwrap_err().fault, MemFault::Reserved);
+    }
+
+    #[test]
     fn recycled_journal_buffers_are_reused_empty() {
         let mut m = Memory::new();
         m.begin_log();
@@ -586,7 +700,7 @@ mod tests {
         assert_eq!(m.peek_u8(DATA_BASE + 8), 0);
 
         // Large buffers are not kept.
-        let big = MemUndo { bytes: Vec::with_capacity(4096), devices: None };
+        let big = MemUndo { bytes: Vec::with_capacity(4096), ..MemUndo::default() };
         m.recycle_log(big);
         assert_eq!(m.log.bytes.capacity(), 0);
     }

@@ -35,10 +35,15 @@ programs and course material written for MARS run unchanged.
   and fused or indexed FP instructions such as `madd.s` and `lwxc1`.
 
 **Running and debugging**
-- Run, pause, single-step, **step back** (undo up to 50,000 instructions by
-  default; change the limit with "Step-back history" in Settings ▸ All
-  settings… ▸ Execution), run to cursor, breakpoints, and an adjustable run
-  speed (1 instruction/s up to full speed).
+- Run, pause, single-step, **step over** a function call (F10), **step out**
+  of the current function (F11), **step back** (undo up to 50,000 instructions
+  by default; change the limit with "Step-back history" in Settings ▸ All
+  settings… ▸ Execution), run to cursor, breakpoints (listed in Run ▸
+  Breakpoints…), and an adjustable run speed (1 instruction/s up to full
+  speed).
+- Program arguments, as in MARS: type them in the Settings window (or give
+  them after `--` on the command line) and the program starts with argc in
+  `$a0` and argv in `$a1`.
 - Exceptions and interrupts through coprocessor 0, with kernel exception
   handlers in `.ktext` and `eret`.
 - Optional branch delay slots (off by default, as in MARS).
@@ -50,11 +55,18 @@ programs and course material written for MARS run unchanged.
 - **Text Segment**: every instruction with its address, machine code, basic
   (disassembled) form and original source line.
 - **Instruction Inspector**: colour-coded bit fields of the current
-  instruction, what it does in plain words, and the live values of its operands.
+  instruction, what it does in plain words, and the live values of its
+  operands, plus a decoder playground and a number converter.
 - **Registers**: general purpose, floating point and CP0, in hex, decimal,
   unsigned, binary, ASCII or float, with changed values highlighted.
 - **Memory**: hex viewer for every segment with ASCII, recent writes
   highlighted, labels, `$sp`/`$fp`/`$gp` markers and a stack view.
+- **Labels & Variables**: every label, and every variable shown the way it
+  was declared (`.word` as integers, `.asciiz` as text, `.double` as a
+  number, ...) with its current value while the program runs.
+- **Console** with program input, Save… and Load input…; **View ▸
+  Statistics…** for the instruction mix; **File ▸ Export** for machine code,
+  listings, data, any memory range and the registers.
 - **Pipeline**: the classic 5-stage diagram for the instructions you just ran,
   showing hazards, stalls and forwarding.
 - **Bitmap Display** and **Keyboard & Display** memory-mapped devices.
@@ -81,6 +93,12 @@ Run a program from the command line (handy for scripting and grading):
 cargo run --release -p mips-cli -- run examples/hello.asm
 ```
 
+`mips-cli run --help` lists the options: console input with `--input` or
+`--input-file`, keys for the memory-mapped keyboard with `--keys` (what the
+program writes to the memory-mapped display appears on standard output, in
+order with the console output), and program arguments after `--`, as in
+`mips-cli run prog.asm -- one "two words"`.
+
 Run the test suite:
 
 ```bash
@@ -97,7 +115,8 @@ cargo test --workspace
 | F7 | Step | Ctrl+Shift+S | Save as |
 | F8 | Step back | Ctrl+F / Ctrl+H | Find / replace |
 | F9 | Toggle breakpoint | Ctrl+G | Go to line |
-| F12 | Reset | Ctrl+/ | Toggle comment |
+| F10 | Step over | Ctrl+/ | Toggle comment |
+| F11 | Step out | F12 | Reset |
 
 ## A first program
 
@@ -131,3 +150,9 @@ DESIGN.md          architecture and exact semantics
   at the start of `.text`.
 - Division by zero does not raise an exception (HI and LO are left unchanged),
   matching MARS.
+- Characters are bytes in Latin-1, as in MARS: `.asciiz "café"` stores one
+  byte per character, and a character outside Latin-1 (such as an emoji) is
+  an assembly error.
+- Labels may be named after instructions (`b:`, `div:`), as in MARS. A label
+  used where a number is expected (`li $t0, label`) is an error that points
+  to `la`.

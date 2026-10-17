@@ -11,7 +11,7 @@
 #  Try this in the simulator
 #    * Run (F5) and look at the instruction count in the status bar: the
 #      recursive part executes far more instructions than the loop.
-#    * Watch the "calls" word in the Memory tab (find it in the Labels tab)
+#    * Watch the "calls" word in the Labels & Variables tab (or in the Memory tab)
 #      count up while you step through fib.
 #    * Set a breakpoint on "move $v0, $a0", the first instruction after the
 #      fib_base label (a line with only a label cannot hold a breakpoint),

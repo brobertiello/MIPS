@@ -2,26 +2,46 @@
 //! delay-slot toggle and the status chip.
 
 use crate::commands::{Command, SettingToggle, UiState};
+use crate::menus::{BREAKPOINTS_LABEL, CLEAR_BREAKPOINTS_LABEL};
 use crate::panels::Action;
 use crate::run_loop::{SPEED_PRESETS, speed_label};
 use crate::status_bar::status_chip;
 use eframe::egui::{self, Button, RichText};
 
-/// Toolbar glyphs (all present in egui's default fonts; see the test).
+/// Glyphs used by the shell (all present in egui's default fonts, which lack
+/// most arrows and dingbats; see the test).
 pub mod icons {
     pub const ASSEMBLE: &str = "🛠";
     pub const RUN: &str = "⏵";
     pub const PAUSE: &str = "⏸";
     pub const STEP: &str = "⏭";
+    /// Curved arrow over and down: past the call, to the next line.
+    pub const STEP_OVER: &str = "⮩";
+    /// Curved arrow up and back: out to the caller.
+    pub const STEP_OUT: &str = "⮪";
     pub const STEP_BACK: &str = "⏮";
     pub const RESET: &str = "⟲";
     pub const SPEED: &str = "⏱";
     pub const SETTINGS: &str = "⛭";
+    /// A breakpoint, in lists.
+    pub const BREAKPOINT: &str = "⏺";
+    /// Remove an item from a list.
+    pub const REMOVE: &str = "🗙";
 }
 
-/// Draw the toolbar.
+/// Hover text of the breakpoint counter.
+pub fn breakpoints_tooltip() -> String {
+    format!(
+        "Breakpoints set. Click to list them (Run › {}); Run › {} removes them all.",
+        BREAKPOINTS_LABEL.trim_end_matches('…'),
+        CLEAR_BREAKPOINTS_LABEL
+    )
+}
+
+/// Draw the toolbar. On a narrow window the controls wrap onto a second row
+/// instead of being cut off.
 pub fn toolbar(ui: &mut egui::Ui, st: &UiState, out: &mut Vec<Command>) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui
             .add(Button::new(format!("{} Assemble", icons::ASSEMBLE)))
             .on_hover_text("Assemble (F3): translate the editor's code into machine code and load it.")
@@ -60,6 +80,28 @@ pub fn toolbar(ui: &mut egui::Ui, st: &UiState, out: &mut Vec<Command>) {
             .clicked()
         {
             out.push(Command::Act(Action::Step));
+        }
+        if ui
+            .add_enabled(st.can_step_over(), Button::new(format!("{} Step Over", icons::STEP_OVER)))
+            .on_hover_text(
+                "Step Over (F10): execute one instruction; a call (jal, jalr, bal) runs until it returns, so \
+                 you stay in the current function. Breakpoints inside the call still stop it.",
+            )
+            .on_disabled_hover_text(st.step_disabled_reason())
+            .clicked()
+        {
+            out.push(Command::Act(Action::StepOver));
+        }
+        if ui
+            .add_enabled(st.can_step_over(), Button::new(format!("{} Step Out", icons::STEP_OUT)))
+            .on_hover_text(
+                "Step Out (F11): run until the current function returns (jr $ra) and stop in its caller, just \
+                 after the call.",
+            )
+            .on_disabled_hover_text(st.step_disabled_reason())
+            .clicked()
+        {
+            out.push(Command::Act(Action::StepOut));
         }
         if ui
             .add_enabled(st.can_step_back(), Button::new(format!("{} Back", icons::STEP_BACK)))
@@ -113,12 +155,11 @@ pub fn toolbar(ui: &mut egui::Ui, st: &UiState, out: &mut Vec<Command>) {
         }
         if st.breakpoints > 0 {
             ui.separator();
-            ui.label(RichText::new(format!(
-                "{} breakpoint{}",
-                st.breakpoints,
-                if st.breakpoints == 1 { "" } else { "s" }
-            )))
-            .on_hover_text("Breakpoints set. Run › Clear all breakpoints removes them.");
+            let text =
+                RichText::new(format!("{} breakpoint{}", st.breakpoints, if st.breakpoints == 1 { "" } else { "s" }));
+            if ui.add(Button::new(text).frame(false)).on_hover_text(breakpoints_tooltip()).clicked() {
+                out.push(Command::Act(Action::ShowBreakpoints));
+            }
         }
 
         // Status chip and settings button: right-aligned when there is room,
@@ -149,6 +190,14 @@ mod tests {
     use super::icons;
     use eframe::egui;
 
+    /// Tooltips name menu items exactly as the menus label them.
+    #[test]
+    fn the_breakpoint_counter_names_real_menu_items() {
+        let tip = super::breakpoints_tooltip();
+        assert!(tip.contains("Run › Clear All Breakpoints removes them"), "{tip}");
+        assert!(tip.contains("Run › Breakpoints"), "{tip}");
+    }
+
     /// Every special character the shell puts on screen must exist in the
     /// default fonts, or it would render as a box.
     #[test]
@@ -161,13 +210,18 @@ mod tests {
             icons::RUN,
             icons::PAUSE,
             icons::STEP,
+            icons::STEP_OVER,
+            icons::STEP_OUT,
             icons::STEP_BACK,
             icons::RESET,
             icons::SPEED,
             icons::SETTINGS,
+            icons::BREAKPOINT,
+            icons::REMOVE,
             "•",
             "›",
             "…",
+            "«»",
         ];
         for s in used {
             for c in s.chars() {

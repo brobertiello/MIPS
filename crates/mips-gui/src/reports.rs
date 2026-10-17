@@ -115,6 +115,19 @@ pub fn input_wait_note(req: &IoRequest) -> String {
     }
 }
 
+/// Warning when an export uses a loaded program whose source has changed
+/// since (exports never reassemble: that would reset the program).
+/// `machine_state`: the export shows memory or registers.
+pub fn stale_export_warning(machine_state: bool) -> &'static str {
+    if machine_state {
+        "The source changed since it was last assembled: the export shows the loaded (previously assembled) \
+         program as it is now. Press F3 to assemble your changes (that resets the program)."
+    } else {
+        "The source changed since it was last assembled: the export uses the loaded (previously assembled) \
+         program. Press F3 first if your changes should be in it."
+    }
+}
+
 /// Message when a source line has no instruction to break on.
 pub fn no_code_on_line(line: u32) -> String {
     format!("Line {line} has no instruction - breakpoints go on instructions, not labels, comments or directives.")

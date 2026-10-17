@@ -9,15 +9,15 @@
 use super::expr::{Expr, parse_expr};
 use super::instr::{Expander, Val, forms_for, to_f32, to_f64};
 use super::lexer::{TokKind, Token, join_tokens};
-use super::operands::{Opnd, parse_float, parse_operand, split_operands};
+use super::operands::{K, Opnd, parse_float, parse_operand, split_operands};
 use super::preprocess::{Preprocessed, Stmt};
 use super::{
-    AsmError, AsmOptions, IGNORED_DIRECTIVES, canonical_directive, directive_names, is_directive_name, is_mnemonic,
+    AsmError, AsmOptions, IGNORED_DIRECTIVES, canonical_directive, directive_names, is_any_directive, is_mnemonic,
     pseudo_mnemonics, suggest, suggest_within,
 };
 use crate::isa::Op;
 use crate::layout::{DATA_BASE, EXTERN_BASE, KDATA_BASE, KTEXT_BASE, MMIO_BASE, TEXT_BASE};
-use crate::program::{DataChunk, Diagnostic, SourceLoc, Symbol, TextEntry};
+use crate::program::{DataChunk, DataItem, DataKind, Diagnostic, SourceLoc, Symbol, TextEntry};
 use std::collections::{HashMap, HashSet};
 
 /// Most initialised data a program may contain (`.space` does not count).
@@ -110,6 +110,14 @@ impl Unit {
             Unit::Word => (-(1 << 31), 0xFFFF_FFFF, "a word (32 bits)"),
         }
     }
+
+    fn kind(self) -> DataKind {
+        match self {
+            Unit::Byte => DataKind::Byte,
+            Unit::Half => DataKind::Half,
+            Unit::Word => DataKind::Word,
+        }
+    }
 }
 
 /// A data value: known now, or depending on labels.
@@ -149,6 +157,8 @@ pub(crate) struct Output {
     pub text: Vec<TextEntry>,
     pub data: Vec<DataChunk>,
     pub symbols: Vec<Symbol>,
+    /// Every data declaration, sorted by address.
+    pub data_items: Vec<DataItem>,
 }
 
 struct Asm<'a> {
@@ -166,6 +176,8 @@ struct Asm<'a> {
     globals: Vec<(String, SourceLoc, u32)>,
     dollar_labels: HashSet<String>,
     placed: Vec<Placed>,
+    /// Data declarations in `.data`/`.kdata`/`.extern` (see [`DataItem`]).
+    data_items: Vec<DataItem>,
     segment_full: [bool; 4],
     /// Bytes of code / initialised data generated so far (see the limits).
     code_bytes: u64,
@@ -197,6 +209,7 @@ pub(crate) fn run(pre: &Preprocessed, opts: &AsmOptions, diags: &mut Vec<Diagnos
         globals: Vec::new(),
         dollar_labels,
         placed: Vec::new(),
+        data_items: Vec::new(),
         segment_full: [false; 4],
         code_bytes: 0,
         data_bytes: 0,
@@ -228,12 +241,25 @@ impl Asm<'_> {
         self.counters[self.seg.index()] = v;
     }
 
-    /// Bind all pending labels to `addr`.
-    fn bind(&mut self, addr: u64) {
+    /// Bind all pending labels to `addr`; returns their names.
+    fn bind(&mut self, addr: u64) -> Vec<String> {
         let addr = addr.min(u32::MAX as u64) as u32;
+        let mut names = Vec::new();
         for (name, loc) in std::mem::take(&mut self.pending) {
+            names.push(name.clone());
             self.symbols.insert(name, SymInfo { addr, loc });
         }
+        names
+    }
+
+    /// Record a data declaration (only in data segments: `.word` in `.text`
+    /// is code).
+    fn data_item(&mut self, s: &Stmt, addr: u64, kind: DataKind, size: u64, labels: Vec<String>) {
+        if self.seg.is_code() {
+            return;
+        }
+        let size = size.min(u32::MAX as u64) as u32;
+        self.data_items.push(DataItem { addr: addr as u32, kind, size, labels, loc: s.loc });
     }
 
     /// Check that `size` bytes fit at the current location; reports once per segment.
@@ -265,7 +291,9 @@ impl Asm<'_> {
 
     fn pass1(&mut self, idx: usize, s: &Stmt) {
         for l in &s.labels {
-            if l.text.starts_with('.') && is_directive(&l.text) {
+            // (When the rest of the line is the directive's operands, the
+            // preprocessor already reported this and made it the head.)
+            if l.text.starts_with('.') && is_any_directive(&l.text) {
                 // `.data:` - a directive written like a label.
                 let msg = format!("'{}' is a directive, not a label - remove the ':' after it", l.text);
                 self.err(s, AsmError::new(msg, l.col));
@@ -296,11 +324,12 @@ impl Asm<'_> {
 
     fn define_label(&mut self, t: &Token, s: &Stmt) {
         let name = &t.text;
+        // Like MARS, a label may be named after an instruction (`b:`, `B:`,
+        // `abs:`): the ':' makes the definition unambiguous, and operands
+        // refer to it by name (`lw $t0, B($t1)`, `jal abs`).
         let problem = if t.register().is_some() {
             Some(format!("'{name}' is a register name and can't be used as a label"))
-        } else if is_mnemonic(name) {
-            Some(format!("'{name}' is an instruction name and can't be used as a label"))
-        } else if name.starts_with('.') && is_directive(name) {
+        } else if name.starts_with('.') && is_any_directive(name) {
             Some(format!("'{name}' is a directive and can't be used as a label"))
         } else if self.pre.eqv_names.contains(name) {
             Some(format!("'{name}' is already defined with '.eqv' and can't also be a label"))
@@ -325,18 +354,18 @@ impl Asm<'_> {
     }
 
     fn instruction(&mut self, idx: usize, s: &Stmt, head: &Token) {
-        if !self.seg.is_code() {
-            let addr = self.counter();
-            self.bind(addr);
-            let msg =
-                format!("instructions can't go in the {} segment - add '.text' before your code", self.seg.directive());
-            return self.err(s, AsmError::new(msg, head.col));
-        }
         let addr = self.counter();
         self.bind(addr);
         let mnemonic = head.lower();
+        // An unknown word gets the same advice in every segment (`word 1`
+        // in .data is a missing '.', not misplaced code).
         if !is_mnemonic(&mnemonic) {
             return self.unknown_instruction(s, head);
+        }
+        if !self.seg.is_code() {
+            let msg =
+                format!("instructions can't go in the {} segment - add '.text' before your code", self.seg.directive());
+            return self.err(s, AsmError::new(msg, head.col));
         }
         let Some(raw) = self.operands(s) else { return };
         let mut ops = Vec::with_capacity(raw.len());
@@ -370,6 +399,18 @@ impl Asm<'_> {
         if !self.check_total(s, head, 4 * words as u64) {
             return;
         }
+        if mnemonic == "syscall"
+            && let [Opnd::Imm(e)] = ops.as_slice()
+            && let Ok(code) = e.eval_const()
+            && code != 0
+        {
+            // `syscall 10`: students expect the number to pick the service.
+            let msg = format!(
+                "the code operand of 'syscall' does not choose the service (the simulator ignores it): put the \
+                 service number in $v0 first, e.g. 'li $v0, {code}' followed by 'syscall'"
+            );
+            self.diags.push(Diagnostic::warning(s.loc, msg).at_column(e.col));
+        }
         self.placed.push(Placed {
             stmt: idx,
             pad_from: addr as u32,
@@ -386,27 +427,48 @@ impl Asm<'_> {
                 format!("macro '{name}' is used before it is defined (move the '.macro' definition above this line)");
             return self.err(s, AsmError::new(msg, head.col));
         }
+        // `word 1, 2` / `asciiz "x"` / `data`: a directive without its dot.
+        let dotted = format!(".{}", name.to_ascii_lowercase());
+        if directive_names().contains(&canonical_directive(&dotted)) {
+            let msg = format!(
+                "unknown instruction '{name}' - did you mean the directive '{dotted}'? (directives start with '.')"
+            );
+            return self.err(s, AsmError::new(msg, head.col));
+        }
+        // `my label: .word 1`: a label written with a space.
+        if let [next, colon, ..] = s.rest.as_slice()
+            && next.is_ident()
+            && next.register().is_none()
+            && colon.kind == TokKind::Colon
+        {
+            let msg = format!(
+                "unknown instruction '{name}' - labels can't contain spaces: write '{name}_{}:' (or '{name}{}:')",
+                next.text, next.text
+            );
+            return self.err(s, AsmError::new(msg, head.col));
+        }
         if let Some(msg) = foreign_instruction_hint(name, &s.rest) {
             return self.err(s, AsmError::new(msg, head.col));
         }
-        // The instructions beginners use most come first so they win ties
-        // ("addd" suggests "add", not "addu").
-        const COMMON: &[&str] = &[
-            "add", "addi", "addu", "addiu", "sub", "subu", "li", "la", "move", "lw", "sw", "lb", "sb", "lbu", "lh",
-            "sh", "beq", "bne", "blt", "bgt", "ble", "bge", "beqz", "bnez", "b", "j", "jal", "jr", "syscall", "mul",
-            "div", "rem", "and", "or", "xor", "not", "nor", "andi", "ori", "sll", "srl", "sra", "slt", "slti", "lui",
-            "nop", "mfhi", "mflo", "mult",
-        ];
-        // Without operands the word is more likely a label missing its ':'
-        // than a misspelt instruction that needs operands (`sum` is not
-        // `sub`): suggest only near misses that take no operands then.
+        // Suggest only instructions that accept operands like the ones
+        // written (`shl $t0, $t0, 2` is not `sh`, `lw.s $f0, 0($t0)` is
+        // `l.s`, not `li.s`). Without operands the word is more likely a
+        // label missing its ':' than a misspelt instruction that needs
+        // operands, so only operand-less instructions qualify then.
         let no_operands = s.rest.is_empty();
-        let candidates = COMMON
+        let written: Option<Vec<Option<K>>> = split_operands(&s.rest)
+            .ok()
+            .map(|ops| ops.iter().map(|t| parse_operand(t, &self.is_dollar_label()).ok().map(|o| o.kind())).collect());
+        let accepts = |forms: &[Vec<K>]| {
+            forms.iter().any(|f| match &written {
+                Some(kinds) => f.len() == kinds.len() && f.iter().zip(kinds).all(|(k, w)| w.is_none_or(|w| w == *k)),
+                None => !no_operands || f.is_empty(),
+            })
+        };
+        let candidates = mnemonic_forms()
             .iter()
-            .copied()
-            .chain(Op::all().map(|o| o.mnemonic()))
-            .chain(pseudo_mnemonics().iter().copied())
-            .filter(|c| !no_operands || forms_for(c).iter().any(|f| f.kinds.is_empty()))
+            .filter(|(_, forms)| accepts(forms))
+            .map(|(mn, _)| *mn)
             .chain(self.pre.macro_names.iter().map(String::as_str));
         let limit = if no_operands || name.chars().count() <= 3 { 1 } else { 2 };
         let msg = match suggest_within(name, candidates, limit) {
@@ -443,21 +505,15 @@ impl Asm<'_> {
                     .at_column(head.col);
                 self.diags.push(d);
             }
-            ".string" => {
-                let msg = format!(
-                    "unknown directive '{}' - did you mean '.asciiz'? (it stores the string followed by a zero byte)",
-                    head.text
-                );
-                self.err(s, AsmError::new(msg, head.col));
-            }
             _ => {
                 // '.asciiz' wins ties: suggesting '.ascii' (no terminating
                 // zero byte) for a misspelt '.asciiz' would silently change
                 // what the program does.
                 let candidates = std::iter::once(".asciiz").chain(directive_names().iter().copied());
-                let msg = match suggest(name, candidates) {
-                    Some(best) => format!("unknown directive '{}' - did you mean '{best}'?", head.text),
-                    None => format!("unknown directive '{}'", head.text),
+                let msg = match (foreign_directive_hint(name), suggest(name, candidates)) {
+                    (Some(advice), _) => format!("unknown directive '{}' - {advice}", head.text),
+                    (None, Some(best)) => format!("unknown directive '{}' - did you mean '{best}'?", head.text),
+                    (None, None) => format!("unknown directive '{}'", head.text),
                 };
                 self.err(s, AsmError::new(msg, head.col));
             }
@@ -521,13 +577,13 @@ impl Asm<'_> {
     }
 
     /// Align for a data directive (if automatic alignment is on) and bind labels.
-    /// Returns (padding start, aligned address).
-    fn align_and_bind(&mut self, align: u64) -> (u64, u64) {
+    /// Returns (padding start, aligned address, names of the labels bound).
+    fn align_and_bind(&mut self, align: u64) -> (u64, u64, Vec<String>) {
         let from = self.counter();
         let addr = if self.auto_align { align_up(from, align) } else { from };
         self.set_counter(addr);
-        self.bind(addr);
-        (from, addr)
+        let labels = self.bind(addr);
+        (from, addr, labels)
     }
 
     fn not_in_code(&mut self, s: &Stmt, head: &Token) -> bool {
@@ -620,7 +676,7 @@ impl Asm<'_> {
             self.not_in_code(s, head);
             return;
         }
-        let (from, addr) = self.align_and_bind(unit.size());
+        let (from, addr, labels) = self.align_and_bind(unit.size());
         let Some(items) = self.repeated(s, head) else { return };
         let mut values = Vec::with_capacity(items.len());
         let mut count = 0u64;
@@ -650,6 +706,7 @@ impl Asm<'_> {
         }
         let item = if in_code { Item::TextWords(values) } else { Item::Ints(unit, values) };
         self.placed.push(Placed { stmt: idx, pad_from: from as u32, addr: addr as u32, item });
+        self.data_item(s, addr, unit.kind(), total, labels);
         self.set_counter(addr + total);
     }
 
@@ -658,7 +715,7 @@ impl Asm<'_> {
             return;
         }
         let size = if double { 8 } else { 4 };
-        let (from, addr) = self.align_and_bind(size);
+        let (from, addr, labels) = self.align_and_bind(size);
         let Some(items) = self.repeated(s, head) else { return };
         let total = items.iter().fold(0u64, |acc, (_, n)| acc.saturating_add(n.saturating_mul(size)));
         if !self.check_total(s, head, total) {
@@ -688,6 +745,8 @@ impl Asm<'_> {
             }
         }
         self.placed.push(Placed { stmt: idx, pad_from: from as u32, addr: addr as u32, item: Item::Bytes(bytes) });
+        let kind = if double { DataKind::Double } else { DataKind::Float };
+        self.data_item(s, addr, kind, total, labels);
         self.set_counter(addr + total);
     }
 
@@ -696,7 +755,7 @@ impl Asm<'_> {
             return;
         }
         let addr = self.counter();
-        self.bind(addr);
+        let labels = self.bind(addr);
         let Some(ops) = self.operands(s) else { return };
         if ops.is_empty() {
             let msg = format!("'{}' needs a string in double quotes, e.g. {} \"Hello\"", head.text, head.text);
@@ -723,6 +782,8 @@ impl Asm<'_> {
         }
         let len = bytes.len() as u64;
         self.placed.push(Placed { stmt: idx, pad_from: addr as u32, addr: addr as u32, item: Item::Bytes(bytes) });
+        let kind = if nul { DataKind::Asciiz } else { DataKind::Ascii };
+        self.data_item(s, addr, kind, len, labels);
         self.set_counter(addr + len);
     }
 
@@ -731,7 +792,7 @@ impl Asm<'_> {
             return;
         }
         let addr = self.counter();
-        self.bind(addr);
+        let labels = self.bind(addr);
         let n = match self.single_arg(s, head) {
             Ok(Some(arg)) => match self.const_arg(arg, "the size of '.space'") {
                 Ok(n) if n >= 0 => n as u64,
@@ -745,6 +806,7 @@ impl Asm<'_> {
             Err(e) => return self.err(s, e),
         };
         if self.fits(s, n) {
+            self.data_item(s, addr, DataKind::Space, n, labels);
             self.set_counter(addr + n);
         }
     }
@@ -810,7 +872,7 @@ impl Asm<'_> {
         let [name] = name_toks else {
             return self.err(s, AsmError::new(format!("'.extern' needs a symbol name ({usage})"), name_toks[0].col));
         };
-        if !name.is_ident() || name.text.starts_with('.') && is_directive(&name.text) {
+        if !name.is_ident() || name.text.starts_with('.') && is_any_directive(&name.text) {
             return self
                 .err(s, AsmError::new(format!("'{}' is not a valid symbol name ({usage})", name.text), name.col));
         }
@@ -840,6 +902,11 @@ impl Asm<'_> {
         self.symbols.insert(name.text.clone(), SymInfo { addr: addr as u32, loc: s.loc });
         self.globals.push((name.text.clone(), s.loc, name.col));
         self.extern_counter = addr + size;
+        // `.extern` declares data wherever it appears (even in `.text`).
+        let size = size.min(u32::MAX as u64) as u32;
+        let item =
+            DataItem { addr: addr as u32, kind: DataKind::Extern, size, labels: vec![name.text.clone()], loc: s.loc };
+        self.data_items.push(item);
     }
 
     // ---------------------------------------------------------------- pass 2
@@ -995,7 +1062,10 @@ impl Asm<'_> {
             })
             .collect();
         symbols.sort_by(|a, b| a.addr.cmp(&b.addr).then_with(|| a.name.cmp(&b.name)));
-        Output { text, data: data.chunks, symbols }
+        let mut data_items = std::mem::take(&mut self.data_items);
+        // Stable: declarations at the same address (`.space 0`) keep their order.
+        data_items.sort_by_key(|d| d.addr);
+        Output { text, data: data.chunks, symbols, data_items }
     }
 
     /// Evaluate and range-check a data value in pass 2.
@@ -1013,40 +1083,128 @@ impl Asm<'_> {
     }
 }
 
+/// A mnemonic with the operand kinds of each of its forms.
+type MnemonicForms = (&'static str, Vec<Vec<K>>);
+
+/// Every instruction mnemonic with the operand kinds of each of its forms,
+/// for "did you mean" suggestions. The instructions beginners use most come
+/// first so they win ties ("addd" suggests "add", not "addu"; "bqe" "beq").
+fn mnemonic_forms() -> &'static [MnemonicForms] {
+    const COMMON: &[&str] = &[
+        "add", "addi", "addu", "addiu", "sub", "subu", "li", "la", "move", "lw", "sw", "lb", "sb", "lbu", "lh", "sh",
+        "beq", "bne", "blt", "bgt", "ble", "bge", "beqz", "bnez", "b", "j", "jal", "jr", "syscall", "mul", "div",
+        "rem", "and", "or", "xor", "not", "nor", "andi", "ori", "sll", "srl", "sra", "slt", "slti", "lui", "nop",
+        "mfhi", "mflo", "mult",
+    ];
+    static FORMS: std::sync::OnceLock<Vec<MnemonicForms>> = std::sync::OnceLock::new();
+    FORMS.get_or_init(|| {
+        COMMON
+            .iter()
+            .copied()
+            .chain(Op::all().map(|o| o.mnemonic()))
+            .chain(pseudo_mnemonics().iter().copied())
+            .map(|mn| (mn, forms_for(mn).into_iter().map(|f| f.kinds).collect()))
+            .collect()
+    })
+}
+
 /// The full message for a word from other assembly languages or habits
-/// (`exit`, `push`, `ret`, `inc`, ...) that MIPS spells differently, so the
-/// student is not sent to an unrelated near miss such as `ext` or `ush`.
+/// (`exit`, `push`, `ret`, `inc`, `shl`, `jz`, ...) that MIPS spells
+/// differently, so the student is not sent to an unrelated near miss such
+/// as `ext`, `ush`, `sh` or `jr`.
 fn foreign_instruction_hint(name: &str, rest: &[Token]) -> Option<String> {
     // Use the register the student wrote (`inc $t3`) in the advice.
     let reg = rest.first().filter(|t| t.register().is_some()).map_or("$t0", |t| t.text.as_str());
-    let advice = match name.to_ascii_lowercase().as_str() {
-        "exit" | "halt" | "end" => {
-            let label = if rest.is_empty() {
-                format!("if '{name}' is meant to be a label, add a ':' after it; ")
-            } else {
-                String::new()
-            };
-            format!("{label}to end the program use 'li $v0, 10' followed by 'syscall'")
-        }
+    // Words that are also plausible label names, written without operands.
+    let label = if rest.is_empty() {
+        format!("if '{name}' is meant to be a label, add a ':' after it; ")
+    } else {
+        String::new()
+    };
+    let compare = "MIPS has no compare instruction or flags: compare and branch in one step with 'beq', 'bne', \
+                   'blt', 'ble', 'bgt' or 'bge', or set a register to 0 or 1 with 'slt'";
+    let lower = name.to_ascii_lowercase();
+    let advice = match lower.as_str() {
+        "exit" | "halt" | "end" => format!("{label}to end the program use 'li $v0, 10' followed by 'syscall'"),
         "ret" => "to return from a function use 'jr $ra'".to_string(),
-        "call" => "to call a function use 'jal label' (or 'jalr $t9' if its address is in a register)".to_string(),
+        "call" | "bl" => {
+            "to call a function use 'jal label' (or 'jalr $t9' if its address is in a register)".to_string()
+        }
         "push" => format!("MIPS has no push: use 'addi $sp, $sp, -4' followed by 'sw {reg}, 0($sp)'"),
         "pop" => format!("MIPS has no pop: use 'lw {reg}, 0($sp)' followed by 'addi $sp, $sp, 4'"),
-        "inc" => format!("to add 1 use 'addi {reg}, {reg}, 1'"),
-        "dec" => format!("to subtract 1 use 'addi {reg}, {reg}, -1'"),
+        "inc" | "incr" => format!("to add 1 use 'addi {reg}, {reg}, 1'"),
+        "dec" | "decr" => format!("to subtract 1 use 'addi {reg}, {reg}, -1'"),
         "mov" => "did you mean 'move'? (to load a constant use 'li')".to_string(),
         "jmp" => "did you mean 'j'? (to jump to an address held in a register use 'jr')".to_string(),
-        "cmp" => "MIPS has no compare instruction or flags: compare and branch in one step with 'beq', 'bne', \
-                  'blt', 'ble', 'bgt' or 'bge', or set a register to 0 or 1 with 'slt'"
+        "bra" | "br" => "to branch unconditionally use 'b label' (or 'j label')".to_string(),
+        "cmp" => compare.to_string(),
+        "test" => format!("{label}{compare}"),
+        "jz" | "jnz" => {
+            let b = if lower == "jz" { "beqz" } else { "bnez" };
+            format!("MIPS has no flags: to branch on a register being zero use '{b} {reg}, label'")
+        }
+        "je" | "jne" | "jg" | "jgt" | "jl" | "jlt" | "jge" | "jle" => {
+            let b = match lower.as_str() {
+                "je" => "beq",
+                "jne" => "bne",
+                "jg" | "jgt" => "bgt",
+                "jl" | "jlt" => "blt",
+                "jge" => "bge",
+                _ => "ble",
+            };
+            format!("MIPS has no flags: compare and branch in one step with '{b} $t0, $t1, label'")
+        }
+        "shl" | "sal" => format!(
+            "to shift left use 'sll' (e.g. 'sll {reg}, {reg}, 2'), or 'sllv' for a shift amount held in a register"
+        ),
+        "shr" => format!(
+            "to shift right use 'srl' (fills with zeros, e.g. 'srl {reg}, {reg}, 2') or 'sra' (keeps the sign); \
+             'srlv'/'srav' take the amount from a register"
+        ),
+        "sar" => format!(
+            "to shift right keeping the sign use 'sra' (e.g. 'sra {reg}, {reg}, 2'), or 'srav' for a shift amount \
+             held in a register"
+        ),
+        "int" => "MIPS has no 'int': to call an operating-system service put the service number in $v0 and use \
+                  'syscall'"
             .to_string(),
+        "ldr" => "to load a word from memory use 'lw' (e.g. 'lw $t0, 0($t1)')".to_string(),
+        "str" => "to store a word to memory use 'sw' (e.g. 'sw $t0, 0($t1)')".to_string(),
+        "st" if !rest.is_empty() => "to store a word to memory use 'sw' (e.g. 'sw $t0, 0($t1)')".to_string(),
+        "lea" => "to load an address use 'la' (e.g. 'la $t0, label')".to_string(),
+        "sum" | "plus" if !rest.is_empty() => "to add use 'add' (e.g. 'add $t0, $t1, $t2')".to_string(),
+        "mod" if !rest.is_empty() => {
+            "to get a remainder use 'rem' (e.g. 'rem $t0, $t1, $t2'), or 'div' followed by 'mfhi'".to_string()
+        }
+        "print" => format!(
+            "{label}to print, put a service number in $v0 and use 'syscall' (e.g. 'li $v0, 1' prints the integer \
+             in $a0, 'li $v0, 4' the string at $a0)"
+        ),
+        "read" => format!(
+            "{label}to read input, put a service number in $v0 and use 'syscall' (e.g. 'li $v0, 5' reads an \
+             integer into $v0)"
+        ),
         _ => return None,
     };
     Some(format!("unknown instruction '{name}' - {advice}"))
 }
 
-fn is_directive(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    is_directive_name(&lower) || IGNORED_DIRECTIVES.contains(&lower.as_str())
+/// Advice for a directive from another assembler (`.int`, `.balign`, ...)
+/// that this one spells differently (lowercase in, `None` if there is none).
+fn foreign_directive_hint(lower: &str) -> Option<&'static str> {
+    Some(match lower {
+        ".string" => "did you mean '.asciiz'? (it stores the string followed by a zero byte)",
+        ".int" | ".long" => "use '.word' for 32-bit integers",
+        ".short" => "use '.half' for 16-bit integers",
+        ".quad" | ".dword" | ".8byte" => {
+            "MIPS32 has no 64-bit integer directive: use two '.word' values (low word first)"
+        }
+        ".balign" | ".p2align" => "use '.align n', which aligns to 2^n bytes ('.align 2' = a multiple of 4 bytes)",
+        ".skip" | ".zero" | ".fill" => "use '.space n' to reserve n zero bytes",
+        ".equ" | ".equiv" | ".define" => "use '.eqv NAME value' to define a constant",
+        ".bss" | ".rodata" | ".rdata" | ".sdata" => "put variables after '.data' ('.space n' reserves n zero bytes)",
+        _ => return None,
+    })
 }
 
 /// " on line N" (or " on line N of file #k").

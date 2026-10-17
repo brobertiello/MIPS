@@ -49,6 +49,11 @@ pub struct RunArgs {
     /// Copy consumed input that is not typed at a terminal into standard
     /// output (off with `--no-echo`).
     pub echo: bool,
+    /// `--keys TEXT`: keys for the MMIO keyboard (escapes still unprocessed).
+    pub keys: Option<String>,
+    /// The program's arguments: everything after `--` (MARS "program
+    /// arguments": `$a0` = argc, `$a1` = argv).
+    pub program_args: Vec<String>,
 }
 
 impl RunArgs {
@@ -67,6 +72,8 @@ impl RunArgs {
             allow_pseudo: true,
             quiet: false,
             echo: true,
+            keys: None,
+            program_args: Vec::new(),
         }
     }
 }
@@ -103,7 +110,7 @@ impl std::fmt::Display for UsageError {
 
 const RUN_FLAGS: &[&str] =
     &["delay-slots", "no-main", "regs", "stats", "trace", "self-modifying", "no-pseudo", "no-echo", "quiet", "help"];
-const RUN_VALUES: &[&str] = &["input", "input-file", "max-steps", "seed"];
+const RUN_VALUES: &[&str] = &["input", "input-file", "keys", "max-steps", "seed"];
 const ASM_FLAGS: &[&str] = &["delay-slots", "no-pseudo", "help"];
 const ASM_VALUES: &[&str] = &["format"];
 
@@ -138,10 +145,13 @@ enum Arg {
     Flag(String),
     Value(String, String),
     Positional(String),
+    /// An argument after `--`, taken as it is (even if it starts with `-`).
+    AfterDashes(String),
 }
 
 /// Split arguments into flags, options with values and positionals,
-/// validating option names against the allowed lists.
+/// validating option names against the allowed lists. Everything after `--`
+/// is returned as [`Arg::AfterDashes`].
 fn tokenize(args: &[String], flags: &[&str], values: &[&str]) -> Result<Vec<Arg>, UsageError> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -149,7 +159,11 @@ fn tokenize(args: &[String], flags: &[&str], values: &[&str]) -> Result<Vec<Arg>
     while i < args.len() {
         let arg = &args[i];
         i += 1;
-        if only_positional || arg == "-" || !arg.starts_with('-') {
+        if only_positional {
+            out.push(Arg::AfterDashes(arg.clone()));
+            continue;
+        }
+        if arg == "-" || !arg.starts_with('-') {
             out.push(Arg::Positional(arg.clone()));
             continue;
         }
@@ -228,17 +242,20 @@ fn parse_number(name: &str, value: &str) -> Result<u64, UsageError> {
     parsed.map_err(|_| UsageError(format!("--{name} expects a non-negative whole number, not `{value}`")))
 }
 
-fn single_file(positionals: Vec<String>, command: &str) -> Result<PathBuf, UsageError> {
+fn single_file(positionals: Vec<String>, command: &str, extra_hint: &str) -> Result<PathBuf, UsageError> {
     let mut it = positionals.into_iter();
     let file = it.next().ok_or_else(|| UsageError(format!("`{command}` needs the path of a .asm file")))?;
     if let Some(extra) = it.next() {
-        return Err(UsageError(format!("unexpected argument `{extra}` (only one source file can be given)")));
+        return Err(UsageError(format!(
+            "unexpected argument `{extra}` (only one source file can be given{extra_hint})"
+        )));
     }
     Ok(PathBuf::from(file))
 }
 
 fn parse_run(args: &[String]) -> Result<Command, UsageError> {
     let mut positionals = Vec::new();
+    let mut program_args = Vec::new();
     let mut flags = Vec::new();
     let mut opts = Vec::new();
     for arg in tokenize(args, RUN_FLAGS, RUN_VALUES)? {
@@ -247,9 +264,16 @@ fn parse_run(args: &[String]) -> Result<Command, UsageError> {
             Arg::Flag(f) => flags.push(f),
             Arg::Value(n, v) => opts.push((n, v)),
             Arg::Positional(p) => positionals.push(p),
+            Arg::AfterDashes(a) => program_args.push(a),
         }
     }
-    let mut run = RunArgs::new(single_file(positionals, "run")?);
+    // `run -- -odd-name.asm a b`: with no file before `--`, the first
+    // argument after it is the file (so a name starting with `-` works).
+    if positionals.is_empty() && !program_args.is_empty() {
+        positionals.push(program_args.remove(0));
+    }
+    let mut run = RunArgs::new(single_file(positionals, "run", "; put the program's arguments after --")?);
+    run.program_args = program_args;
     for flag in flags {
         match flag.as_str() {
             "delay-slots" => run.delay_slots = true,
@@ -280,6 +304,12 @@ fn parse_run(args: &[String]) -> Result<Command, UsageError> {
                 }
             }
             "seed" => run.seed = Some(parse_number(&name, &value)?),
+            "keys" => {
+                if run.keys.is_some() {
+                    return Err(UsageError("give --keys only once (put all the keys in one TEXT)".into()));
+                }
+                run.keys = Some(value);
+            }
             _ => unreachable!("option list and match agree"),
         }
     }
@@ -307,20 +337,20 @@ fn parse_asm(args: &[String]) -> Result<Command, UsageError> {
                     _ => return Err(UsageError(format!("--format must be hex, bin or listing, not `{v}`"))),
                 }
             }
-            Arg::Positional(p) => positionals.push(p),
+            Arg::Positional(p) | Arg::AfterDashes(p) => positionals.push(p),
         }
     }
-    Ok(Command::Asm(AsmArgs { file: single_file(positionals, "asm")?, format, delay_slots, allow_pseudo }))
+    Ok(Command::Asm(AsmArgs { file: single_file(positionals, "asm", "")?, format, delay_slots, allow_pseudo }))
 }
 
 /// The text printed by `--help`.
 pub fn help_text(topic: HelpTopic) -> String {
     let usage = "\
 USAGE:
-    mips-cli run <file.asm> [OPTIONS]      assemble and run a program
-    mips-cli asm <file.asm> [OPTIONS]      assemble and print the machine code
-    mips-cli help [run|asm]                show help
-    mips-cli --version                     show the version
+    mips-cli run <file.asm> [OPTIONS] [-- ARG...]   assemble and run a program
+    mips-cli asm <file.asm> [OPTIONS]               assemble and print the machine code
+    mips-cli help [run|asm]                         show help
+    mips-cli --version                              show the version
     (mips-cli <file.asm> [OPTIONS] is short for `mips-cli run <file.asm>`.)
 ";
     let run = format!(
@@ -328,7 +358,16 @@ USAGE:
 RUN OPTIONS:
     --input TEXT          Console input for the program. Write \\n between lines,
                           e.g. --input \"Ada\\n36\\n\". Standard input is then not read.
-    --input-file PATH     Like --input, but take the text from a file.
+    --input-file PATH     Take the input from a file, used as is (no \\n escapes;
+                          CRLF line ends are accepted).
+    --keys TEXT           Keys for the Keyboard & Display MMIO device: the program
+                          reads them from the keyboard (0xffff0000-0xffff0007) one
+                          at a time. Escapes as for --input (\\n is Enter), e.g.
+                          --keys \"hello\\n\".
+    -- ARG...             Everything after -- is passed to the program as its
+                          arguments (as MARS's program arguments): $a0 = argc and
+                          $a1 = argv, an array of argc string addresses, e.g.
+                          mips-cli run args.asm -- 3 \"two words\".
     --max-steps N         Stop after N instructions (default {DEFAULT_MAX_STEPS}).
     --seed N              Seed the random-number syscalls (40-44) so every run
                           produces the same numbers.
@@ -342,25 +381,35 @@ RUN OPTIONS:
     --trace               Print every executed instruction to standard error.
     --regs                Print the registers when the program stops.
     --stats               Print instruction counts and speed when it stops.
-    -q, --quiet           Do not print the \"program finished\" line or notes about
-                          handled exceptions (errors are still printed).
+    -q, --quiet           Do not print the \"program finished\" line, assembler
+                          warnings, or notes about handled exceptions, file
+                          operations and other events (errors are still printed).
 
-    The program's output goes to standard output; everything else (traces,
-    reports, notes and errors) goes to standard error. When the input is not
-    typed at a terminal (--input, --input-file, a pipe or a file), each input
-    line the program consumes is also copied into standard output where it is
-    read, so the output reads like the terminal session; use --no-echo to turn
-    this off (for example to compare the output with a file, or for a program
-    that copies its input). When standard input is a terminal you type the
-    program's input there; dialog syscalls (50-59) ask their questions on
-    standard error and read the answer from the same input:
-    answer y/n/c for yes/no/cancel, and type !cancel to press Cancel in an
-    input dialog. When the input runs out (end of --input, of a pipe or file,
-    or end-of-file typed at the terminal), reads see the end of the input:
-    read (syscall 14) on fd 0 returns 0, read_string stores an empty string,
-    the other reads stop the program with an \"end of input\" error, and
-    dialogs are cancelled. File syscalls resolve relative paths against the
-    current directory.
+    The program's output goes to standard output: its console output and the
+    text it writes to the MMIO display (0xffff000c), in the order it writes
+    them. Everything else (traces, reports, notes and errors) goes to standard
+    error. Notes appear where they happen in the output; a note that repeats
+    is shown a few times and then counted.
+
+    When the input is not typed at a terminal (--input, --input-file, a pipe
+    or a file), each input line the program consumes is also copied into
+    standard output where it is read, so the output reads like the terminal
+    session; use --no-echo to turn this off (for example to compare the
+    output with a file, or for a program that copies its input). When
+    standard input is a terminal you type the program's input there; dialog
+    syscalls (50-59) ask their questions on standard error and read the
+    answer from the same input: answer y/n/c for yes/no/cancel, and type
+    !cancel to press Cancel in an input dialog. When the input runs out (end
+    of --input, of a pipe or file, or end-of-file typed at the terminal),
+    reads see the end of the input: read (syscall 14) on fd 0 returns 0,
+    read_string stores an empty string, the other reads stop the program with
+    an \"end of input\" error, and dialogs are cancelled.
+
+    Strings are bytes in Latin-1, as in MARS: each byte prints as one
+    character, and each input character is stored as one byte (? if it has
+    no Latin-1 byte). Input lines that are not UTF-8 are read as Latin-1, and
+    input saved as UTF-16 is converted. File syscalls resolve relative paths
+    against the current directory; a note names each file that is opened.
 "
     );
     let asm = "\
@@ -373,9 +422,9 @@ ASM OPTIONS:
     --no-pseudo           Accept real instructions only.
 
     hex and bin print the user .text segment as a memory image: line i is the
-    word at the first address + 4*i, so gaps left by `.text <address>` are
-    filled with zero words (a note on standard error says where). Use listing
-    to see the addresses and .ktext.
+    word at 0x00400000 + 4*i, so gaps left by `.text <address>` (also before
+    the first instruction) are filled with zero words, and a note on standard
+    error says where. Use listing to see the addresses and .ktext.
 ";
     let exit = "\
 EXIT STATUS:
@@ -392,7 +441,7 @@ EXIT STATUS:
     let title = "mips-cli - assemble and run MIPS32 assembly programs (MARS-compatible)\n\n";
     match topic {
         HelpTopic::General => format!("{title}{usage}\n{run}\n{asm}\n{exit}"),
-        HelpTopic::Run => format!("{title}USAGE:\n    mips-cli run <file.asm> [OPTIONS]\n\n{run}\n{exit}"),
+        HelpTopic::Run => format!("{title}USAGE:\n    mips-cli run <file.asm> [OPTIONS] [-- ARG...]\n\n{run}\n{exit}"),
         HelpTopic::Asm => {
             format!("{title}USAGE:\n    mips-cli asm <file.asm> [--format hex|bin|listing]\n\n{asm}\n{exit}")
         }
@@ -427,14 +476,37 @@ mod tests {
     fn run_with_every_option() {
         let r = run_args(
             "run --delay-slots prog.asm --no-main --max-steps 1_000 --input a\\nb --seed 0x10 --regs --stats \
-             --trace --self-modifying --no-pseudo --no-echo -q",
+             --trace --self-modifying --no-pseudo --no-echo -q --keys xy\\n",
         );
         assert!(r.delay_slots && !r.start_at_main && r.regs && r.stats && r.trace && r.self_modifying && r.quiet);
         assert!(!r.allow_pseudo && !r.echo);
         assert_eq!(r.max_steps, 1000);
         assert_eq!(r.seed, Some(16));
         assert_eq!(r.input, Some(InputArg::Text("a\\nb".into())));
+        assert_eq!(r.keys.as_deref(), Some("xy\\n"));
         assert_eq!(r.file, PathBuf::from("prog.asm"));
+        assert!(r.program_args.is_empty());
+    }
+
+    #[test]
+    fn arguments_after_double_dash_go_to_the_program() {
+        let r = run_args("run prog.asm --trace -- one -q --two");
+        assert_eq!(r.file, PathBuf::from("prog.asm"));
+        assert!(r.trace && !r.quiet, "options after -- belong to the program");
+        assert_eq!(r.program_args, ["one", "-q", "--two"]);
+        // The shorthand form, and an empty list after --.
+        assert_eq!(run_args("prog.asm -- a b").program_args, ["a", "b"]);
+        assert!(run_args("run prog.asm --").program_args.is_empty());
+        // Arguments with spaces stay whole (the shell has split the line).
+        let args: Vec<String> = ["run", "p.asm", "--", "two words", ""].map(String::from).to_vec();
+        match parse(&args) {
+            Ok(Command::Run(r)) => assert_eq!(r.program_args, ["two words", ""]),
+            other => panic!("{other:?}"),
+        }
+        // Without --, a second positional is a mistake, and the error says what to do.
+        let err = parse_str("run p.asm extra").unwrap_err().0;
+        assert!(err.contains("unexpected argument `extra`") && err.contains("after --"), "{err}");
+        assert!(parse_str("run p.asm --keys a --keys b").unwrap_err().0.contains("--keys only once"));
     }
 
     #[test]
@@ -453,7 +525,14 @@ mod tests {
 
     #[test]
     fn double_dash_ends_the_options() {
+        // With no file before --, the first argument after it is the file.
         assert_eq!(run_args("run -- -weird-name.asm").file, PathBuf::from("-weird-name.asm"));
+        let r = run_args("run -- -weird-name.asm x");
+        assert_eq!((r.file, r.program_args), (PathBuf::from("-weird-name.asm"), vec!["x".to_string()]));
+        match parse_str("asm -- -weird-name.asm") {
+            Ok(Command::Asm(a)) => assert_eq!(a.file, PathBuf::from("-weird-name.asm")),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -520,5 +599,10 @@ mod tests {
         assert!(help_text(HelpTopic::Run).contains("--max-steps"));
         assert!(help_text(HelpTopic::Run).contains("use --no-echo to turn"), "the echo is explained");
         assert!(help_text(HelpTopic::Asm).contains("--format listing"));
+        let run = help_text(HelpTopic::Run);
+        assert!(run.contains("[-- ARG...]") && run.contains("$a0 = argc"), "program arguments are explained");
+        assert!(run.contains("MMIO display (0xffff000c)"), "display output is explained");
+        assert!(run.contains("assembler\n                          warnings"), "-q lists what it hides");
+        assert!(run.contains("used as is (no \\n escapes"), "--input-file takes no escapes");
     }
 }
