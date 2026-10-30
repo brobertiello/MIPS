@@ -52,6 +52,15 @@ pub const CHAIN_NAMES: usize = 4;
 pub const CHAIN_REPEAT: usize = 4;
 /// Offsets above this show as "$sp+…" (the exact one is in the tooltip).
 pub const MAX_OFFSET_SHOWN: i64 = 9_999;
+/// Largest `[$sp, $fp)` taken for a frame when there are no call frames.
+pub const MAX_FRAME_BYTES: u32 = 64 * 1024;
+
+/// The `$fp` frame `[$sp, $fp)` (word-aligned), if `$fp` looks like it marks
+/// one: above `$sp` and at most [`MAX_FRAME_BYTES`] away.
+pub fn fp_frame(sp: u32, fp: u32) -> Option<(u32, u32)> {
+    let (sp, fp) = (sp & !3, fp & !3);
+    (fp > sp && fp - sp <= MAX_FRAME_BYTES).then_some((sp, fp))
+}
 
 /// Whose words a row holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +69,9 @@ pub enum Owner {
     Free,
     /// The entry function (`main`), which has no call frame.
     Main,
+    /// Without any call frames: main's words from `$sp` up to (not
+    /// including) `$fp`, when `$fp` marks a frame (the fallback of RB §7.2).
+    FpFrame,
     /// `Machine::call_stack()[k]`.
     Frame(usize),
 }
@@ -410,6 +422,9 @@ impl StackModel {
         let words = ((u64::from(top - sp_w) / 4) + 1).min(u64::from(STACK_MAX_WORDS));
         let top = sp_w.wrapping_add(4 * (words as u32 - 1));
 
+        // No call frames: today's `$fp` frame stands in (RB §7.2).
+        let fp_range = if n == 0 { fp_frame(sp, fp) } else { None };
+
         let access = if inp.fault.is_none() { access_at_pc(inp.mem, inp.cpu) } else { None };
         let fault = inp.fault;
         let marker_at = |a: u32| -> Option<Marker> {
@@ -478,7 +493,11 @@ impl StackModel {
             while k >= 0 && frames[k as usize].sp_at_call <= addr {
                 k -= 1;
             }
-            let owner = if k < 0 { Owner::Main } else { Owner::Frame(k as usize) };
+            let owner = match k {
+                0.. => Owner::Frame(k as usize),
+                _ if fp_range.is_some_and(|(lo, hi)| (lo..hi).contains(&addr)) => Owner::FpFrame,
+                _ => Owner::Main,
+            };
             // A fold: frames first..last own [sp_at_call(last), sp_at_call(first)).
             while fold_next >= 0 && folds[fold_next as usize].first as isize > k {
                 fold_next -= 1;
@@ -506,13 +525,16 @@ impl StackModel {
             }
             let (slot, dim) = match owner {
                 Owner::Main if addr == SP_INIT => (Slot::InitialSp, true),
-                Owner::Main => match &main_prologue {
-                    Some((entry, pro)) => match pro.saved_at(SP_INIT, addr) {
-                        Some(s) if executed(None, *entry, pro, s) => (Slot::Saved(*s), false),
-                        _ => (Slot::Plain, true),
-                    },
-                    None => (Slot::Plain, true),
-                },
+                Owner::Main | Owner::FpFrame => {
+                    let dim = owner == Owner::Main;
+                    match &main_prologue {
+                        Some((entry, pro)) => match pro.saved_at(SP_INIT, addr) {
+                            Some(s) if executed(None, *entry, pro, s) => (Slot::Saved(*s), false),
+                            _ => (Slot::Plain, dim),
+                        },
+                        None => (Slot::Plain, dim),
+                    }
+                }
                 Owner::Frame(i) => {
                     let f = &frames[i];
                     let pro = &info[&f.entry].prologue;
@@ -539,7 +561,7 @@ impl StackModel {
             a += 4;
         }
 
-        let main_rows = rows.iter().filter(|r| r.owner == Owner::Main).count();
+        let main_rows = rows.iter().filter(|r| matches!(r.owner, Owner::Main | Owner::FpFrame)).count();
         Self {
             folds: rows.iter().any(Row::is_fold),
             rows,
@@ -678,7 +700,8 @@ impl StackModel {
             (_, Slot::Misaligned { .. } | Slot::InitialSp | Slot::Free) => None,
             (Owner::Frame(k), _) => Some(self.frame_label(k)),
             (Owner::Main, _) => Some(self.main.clone()),
-            (Owner::Free, _) => None,
+            // The `$fp` frame: plain notes (its rows are shaded instead).
+            (Owner::Free | Owner::FpFrame, _) => None,
         };
         let desc = match slot {
             Slot::Free => "free".to_string(),

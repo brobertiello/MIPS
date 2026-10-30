@@ -146,6 +146,42 @@ fn without_calls_main_owns_every_word() {
     assert_eq!(model.footer(false, None), "$sp = 7fffeff4 · $fp = 0 (not used by this program) · frames: main");
 }
 
+/// Without call frames, today's `$fp` frame `[$sp, $fp)` stands in: its
+/// rows form one group (a rule above it, shaded by the panel) with plain notes.
+#[test]
+fn without_calls_the_fp_frame_is_the_group() {
+    let mut m = load(
+        "main: addiu $sp, $sp, -16
+      sw $fp, 12($sp)
+      addiu $fp, $sp, 16
+      li $t0, 1
+      li $v0, 10
+      syscall
+",
+    );
+    step_until(&mut m, |m| m.cpu.pc == TEXT_BASE + 12);
+    let model = model(&m);
+    let owners: Vec<Owner> = model.rows.iter().map(|r| r.owner).collect();
+    assert_eq!(owners, [Owner::FpFrame, Owner::FpFrame, Owner::FpFrame, Owner::FpFrame, Owner::Main]);
+    let tops: Vec<bool> = model.rows.iter().map(|r| r.frame_top).collect();
+    assert_eq!(tops, [true, false, false, false, true], "a rule above $sp and above main's words");
+    assert!(model.rows[..4].iter().all(|r| !r.dim), "the frame's words are not dimmed");
+    let texts = meanings(&model);
+    assert_eq!(texts[3], "saved $fp = 0", "{texts:?}");
+    assert_eq!(texts[0], "", "plain notes, no frame name: {texts:?}");
+    assert_eq!(texts[4], "initial $sp · main", "main has a frame now: {texts:?}");
+    assert!(model.footer(false, None).contains("$fp = 7fffeffc"), "{}", model.footer(false, None));
+}
+
+#[test]
+fn the_fp_frame_needs_fp_above_sp_and_close_by() {
+    assert_eq!(fp_frame(SP_INIT - 16, SP_INIT), Some((SP_INIT - 16, SP_INIT)));
+    assert_eq!(fp_frame(SP_INIT, 0), None, "$fp = 0 is no frame");
+    assert_eq!(fp_frame(SP_INIT, SP_INIT), None, "empty frame");
+    assert_eq!(fp_frame(0x1000, 0x7000_0000), None, "too far apart");
+    assert_eq!(fp_frame(SP_INIT - 7, SP_INIT - 1), Some((SP_INIT - 8, SP_INIT - 4)));
+}
+
 #[test]
 fn nothing_pushed_yet_is_one_row() {
     let m = load(FACT);

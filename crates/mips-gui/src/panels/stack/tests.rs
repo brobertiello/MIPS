@@ -288,6 +288,35 @@ fn deep_and_misaligned_stacks_read_in_three_themes() {
     );
 }
 
+/// Without call frames the `$fp` frame is its own group (shaded `raised`)
+/// and reads in the three themes.
+#[test]
+fn the_fp_frame_is_shaded_without_call_frames() {
+    let fp_machine = || {
+        let src = "main: addiu $sp, $sp, -16
+      sw $fp, 12($sp)
+      addiu $fp, $sp, 16
+      li $t0, 1
+      li $v0, 10
+      syscall
+";
+        let program = mips_core::assemble(src, &AsmOptions::default()).expect("assembles");
+        let mut m = Machine::new(MachineConfig::default());
+        m.load(Arc::new(program));
+        for _ in 0..3 {
+            m.step();
+        }
+        m
+    };
+    audit_three_themes(fp_machine, 560.0);
+    let mut h = PaintHarness::new(fp_machine()).with_screen_size(560.0, 500.0);
+    let mut panel = StackPanel::new();
+    let text = draw(&mut h, &mut panel);
+    assert!(text.contains("saved $fp = 0") && text.contains("initial $sp · main"), "{text}");
+    let model = panel.model.as_ref().expect("built");
+    assert_eq!(model.rows.iter().filter(|r| r.owner == Owner::FpFrame).count(), 4);
+}
+
 #[test]
 fn a_misaligned_sp_shows_dashes_and_the_line_that_moved_it() {
     let src = "main: jal fact\n      li $v0, 10\n      syscall\nfact: addi $sp, $sp, -6\n      sw $ra, 4($sp)\n      jr $ra\n";

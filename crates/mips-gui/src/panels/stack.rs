@@ -39,7 +39,7 @@ use mips_core::isa::registers::{FP, SP};
 use mips_core::layout::{SP_INIT, Segment};
 use rows::{Owner, Row, RowKind, Runaway, StackInput, StackModel};
 
-pub use rows::BELOW_WORDS;
+pub use rows::{BELOW_WORDS, MAX_FRAME_BYTES};
 
 /// The note above the table (RB §7.1).
 pub const NOTE: &str = "Words from $sp upward, grouped into call frames";
@@ -47,6 +47,9 @@ pub const NOTE: &str = "Words from $sp upward, grouped into call frames";
 pub const NOTE_FOLDED: &str = "Newest frames first · repeated frames fold";
 /// Characters the meaning column keeps before the fixed columns shrink.
 pub const MEANING_MIN_CHARS: f32 = 30.0;
+
+/// The tooltip of the shaded `$fp` frame (no call frames).
+pub const FP_FRAME_TIP: &str = "Shaded rows are the current frame: from $sp up to (not including) $fp.";
 
 /// Without a program.
 pub const EMPTY: &str = "Assemble and run the program to see its stack.";
@@ -58,7 +61,9 @@ struct ModelKey {
     /// `None` while live: the snapshot alone decides.
     state: Option<(u32, u32, u32, usize, u64, bool)>,
     below: bool,
-    expanded: usize,
+    /// Hash of the open folds (a fold closed and another opened in the
+    /// same frame still rebuilds).
+    expanded: u64,
 }
 
 /// The Stack tab of the Run dock.
@@ -115,7 +120,8 @@ pub fn stack_cols(px: impl Fn(f32) -> f32, word_chars: usize, cw: f32, avail: f3
     let fixed = if avail - board.iter().sum::<f32>() >= MEANING_MIN_CHARS * cw {
         board
     } else {
-        [7.5 * cw, 9.5 * cw, natural_word]
+        // The word's outline reaches 0.4 ch past its column: keep a gap.
+        [7.5 * cw, 9.5 * cw, natural_word + cw]
     };
     let offset = (0.0, fixed[0]);
     let addr = (offset.1, fixed[1]);
@@ -171,8 +177,13 @@ impl StackPanel {
             let halted = matches!(cx.machine.status, mips_core::Status::Halted(_));
             (cpu.reg(SP), cpu.reg(FP), cpu.pc, frames.len(), cx.machine.mem.generation(), halted)
         });
-        let key =
-            ModelKey { snapshot: cx.run_view.snapshot_gen, state, below: self.below, expanded: self.expanded.len() };
+        let expanded = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            self.expanded.hash(&mut h);
+            h.finish()
+        };
+        let key = ModelKey { snapshot: cx.run_view.snapshot_gen, state, below: self.below, expanded };
         if self.key != Some(key) || self.model.is_none() {
             let input = StackInput::of(cx.machine, self.below, &self.expanded);
             self.model = Some(StackModel::build(&input));
@@ -335,6 +346,9 @@ impl StackPanel {
         let ink = row_ink(state, p);
         if row.hot {
             painter.rect_filled(rect, 0.0, p.hi_bg);
+        } else if row.owner == Owner::FpFrame {
+            // Without call frames, the `$fp` frame is shaded (RB §7.2).
+            painter.rect_filled(rect, 0.0, p.raised);
         }
         if row.is_fold() {
             painter.rect_filled(rect, 0.0, p.canvas);
@@ -420,6 +434,9 @@ impl StackPanel {
                         ui.label(format!("Click to {what}."));
                     }
                     _ => {
+                        if row.owner == Owner::FpFrame {
+                            ui.label(FP_FRAME_TIP);
+                        }
                         if let Some(k) = frame {
                             for line in model.frame_details(k) {
                                 ui.label(line);
