@@ -205,8 +205,29 @@ fn the_stale_strip_shows_only_for_an_out_of_date_build() {
         assert!(rect.height() > 20.0 && rect.width() >= 499.0, "{rect:?}");
         crate::panels::testing::audit::assert_readable(&ctx, &output);
         let p = crate::theme::ThemeId::from_visuals(&ctx.global_style().visuals).palette();
-        let tinted = output.shapes.iter().any(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.fill == p.hi_bg));
-        assert!(tinted, "{theme:?}: hi_bg strip");
+        let strip = output
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.fill == p.hi_bg => Some(r.rect),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{theme:?}: hi_bg strip"));
+        // The chip (WA §5.4: padding 1 × 8, 17 px at the default size, not the
+        // kit's 22 px Mini button) sits in 6 px of padding over the 1 px rule.
+        let fill = if p.is_phosphor() { p.panel } else { p.primary_bg };
+        let chip = output
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.fill == fill && r.rect.width() < 200.0 => Some(r.rect),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{theme:?}: the Re-assemble chip"));
+        assert!(chip.height() < 20.0, "{theme:?}: {chip:?}");
+        assert!((chip.top() - strip.top() - 6.0).abs() < 0.5, "{theme:?}: strip {strip:?}, chip {chip:?}");
+        assert!((strip.bottom() - chip.bottom() - 7.0).abs() < 0.5, "{theme:?}: strip {strip:?}, chip {chip:?}");
+        assert!((strip.right() - chip.right() - 12.0).abs() < 0.5, "{theme:?}: 12 px right padding");
         let chip = pos2(rect.right() - 30.0, rect.center().y);
         let _ = strip_frame(&ctx, &mut tcx, fixtures::click_at(chip));
         assert_eq!(tcx.actions, vec![Action::Assemble], "{theme:?}");

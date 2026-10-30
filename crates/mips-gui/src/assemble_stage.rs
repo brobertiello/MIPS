@@ -14,13 +14,16 @@ use crate::header::{self, HeaderAction, HeaderControl, StageHeader, StageInputs}
 use crate::panels::{Action, PanelCtx};
 use crate::status_bar::{StatusItem, StatusLead, StatusLine, StatusRole, status_caps};
 use crate::theme::palette;
-use crate::wb::button::{ButtonKind, ButtonSize, WbButton};
+use crate::wb::button::{ButtonKind, allocate};
 use crate::wb::text::{self, Weight};
-use crate::wb::{Icon, Tone, TypeRole, metrics};
+use crate::wb::{Icon, Tone, TypeRole, focus, metrics};
 use crate::workbench::Stage;
 use crate::write_stage;
-use eframe::egui::text::TextWrapping;
-use eframe::egui::{Align, Color32, Layout, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::text::{TextFormat, TextWrapping};
+use eframe::egui::{
+    Align, Color32, CornerRadius, Layout, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo,
+    WidgetType, pos2, vec2,
+};
 use mips_core::Program;
 use std::path::Path;
 use std::time::SystemTime;
@@ -382,6 +385,32 @@ pub fn stale_strip_text(include_changed: Option<&str>, since: Option<&str>, edit
     text
 }
 
+/// The label of the stale strip's chip (WA §5.4, one run of 600 text).
+pub const REASSEMBLE_CHIP: &str = "Re-assemble F3";
+
+/// The stale strip's Re-assemble chip (WA §5.4, mockup `DockAssemble`):
+/// `primary_bg` with 600 text in `primary_fg`, padding 1 × 8 (17 px tall at
+/// the default size, where the kit's smallest button is 22). Phosphor's
+/// `primary_bg` is the strip's own green, so there it is a dark secondary box.
+fn reassemble_chip(ui: &mut Ui) -> Response {
+    let p = palette(ui);
+    let s = metrics(ui).s;
+    let font = text::font_weighted(ui, TypeRole::Ui, Weight::SemiBold);
+    // One line, with no extra line height: the chip centres it.
+    let format = TextFormat { line_height: None, ..text::format_with(font, TypeRole::Ui, Color32::PLACEHOLDER) };
+    let laid = text::layout_glyphs(ui.ctx(), &[(REASSEMBLE_CHIP, format)], TextWrapping::no_max_width());
+    let (rect, response) = allocate(ui, laid.size() + 2.0 * vec2(8.0, 1.0) * s, true, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, REASSEMBLE_CHIP));
+    if ui.is_rect_visible(rect) {
+        let kind = if p.is_phosphor() { ButtonKind::Secondary } else { ButtonKind::Primary };
+        let look = kind.look(&p, true, response.hovered() || response.has_focus());
+        ui.painter().rect(rect, CornerRadius::same(p.btn_radius), look.bg, look.border, StrokeKind::Inside);
+        laid.paint(ui.painter(), rect.center() - laid.size() / 2.0, look.fg);
+        focus::ring(ui, &response);
+    }
+    response.on_hover_text(write_stage::ASSEMBLE_TIP)
+}
+
 /// The dock-wide "Out of date" strip of the Assemble dock (WA §5.4): `hi_bg`,
 /// a 1 px `label` rule below, bold **Out of date** and what changed in
 /// `hi_ink`, and a Re-assemble F3 chip on the right (Action::Assemble).
@@ -405,12 +434,9 @@ pub fn stale_strip(ui: &mut Ui, cx: &mut PanelCtx) -> bool {
     let p = palette(ui);
     let s = metrics(ui).s;
     let pad = vec2(12.0, 6.0) * s;
-    let chip = WbButton::new("Re-assemble")
-        .key("F3")
-        .size(ButtonSize::Mini)
-        .kind(if p.is_phosphor() { ButtonKind::Secondary } else { ButtonKind::Primary })
-        .tooltip(write_stage::ASSEMBLE_TIP);
-    let height = (metrics(ui).s * 22.0).max(text::row_height(ui, TypeRole::Ui)) + 2.0 * pad.y;
+    // The chip (one Ui line plus 1 px above and below), the padding, and the
+    // 1 px rule under the padding.
+    let height = text::row_height(ui, TypeRole::Ui) + 2.0 * s + 2.0 * pad.y + 1.0;
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     if !ui.is_rect_visible(rect) {
@@ -418,12 +444,12 @@ pub fn stale_strip(ui: &mut Ui, cx: &mut PanelCtx) -> bool {
     }
     ui.painter().rect_filled(rect, 0.0, p.hi_bg);
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.label));
-    let inner = rect.shrink2(pad);
+    let inner = Rect::from_min_max(rect.min + pad, rect.max - pad - vec2(0.0, 1.0));
     // The chip on the right.
     let mut right = ui.new_child(
         UiBuilder::new().id_salt("wb-stale-strip-chip").max_rect(inner).layout(Layout::right_to_left(Align::Center)),
     );
-    if chip.show(&mut right).clicked() {
+    if reassemble_chip(&mut right).clicked() {
         cx.act(Action::Assemble);
     }
     let text_right = right.min_rect().left() - 8.0 * s;
