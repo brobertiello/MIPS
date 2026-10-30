@@ -17,6 +17,8 @@ pub mod edits;
 pub mod gutter;
 pub mod help;
 pub mod highlight;
+#[cfg(test)]
+mod hooks_tests;
 pub mod hover;
 pub mod messages_popover;
 pub mod ops;
@@ -236,9 +238,38 @@ fn from_range(r: CCursorRange) -> Selection {
     Selection::new(r.secondary.index.0, r.primary.index.0)
 }
 
+/// The names (labels, macros, `.eqv`) of the text the editor highlighted last,
+/// with the document's id and revision: (id, revision, names).
+type PublishedNames = (u64, u64, Arc<highlight::DocNames>);
+
+/// Where the editor publishes [`PublishedNames`] for [`caret_target`].
+fn names_id() -> egui::Id {
+    egui::Id::new("mips_editor_names")
+}
+
 /// The editor's current selection, if it has ever had a cursor.
 fn editor_selection(ctx: &egui::Context) -> Option<Selection> {
     TextEditState::load(ctx, text_id())?.cursor.char_range().map(from_range)
+}
+
+/// What the caret of `text` is on: the help target (resolving the names the
+/// program defines), the word around the caret and the caret's 1-based line.
+/// `None` until the editor has had a caret.
+fn lookup_at_caret(
+    ctx: &egui::Context,
+    text: &str,
+    names: &highlight::DocNames,
+) -> Option<(Option<HelpTarget>, Option<String>, Option<u32>)> {
+    let sel = editor_selection(ctx)?;
+    let (line, col) = ops::line_col(text, sel.cursor);
+    let line_text = &text[ops::line_range(text, line)];
+    let at = ops::char_to_byte(line_text, col);
+    // The caret usually sits just after the word, so also try one character back.
+    let target = help::target_at(line_text, at, Some(names))
+        .or_else(|| at.checked_sub(1).and_then(|b| help::target_at(line_text, b, Some(names))))
+        .map(|(t, _)| t);
+    let word = help::word_at(line_text, at).map(str::to_string);
+    Some((target, word, Some(line as u32 + 1)))
 }
 
 /// The source code editor panel.
@@ -273,7 +304,28 @@ pub struct EditorPanel {
     /// `Document::id` of the document drawn last frame, to notice when the
     /// shell swaps in a different one (Save As keeps the id).
     doc_id: Option<u64>,
+    /// Whether the TextEdit's undoer can undo / redo, as of the last frame drawn.
+    undo_flags: UndoFlags,
 }
+
+/// The undoer's answers for one editor state (document, revision, caret).
+/// Reading the undoer clones every text it remembers, so they are worked out
+/// only when that state changes, and for a large document at most every
+/// [`UNDO_CHECK_SECS`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct UndoFlags {
+    key: Option<(u64, u64, CCursorRange)>,
+    can_undo: bool,
+    can_redo: bool,
+    /// When they were worked out (`InputState::time`).
+    checked_at: f64,
+}
+
+/// Documents larger than this (bytes) update the undo flags at most every [`UNDO_CHECK_SECS`].
+const UNDO_CHECK_LARGE: usize = 256 * 1024;
+
+/// Seconds between two undo-flag updates of a large document.
+const UNDO_CHECK_SECS: f64 = 0.25;
 
 impl Default for EditorPanel {
     fn default() -> Self {
@@ -303,6 +355,7 @@ impl EditorPanel {
             code_lines: None,
             context: None,
             doc_id: None,
+            undo_flags: UndoFlags::default(),
         }
     }
 
@@ -335,6 +388,34 @@ impl EditorPanel {
         self.banners(ui, cx, now);
         self.code_area(ui, cx);
         self.doc_id = Some(cx.doc.id);
+        self.update_undo_flags(ui.ctx(), cx.doc, now);
+        let names: PublishedNames = (cx.doc.id, cx.doc.revision, self.highlighter.names());
+        ui.ctx().data_mut(|d| d.insert_temp(names_id(), names));
+    }
+
+    /// Ask the TextEdit's undoer whether it can undo or redo from the current
+    /// state (caret and text), when that state changed since it was last asked.
+    fn update_undo_flags(&mut self, ctx: &egui::Context, doc: &Document, now: f64) {
+        let state = TextEditState::load(ctx, text_id());
+        let range = state.as_ref().and_then(|s| s.cursor.char_range()).unwrap_or_default();
+        let key = Some((doc.id, doc.revision, range));
+        if self.undo_flags.key == key {
+            return;
+        }
+        let wait = self.undo_flags.checked_at + UNDO_CHECK_SECS - now;
+        if doc.text.len() > UNDO_CHECK_LARGE && wait > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+            return;
+        }
+        let (can_undo, can_redo) = match state {
+            Some(state) => {
+                let undoer = state.undoer();
+                let current = (range, doc.text.clone());
+                (undoer.has_undo(&current), undoer.has_redo(&current))
+            }
+            None => (false, false),
+        };
+        self.undo_flags = UndoFlags { key, can_undo, can_redo, checked_at: now };
     }
 
     /// When the shell replaced the document (New, Open, an example), forget
@@ -433,22 +514,8 @@ impl EditorPanel {
     /// means; for any other word (a misspelt mnemonic, a word in a comment)
     /// search the reference for it.
     fn reference_at_caret(&mut self, ctx: &egui::Context, cx: &mut PanelCtx, now: f64) {
-        let (target, word, caret_line) = editor_selection(ctx)
-            .map(|sel| {
-                let text = &cx.doc.text;
-                let (line, col) = ops::line_col(text, sel.cursor);
-                let range = ops::line_range(text, line);
-                let line_text = &text[range];
-                let names = self.highlighter.names();
-                let at = ops::char_to_byte(line_text, col);
-                // The caret usually sits just after the word, so also try one character back.
-                let target = help::target_at(line_text, at, Some(&names))
-                    .or_else(|| at.checked_sub(1).and_then(|b| help::target_at(line_text, b, Some(&names))))
-                    .map(|(t, _)| t);
-                let word = help::word_at(line_text, at).map(str::to_string);
-                (target, word, Some(line as u32 + 1))
-            })
-            .unwrap_or_default();
+        let names = self.highlighter.names();
+        let (target, word, caret_line) = lookup_at_caret(ctx, &cx.doc.text, &names).unwrap_or_default();
         if let Some(t) = &target
             && let Some(def) = t.definition_line()
         {
@@ -530,8 +597,17 @@ impl EditorPanel {
                         self.undo_redo(&ctx, cx.doc, req == EditorRequest::Undo, now);
                     }
                 }
-                // stub → HOOKS: refocus the TextEdit, then RequestCut / RequestCopy / RequestPaste.
-                EditorRequest::Cut | EditorRequest::Copy | EditorRequest::Paste => {}
+                EditorRequest::Cut | EditorRequest::Paste if cx.run.running => self.set_notice(LOCKED_HINT, now),
+                // The TextEdit does the work: it takes the keyboard focus now
+                // and receives the platform's cut / copy / paste next frame.
+                EditorRequest::Cut | EditorRequest::Copy | EditorRequest::Paste => {
+                    self.focus_editor = true;
+                    ctx.send_viewport_cmd(match req {
+                        EditorRequest::Cut => egui::ViewportCommand::RequestCut,
+                        EditorRequest::Copy => egui::ViewportCommand::RequestCopy,
+                        _ => egui::ViewportCommand::RequestPaste,
+                    });
+                }
             }
         }
         ctx.request_repaint();
@@ -1525,37 +1601,44 @@ impl EditorPanel {
         let _ = (ui, cx);
     }
 
-    /// Whether the editor has an edit to undo.
+    /// Whether the editor has an edit to undo: the TextEdit's undoer has an
+    /// undo point other than the current caret and text (as of the last frame
+    /// the editor was drawn; `false` before it ever was).
     pub fn can_undo(&self, ctx: &egui::Context) -> bool {
-        // stub → HOOKS
-        let _ = ctx;
-        false
+        let _ = ctx; // The answer is kept up to date by `ui` (cloning the undoer is costly).
+        self.undo_flags.can_undo
     }
 
-    /// Whether the editor has an undone edit to redo.
+    /// Whether the editor has an undone edit to redo (the TextEdit's undoer, as
+    /// of the last frame the editor was drawn).
     pub fn can_redo(&self, ctx: &egui::Context) -> bool {
-        // stub → HOOKS
-        let _ = ctx;
-        false
+        let _ = ctx; // As `can_undo`.
+        self.undo_flags.can_redo
     }
 
     /// Whether text is selected in the editor.
     pub fn has_selection(&self, ctx: &egui::Context) -> bool {
-        // stub → HOOKS
-        let _ = ctx;
-        false
+        editor_selection(ctx).is_some_and(|sel| !sel.is_empty())
     }
 
-    /// A hint for the Write status bar ("FIND · 3 MATCHES", …).
+    /// A hint for the Write status bar ("FIND · 3 MATCHES", …). None so far:
+    /// the Write status model (SHELL-HEADER, W-CHROME) decides what it shows.
     pub fn status_hint(&self) -> Option<String> {
-        // stub → HOOKS
         None
     }
 }
 
-/// What the caret is on (the reference target F1 would open) and its 1-based line.
+/// What the caret is on (the reference target F1 would open) and its 1-based
+/// line: the lookup of F1, without opening anything. Labels, macros and
+/// `.eqv` names resolve once the editor has drawn this revision of `doc`.
 pub fn caret_target(ctx: &egui::Context, doc: &Document) -> Option<(HelpTarget, u32)> {
-    // stub → HOOKS
-    let _ = (ctx, doc);
-    None
+    let names = ctx
+        .data(|d| d.get_temp::<PublishedNames>(names_id()))
+        .filter(|&(id, revision, _)| (id, revision) == (doc.id, doc.revision))
+        .map(|(_, _, names)| names)
+        .unwrap_or_default();
+    match lookup_at_caret(ctx, &doc.text, &names)? {
+        (Some(target), _, Some(line)) => Some((target, line)),
+        _ => None,
+    }
 }
