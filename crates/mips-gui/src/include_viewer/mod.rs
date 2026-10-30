@@ -386,6 +386,15 @@ fn title_left(ui: &mut Ui, file: &SourceFile, included: &[(u16, &SourceFile)], c
     }
 }
 
+/// The Re-assemble chip's fill and text (hovered or not): `primary_bg` /
+/// `primary_fg`, inverted to the strip's ink on its fill where `primary_bg`
+/// is the strip's own fill (Phosphor), so the chip stays a chip.
+pub fn reassemble_chip_colors(p: &crate::theme::Palette, hovered: bool) -> (Color32, Color32) {
+    let strip = Role::Hi.colors(p);
+    let (fill, text) = if p.primary_bg == strip.bg { (strip.ink, strip.bg) } else { (p.primary_bg, p.primary_fg) };
+    (if hovered { fill.gamma_multiply(0.9) } else { fill }, text)
+}
+
 /// The changed-on-disk strip: `hi_bg`, a 1 px `label` rule below, padding
 /// 8 × 14, Body text in `hi_ink` with a bold lead, and the `Re-assemble F3`
 /// chip at the right. Returns whether the chip was clicked.
@@ -403,11 +412,9 @@ fn changed_strip(ui: &mut Ui, name: &str) -> bool {
     };
     let lead =
         text::layout_glyphs(ui.ctx(), &[(CHANGED_TITLE, fmt(Weight::Bold, c.ink))], TextWrapping::no_max_width());
-    let chip = text::layout_glyphs(
-        ui.ctx(),
-        &[(REASSEMBLE, fmt(Weight::SemiBold, p.primary_fg))],
-        TextWrapping::no_max_width(),
-    );
+    let chip_fg = reassemble_chip_colors(&p, false).1;
+    let chip =
+        text::layout_glyphs(ui.ctx(), &[(REASSEMBLE, fmt(Weight::SemiBold, chip_fg))], TextWrapping::no_max_width());
     let chip_size = chip.size() + 2.0 * vec2(8.0, 2.0) * s;
     let room = (width - 2.0 * pad.x - lead.size().x - chip_size.x - 2.0 * gap).max(40.0);
     let body = text::layout_glyphs(
@@ -432,9 +439,9 @@ fn changed_strip(ui: &mut Ui, name: &str) -> bool {
         lead.paint(painter, pos2(rect.left() + pad.x, top + (inner_h - lead.size().y) / 2.0), c.ink);
         let x = rect.left() + pad.x + lead.size().x + gap;
         body.paint(painter, pos2(x, top + (inner_h - body.size().y) / 2.0), c.ink);
-        let fill = if response.hovered() { p.primary_bg.gamma_multiply(0.9) } else { p.primary_bg };
+        let (fill, fg) = reassemble_chip_colors(&p, response.hovered());
         painter.rect_filled(chip_rect, CornerRadius::same(p.btn_radius), fill);
-        chip.paint(painter, chip_rect.center() - chip.size() / 2.0, p.primary_fg);
+        chip.paint(painter, chip_rect.center() - chip.size() / 2.0, fg);
         focus::ring(ui, &response);
     }
     response.clicked()

@@ -223,6 +223,22 @@ fn the_reassemble_chip_assembles() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The Re-assemble chip stands out from the strip in every theme: on
+/// Phosphor `primary_bg` is the strip's own green, so the chip inverts.
+#[test]
+fn the_reassemble_chip_stands_out_from_the_strip() {
+    use crate::theme::{DARK, LIGHT, PHOSPHOR};
+    for p in [&LIGHT, &DARK, &PHOSPHOR] {
+        let strip = Role::Hi.colors(p);
+        let (fill, text) = reassemble_chip_colors(p, false);
+        assert_ne!(fill, strip.bg, "the chip is visible on the strip");
+        assert_ne!(fill, text);
+        assert!(crate::theme::contrast(text, fill) >= 4.5, "{:?} on {:?}", text, fill);
+    }
+    assert_eq!(reassemble_chip_colors(&LIGHT, false), (LIGHT.primary_bg, LIGHT.primary_fg));
+    assert_eq!(reassemble_chip_colors(&PHOSPHOR, false), (PHOSPHOR.hi_ink, PHOSPHOR.hi_bg));
+}
+
 #[test]
 fn an_unreadable_file_is_an_error_notice() {
     let (dir, mut files) = project("missing", "nop\n");

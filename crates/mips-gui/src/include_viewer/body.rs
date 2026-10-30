@@ -7,7 +7,7 @@
 //! * A 26 px gutter holds the breakpoint: a filled `bp` dot, a disabled one as
 //!   a `bp_off` ring, and on the hovered row a ghost (`panel` dot in a 2 px
 //!   `border` ring) on a `canvas` row with the hint
-//!   `hover · click the gutter to add a breakpoint` at the right. Clicking
+//!   `hover · click the gutter to add a breakpoint` at the right (Mono 12, as on the board). Clicking
 //!   the gutter (dot or number) toggles the line's breakpoint.
 //! * Line numbers: 32 px, right-aligned, 14 px before the code, `faint`
 //!   (`muted` on a tinted row), in the error / warning colour when the
@@ -432,8 +432,11 @@ pub fn include_body(ui: &mut Ui, cx: IncludeBodyCtx<'_>) -> Vec<ViewerEvent> {
                 None
             };
             if let Some((hint, weight, color)) = hint {
-                let format =
-                    TextFormat { font_id: text::font_weighted(ui, TypeRole::Ui, weight), color, ..Default::default() };
+                let format = TextFormat {
+                    font_id: text::font_weighted(ui, TypeRole::CodeHint, weight),
+                    color,
+                    ..Default::default()
+                };
                 let laid = text::layout_glyphs(ui.ctx(), &[(hint, format)], TextWrapping::no_max_width());
                 let pos = pos2(row.right() - g.hint_pad - laid.size().x, row.center().y - laid.size().y / 2.0);
                 let behind = Rect::from_min_size(pos, laid.size()).expand2(vec2(6.0 * g.s, 0.0));
