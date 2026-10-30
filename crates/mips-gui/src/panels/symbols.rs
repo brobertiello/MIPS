@@ -613,18 +613,25 @@ fn build_model(source: Source, start_at_main: bool, generation: u64) -> Model {
     Model { source, start_at_main, generation, failed, program, vars, types, values, refs: refs_text, undefined }
 }
 
-/// Spaces that stand in for the ⇧ glyph, which neither Plex nor egui's fonts have.
-const SHIFT_SLOT: &str = "   ";
+/// Spaces that stand in for the ⇧ glyph, which neither Plex nor egui's fonts
+/// have: about 0.6 em of them (three in Plex Sans, one in a mono UI font).
+fn shift_slot(ui: &Ui) -> String {
+    let font = text::font(ui, TypeRole::Ui);
+    let space = ui.fonts_mut(|f| f.glyph_width(&font, ' ')).max(1.0);
+    let n = ((0.6 * font.size) / space).ceil().clamp(1.0, 4.0) as usize;
+    " ".repeat(n)
+}
 
 /// The footer laid out to `width`, with the rect (relative to the galley) of
 /// the slot where ⇧ is painted.
 fn footer_layout(ui: &Ui, footer: &str, color: Color32, width: f32) -> (GlyphText, Option<Rect>) {
-    let shown = footer.replacen('\u{21e7}', SHIFT_SLOT, 1);
+    let slot_text = shift_slot(ui);
+    let shown = footer.replacen('\u{21e7}', &slot_text, 1);
     let laid = text::glyph_text(ui, TypeRole::Ui, &shown, color, TextWrapping::wrap_at_width(width.max(1.0)));
     let slot = footer.find('\u{21e7}').map(|byte| {
         let index = footer[..byte].chars().count();
         let first = laid.galley.pos_from_cursor(egui::text::CCursor::new(index));
-        let last = laid.galley.pos_from_cursor(egui::text::CCursor::new(index + SHIFT_SLOT.chars().count()));
+        let last = laid.galley.pos_from_cursor(egui::text::CCursor::new(index + slot_text.len()));
         Rect::from_min_max(first.min, pos2(last.min.x.max(first.min.x + 1.0), first.max.y))
     });
     (laid, slot)
@@ -1198,6 +1205,76 @@ done:
                 Action::GotoSource(SourceLoc::new(0, 2)),
             ]
         );
+    }
+
+    /// Right-click the first painted text containing `needle` (the shared
+    /// harness only clicks with the primary button), at the harness's 500 × 900.
+    fn right_click(h: &mut Harness, needle: &str, mut draw: impl FnMut(&mut Ui, &mut PanelCtx)) {
+        let pos = h.text_rect(needle).unwrap_or_else(|| panic!("no painted text contains {needle:?}")).center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let ctx = h.ctx.clone();
+        for events in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)], vec![]] {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, 900.0))),
+                events,
+                // egui's clock stays where the harness left it (it must not run ahead of it).
+                predicted_dt: 0.0,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let mut cx = h.t.cx();
+                draw(ui, &mut cx);
+            });
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn the_row_menu_offers_the_variables_items() {
+        let mut h = Harness::new(loaded_machine(sample_program())).with_screen_size(500.0, 900.0);
+        let mut panel = SymbolsPanel::new();
+        h.frames(3, |ui, cx| panel.ui(ui, cx));
+
+        // A data label: no Show in Text Segment; Copy value since it has an initial value.
+        right_click(&mut h, "msg", |ui, cx| panel.ui(ui, cx));
+        let text = h.frames(1, |ui, cx| panel.ui(ui, cx));
+        for expected in [
+            "msg  0x10010000",
+            "Show in Memory",
+            "Go to definition (line 2)",
+            "Copy name",
+            "Copy address",
+            "Copy value",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+        assert!(!text.contains("Show in Text Segment"), "{text}");
+        h.click_text("Go to definition", false, |ui, cx| panel.ui(ui, cx));
+        assert_eq!(h.actions, vec![Action::GotoSource(SourceLoc::new(0, 2))]);
+        h.actions.clear();
+
+        // A code label: Show in Text Segment, no Copy value.
+        h.frames(2, |ui, cx| panel.ui(ui, cx));
+        right_click(&mut h, "handler", |ui, cx| panel.ui(ui, cx));
+        let text = h.frames(1, |ui, cx| panel.ui(ui, cx));
+        assert!(text.contains("handler  0x80000180") && text.contains("Show in Text Segment"), "{text}");
+        assert!(!text.contains("Copy value"), "{text}");
+        h.click_text("Show in Text Segment", false, |ui, cx| panel.ui(ui, cx));
+        assert_eq!(h.actions, vec![Action::ShowInText(0x8000_0180)]);
+        h.actions.clear();
+
+        // Show in Memory is greyed (not hidden) while the program is idle.
+        h.machine.status = Status::Idle;
+        h.frames(2, |ui, cx| panel.ui(ui, cx));
+        right_click(&mut h, "msg", |ui, cx| panel.ui(ui, cx));
+        h.frames(1, |ui, cx| panel.ui(ui, cx));
+        h.click_text("Show in Memory", false, |ui, cx| panel.ui(ui, cx));
+        assert!(h.actions.is_empty(), "{:?}", h.actions);
     }
 
     /// A program with variables of several kinds, laid out by hand as the assembler would.
