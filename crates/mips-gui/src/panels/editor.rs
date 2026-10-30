@@ -21,6 +21,8 @@ pub mod highlight;
 mod hooks_tests;
 pub mod hover;
 pub mod messages_popover;
+#[cfg(test)]
+mod nav_tests;
 pub mod ops;
 pub mod popover;
 pub mod ruler;
@@ -31,7 +33,7 @@ pub mod test_harness;
 #[cfg(test)]
 pub mod ui_tests;
 
-use super::{Action, PanelCtx, RefTarget};
+use super::{Action, EditorSelect, PanelCtx, RefTarget};
 use crate::document::Document;
 use crate::panels::TabBadge;
 use crate::theme::{self, Palette};
@@ -375,6 +377,7 @@ impl EditorPanel {
         let now = ui.input(|i| i.time);
         self.detect_new_document(ui.ctx(), cx.doc);
         self.consume_nav(cx, now);
+        self.consume_edit_nav(ui.ctx(), cx, now);
         self.handle_shortcuts(ui, cx, now);
         self.toolbar(ui, cx);
         match self.bar {
@@ -460,22 +463,73 @@ impl EditorPanel {
         if loc.file == 0 {
             self.goto_line(&cx.doc.text, (loc.line as usize).saturating_sub(1));
         } else {
-            let file = cx
-                .machine
-                .program
-                .as_ref()
-                .and_then(|p| p.files.get(loc.file as usize))
-                .map(|f| f.name.clone())
-                .unwrap_or_else(|| "an included file".to_string());
-            // The shell shows included files in the Included file window.
-            self.set_notice(
-                format!(
-                    "That is line {} of {file}, a file pulled in with .include (shown in the Included file window).",
-                    loc.line
-                ),
-                now,
-            );
+            self.include_notice(cx, loc, now);
         }
+    }
+
+    /// A location in an `.include`d file cannot be shown here: say where it is.
+    fn include_notice(&mut self, cx: &PanelCtx, loc: SourceLoc, now: f64) {
+        let file = cx
+            .machine
+            .program
+            .as_ref()
+            .and_then(|p| p.files.get(loc.file as usize))
+            .map(|f| f.name.clone())
+            .unwrap_or_else(|| "an included file".to_string());
+        // The shell shows included files in the Included file window.
+        self.set_notice(
+            format!(
+                "That is line {} of {file}, a file pulled in with .include (shown in the Included file window).",
+                loc.line
+            ),
+            now,
+        );
+    }
+
+    /// Handle `nav.editor_select` (go to a line and select a span, e.g. a
+    /// problem's token) and `nav.editor_insert` (Insert template: at the
+    /// caret, replacing any selection, as one undo step).
+    fn consume_edit_nav(&mut self, ctx: &egui::Context, cx: &mut PanelCtx, now: f64) {
+        if let Some(select) = cx.nav.editor_select.take() {
+            if select.loc.file == 0 {
+                self.select_span(&cx.doc.text, &select);
+            } else {
+                self.include_notice(cx, select.loc, now);
+            }
+        }
+        let Some(insert) = cx.nav.editor_insert.take() else { return };
+        if cx.run.running {
+            self.set_notice(LOCKED_HINT, now);
+            return;
+        }
+        let sel = self.pending_selection.take().or_else(|| editor_selection(ctx)).unwrap_or_default();
+        let (line, col) = ops::line_col(&cx.doc.text, sel.start());
+        let op = edits::TextEditOp {
+            line: u32::try_from(line + 1).unwrap_or(u32::MAX),
+            chars: col..col + (sel.end() - sel.start()),
+            replacement: insert,
+        };
+        if let Some(sel) = edits::apply_edits(ctx, cx.doc, &[op]) {
+            self.reveal_caret(&cx.doc.text, sel);
+        }
+        self.focus_editor = true;
+    }
+
+    /// Go to `select.loc` (main file) and select `len` characters from the
+    /// 1-based `column` (from the first code character when the column is 0).
+    fn select_span(&mut self, text: &str, select: &EditorSelect) {
+        let line = (select.loc.line as usize).saturating_sub(1).min(ops::line_count(text) - 1);
+        let range = ops::line_range(text, line);
+        let line_start = ops::byte_to_char(text, range.start);
+        let line_chars = text[range].chars().count();
+        let col = match select.column {
+            0 => ops::line_first_code_char(text, line) - line_start,
+            c => (c as usize - 1).min(line_chars),
+        };
+        let end = (col + select.len as usize).min(line_chars);
+        self.pending_selection = Some(Selection::new(line_start + col, line_start + end));
+        self.pending_scroll = Some(PendingScroll { line, cols: Some(col..end.max(col + 1)), center: true });
+        self.focus_editor = true;
     }
 
     /// Ctrl+F / Ctrl+H / Ctrl+G, Escape (close bar) and F1 (reference).
@@ -620,7 +674,8 @@ impl EditorPanel {
         }
         let mut text = cx.doc.text.clone();
         let sel = ops::toggle_comment(&mut text, sel);
-        replace_document_text(ctx, cx.doc, text, sel);
+        // The whole block stays selected, so a second Ctrl+/ toggles it back.
+        edits::replace_text(ctx, cx.doc, text, sel);
         self.focus_editor = true;
     }
 
@@ -848,11 +903,8 @@ impl EditorPanel {
             self.step_match(true);
             return;
         };
-        let mut text = cx.doc.text.clone();
-        text.replace_range(m.bytes.clone(), &self.find.replacement);
         let caret_byte = m.bytes.start + self.find.replacement.len();
-        let caret = ops::byte_to_char(&text, caret_byte);
-        replace_document_text(ctx, cx.doc, text, Selection::caret(caret));
+        edits::apply_edits(ctx, cx.doc, &[match_edit(&m, &self.find.replacement)]);
         self.find.origin = caret_byte;
         self.find.refresh(&cx.doc.text);
         if let Some(i) = self.find.current {
@@ -866,10 +918,14 @@ impl EditorPanel {
         }
         self.find.refresh(&cx.doc.text);
         let n = self.find.matches.len();
-        let Some(first) = self.find.matches.first().cloned() else { return };
-        let text = search::replace_all(&cx.doc.text, &self.find.matches, &self.find.replacement);
-        replace_document_text(ctx, cx.doc, text, Selection::caret(first.chars.start));
-        self.reveal_caret(&cx.doc.text, Selection::caret(first.chars.start));
+        if n == 0 {
+            return;
+        }
+        let replacement = &self.find.replacement;
+        let all: Vec<edits::TextEditOp> = self.find.matches.iter().map(|m| match_edit(m, replacement)).collect();
+        if let Some(sel) = edits::apply_edits(ctx, cx.doc, &all) {
+            self.reveal_caret(&cx.doc.text, sel);
+        }
         self.find.origin = 0;
         self.find.refresh(&cx.doc.text);
         let what = if n == 1 { "occurrence" } else { "occurrences" };
@@ -1379,22 +1435,10 @@ impl EditorPanel {
 
 // ---------------------------------------------------------------- helpers
 
-/// Replace the whole document text as one undoable step and place the selection.
-fn replace_document_text(ctx: &egui::Context, doc: &mut Document, text: String, sel: Selection) {
-    if text == doc.text {
-        return;
-    }
-    let mut state = TextEditState::load(ctx, text_id()).unwrap_or_default();
-    let old_range = state.cursor.char_range().unwrap_or_default();
-    let mut undoer = state.undoer();
-    undoer.add_undo(&(old_range, std::mem::take(&mut doc.text)));
-    doc.text = text;
-    let range = to_range(sel);
-    undoer.add_undo(&(range, doc.text.clone()));
-    state.set_undoer(undoer);
-    state.cursor.set_char_range(Some(range));
-    state.store(ctx, text_id());
-    doc.mark_edited();
+/// The edit that replaces a find match with `replacement`.
+fn match_edit(m: &search::Match, replacement: &str) -> edits::TextEditOp {
+    let line = u32::try_from(m.line + 1).unwrap_or(u32::MAX);
+    edits::TextEditOp { line, chars: m.cols.clone(), replacement: replacement.to_string() }
 }
 
 /// Classify a key event as one of the editor's own commands.

@@ -187,3 +187,81 @@ fn session_restore_prefers_the_draft() {
     assert_eq!(h.app.doc.text, default_program());
     assert!(h.app.log.entries.iter().any(|e| e.kind == LogKind::Warning && e.text.contains("Could not reopen")));
 }
+
+/// `text` as UTF-16 (little-endian) with a byte-order mark, as Windows PowerShell 5.1 writes it.
+fn utf16le(text: &str) -> Vec<u8> {
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    bytes
+}
+
+/// WA §2.1, §9, WA-25: how the file was stored, when it was opened and
+/// saved, and its saved text (for "{n} unsaved edits").
+#[test]
+fn opening_and_saving_record_the_file_state() {
+    use crate::panels::log::LogSource;
+    use mips_core::syscalls::TextEncoding;
+    let dir = std::env::temp_dir().join(format!("mips-gui-encoding-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("wide.asm");
+    std::fs::write(&path, utf16le("main:   nop\r\n        nop\r\n")).unwrap();
+    let mut h = Harness::new();
+    h.app.shell.windows.show_welcome = false;
+    let (ctx, frame) = (h.ctx.clone(), eframe::Frame::_new_kittest());
+    let before = std::time::SystemTime::now();
+    h.app.open_path(&ctx, path.clone());
+    let doc = &h.app.doc;
+    assert_eq!(doc.text, "main:   nop\n        nop\n");
+    assert_eq!((doc.encoding, doc.lossy, doc.crlf), (TextEncoding::Utf16Le, false, true));
+    assert!(doc.opened_at.is_some_and(|t| t >= before));
+    assert_eq!(doc.saved_at, doc.opened_at, "opening counts as the last save");
+    assert_eq!(doc.saved_text.as_deref(), Some(doc.text.as_str()));
+    assert_eq!((doc.unsaved_edits(), doc.dirty_since()), (Some(0), None));
+    // Open and encoding notes come from File (for the Write-stage Messages popover).
+    let note = h.app.log.entries.iter().find(|e| e.text.contains("was saved as UTF-16")).expect("the encoding note");
+    assert_eq!((note.kind, note.source), (LogKind::Warning, LogSource::File));
+    assert!(h.app.log.entries.iter().any(|e| e.text.starts_with("Opened wide.asm") && e.source == LogSource::File));
+    // An edit: one unsaved edit, dirty since now.
+    h.app.doc.text.push_str("        syscall\n");
+    h.app.doc.mark_edited();
+    assert_eq!(h.app.doc.unsaved_edits(), Some(1));
+    assert!(h.app.doc.dirty_since().is_some());
+    // Saving writes UTF-8 with the file's CRLF line endings.
+    assert!(h.app.save(&ctx, &frame));
+    let doc = &h.app.doc;
+    assert_eq!((doc.encoding, doc.crlf, doc.dirty), (TextEncoding::Utf8, true, false));
+    assert_eq!(doc.saved_text.as_deref(), Some(doc.text.as_str()));
+    assert!(doc.saved_at >= doc.opened_at);
+    assert_eq!((doc.unsaved_edits(), doc.dirty_since()), (Some(0), None));
+    assert_eq!(std::fs::read(&path).unwrap(), b"main:   nop\r\n        nop\r\n        syscall\r\n");
+    assert!(h.app.log.entries.iter().any(|e| e.text == "Saved wide.asm." && e.source == LogSource::File));
+    // Reopened from disk by a restored session: the same fields (WA §9).
+    std::fs::write(&path, utf16le("main:   nop\r\n")).unwrap();
+    let session = Session { file: Some(path.clone()), line_ending: LineEnding::CrLf, ..Default::default() };
+    h.app.restore_session(Some(session));
+    let doc = &h.app.doc;
+    assert_eq!((doc.encoding, doc.crlf, doc.dirty), (TextEncoding::Utf16Le, true, false));
+    assert!(doc.opened_at.is_some());
+    assert_eq!(doc.saved_text.as_deref(), Some("main:   nop\n"));
+    // A restored draft: opened now, its saved text unknown.
+    let draft = Session { text: Some("# draft\n".into()), dirty: true, file: Some(path.clone()), ..Default::default() };
+    h.app.restore_session(Some(draft));
+    let doc = &h.app.doc;
+    assert!(doc.opened_at.is_some());
+    assert_eq!((doc.saved_text.clone(), doc.unsaved_edits(), doc.dirty_since()), (None, None, None));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// New files are never saved; examples are opened copies.
+#[test]
+fn new_files_and_examples_are_not_saved_yet() {
+    let mut h = Harness::with_source("nop\n");
+    h.act(Action::NewFile);
+    let doc = &h.app.doc;
+    assert_eq!((doc.saved_at, doc.opened_at, doc.saved_text.clone()), (None, None, None));
+    assert_eq!(doc.crlf, cfg!(windows), "new files use the platform's line endings");
+    h.act(Action::OpenExample(0));
+    let doc = &h.app.doc;
+    assert!(doc.opened_at.is_some());
+    assert_eq!((doc.saved_at, doc.saved_text.clone()), (None, None));
+}
