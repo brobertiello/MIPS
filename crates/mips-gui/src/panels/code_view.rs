@@ -153,7 +153,7 @@ mod hooks_tests {
         let mut h = Harness::new(loaded_machine(program));
         let mut panel = CodeViewPanel::new();
         h.frames(2, draw(&mut panel));
-        h.click_text(&format!("{:#010x}", entry.addr), false, draw(&mut panel));
+        h.click_text(&format!("{:08x}", entry.addr), false, draw(&mut panel));
         h.frames(1, draw(&mut panel));
         assert_eq!(panel.selected_loc(), Some(entry.loc));
         assert_eq!(h.nav.inspect_addr, Some(entry.addr), "the click inspects the row, as in the Listing");
@@ -166,7 +166,7 @@ mod hooks_tests {
         let mut h = Harness::new(loaded_machine(program));
         let mut panel = CodeViewPanel::new();
         h.frames(2, draw(&mut panel));
-        h.click_text(&format!("{:#010x}", clicked.addr), false, draw(&mut panel));
+        h.click_text(&format!("{:08x}", clicked.addr), false, draw(&mut panel));
         h.frames(1, draw(&mut panel));
         assert_eq!(panel.selected_loc(), Some(clicked.loc));
         h.nav.inspect_addr = None;
@@ -175,7 +175,7 @@ mod hooks_tests {
         assert_eq!(panel.selected_loc(), Some(chosen.loc));
         assert_eq!(h.nav.inspect_addr, None, "a programmatic selection does not inspect");
         // The Listing still has the first row selected; clicking it again selects its line.
-        h.click_text(&format!("{:#010x}", clicked.addr), false, draw(&mut panel));
+        h.click_text(&format!("{:08x}", clicked.addr), false, draw(&mut panel));
         h.frames(1, draw(&mut panel));
         assert_eq!(panel.selected_loc(), Some(clicked.loc));
     }

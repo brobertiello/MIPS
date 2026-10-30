@@ -258,7 +258,7 @@ fn editing_an_instruction_says_what_the_text_segment_shows() {
     let mut text = PaintHarness::new(machine);
     let mut segment = TextSegmentPanel::new();
     let shown = text.frames(3, |ui, cx| segment.ui(ui, cx));
-    assert!(shown.contains("0x20080063"), "{shown}");
+    assert!(shown.contains("20080063"), "{shown}");
     assert!(shown.contains("addi $t0, $zero, 99"), "{shown}");
     assert!(shown.contains("statement 0"), "{shown}");
     // Data words get no such note.

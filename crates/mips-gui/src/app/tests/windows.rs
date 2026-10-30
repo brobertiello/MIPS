@@ -2,7 +2,6 @@
 //! Included file window.
 
 use super::*;
-use crate::files;
 use crate::notify::{NoticeAction, NoticeBuilder, NoticeKind};
 use crate::panels::testing::audit::{AuditOptions, audit};
 use crate::settings::ThemeChoice;
@@ -221,7 +220,7 @@ fn unsaved_changes_prompt_before_new_file() {
     assert!(h.app.doc.text.contains("# edited"));
     h.app.shell.windows.pending = Some(PendingOp::New);
     h.app.resolve_prompt(&ctx, &frame, PromptChoice::Discard);
-    assert_eq!(h.app.doc.text, files::NEW_FILE_TEMPLATE);
+    assert_eq!(h.app.doc.text, "");
     assert!(!h.app.doc.dirty);
     assert_eq!(h.app.shell.windows.pending, None);
 }

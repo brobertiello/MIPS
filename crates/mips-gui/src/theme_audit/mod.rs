@@ -119,7 +119,7 @@ fn audit(theme: ThemeChoice) -> Vec<(String, AuditProblem)> {
     }
     check!("editor", editor::EditorPanel::new(), "Find", "Go to line");
     check!("messages", messages::MessagesPanel::new());
-    check!("text segment", text_segment::TextSegmentPanel::new(), "0x00400008", "Binary");
+    check!("text segment", text_segment::TextSegmentPanel::new(), "00400008", "Hex");
     check!("inspector", inspector::InspectorPanel::new(), "Decoder playground", "Number converter");
     check!("labels", symbols::SymbolsPanel::new());
     check!("registers", registers::RegistersPanel::new(), "Floating point", "Coprocessor 0");
