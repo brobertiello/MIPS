@@ -6,6 +6,7 @@ use crate::settings::BitmapSettings;
 use eframe::egui::{Color32, Vec2};
 use mips_core::layout::{DATA_BASE, GP_INIT, HEAP_BASE, MMIO_BASE};
 use mips_core::memory::Memory;
+use mips_core::program::{DataItem, DataKind};
 
 /// Unit sizes offered in the configuration bar (pixels per unit).
 pub const UNIT_SIZES: [u32; 6] = [1, 2, 4, 8, 16, 32];
@@ -151,6 +152,34 @@ pub fn fit_size(available: Vec2, w: u32, h: u32) -> Vec2 {
     Vec2::new(w * scale, h * scale)
 }
 
+/// The preset the overlap warning suggests: the heap, where nothing the
+/// assembler placed can be drawn over.
+pub const HEAP_PRESET: &BasePreset = &BASE_PRESETS[2];
+
+impl Geometry {
+    /// Whether the display shows any byte of `[start, start + len)` (both
+    /// ranges may wrap at the top of the address space).
+    pub fn overlaps(&self, start: u32, len: u64) -> bool {
+        if len == 0 {
+            return false;
+        }
+        // Two circular ranges meet when one holds the other's first byte.
+        self.covers(start) || u64::from(self.base.wrapping_sub(start)) < len
+    }
+}
+
+/// Whether a declaration fills memory with values the program wrote in its
+/// source (`.space` and `.extern` only reserve zeros).
+pub fn is_initialised(item: &DataItem) -> bool {
+    !matches!(item.kind, DataKind::Space | DataKind::Extern) && item.size > 0
+}
+
+/// The first initialised data declaration (not `.space`) the display covers:
+/// the display then shows that data as noise (RC §7.3 overlap edge).
+pub fn overlapping_data<'a>(items: &'a [DataItem], geo: &Geometry) -> Option<&'a DataItem> {
+    items.iter().find(|d| is_initialised(d) && geo.overlaps(d.addr, u64::from(d.size)))
+}
+
 /// Read every displayed word and convert it to a colour, row by row.
 /// `Memory::peek_words` looks each 4 KiB page up once (pages never written
 /// read as black) and reads the MMIO device registers without side effects.
@@ -240,6 +269,38 @@ mod tests {
         assert_eq!(g.base, 0x1001_0000);
         let huge = Geometry::from_settings(&settings(1, 100_000, DATA_BASE));
         assert_eq!((huge.cols, huge.rows), (MAX_UNITS_PER_SIDE, MAX_UNITS_PER_SIDE));
+    }
+
+    fn item(addr: u32, size: u32, kind: DataKind) -> DataItem {
+        DataItem { addr, kind, size, labels: Vec::new(), loc: Default::default() }
+    }
+
+    #[test]
+    fn overlap_is_initialised_data_inside_the_display() {
+        let g = Geometry::from_settings(&settings(16, 256, DATA_BASE)); // 256 words = 1 KiB
+        let text = item(DATA_BASE + 8, 12, DataKind::Asciiz);
+        let buffer = item(DATA_BASE, 1024, DataKind::Space);
+        assert_eq!(overlapping_data(std::slice::from_ref(&text), &g), Some(&text));
+        assert_eq!(overlapping_data(std::slice::from_ref(&buffer), &g), None, ".space is the MARS pattern");
+        // A string after the display, and one that starts before it and reaches in.
+        let after = item(DATA_BASE + 1024, 4, DataKind::Asciiz);
+        let reaching = item(DATA_BASE - 4, 8, DataKind::Word);
+        assert_eq!(overlapping_data(std::slice::from_ref(&after), &g), None);
+        assert_eq!(overlapping_data(std::slice::from_ref(&reaching), &g), Some(&reaching));
+        assert_eq!(overlapping_data(&[item(DATA_BASE, 0, DataKind::Byte)], &g), None, "empty");
+        assert_eq!(overlapping_data(&[item(DATA_BASE, 4, DataKind::Extern)], &g), None);
+        // Moved to the heap: nothing overlaps any more.
+        let heap = Geometry::from_settings(&settings(16, 256, HEAP_PRESET.addr));
+        assert_eq!(overlapping_data(&[text, reaching], &heap), None);
+    }
+
+    #[test]
+    fn overlap_wraps_at_the_top_of_memory() {
+        let g = Geometry::from_settings(&settings(1, 1024, MMIO_BASE)); // wraps to address 0
+        assert!(g.overlaps(0x10, 4));
+        assert!(g.overlaps(MMIO_BASE - 4, 8));
+        assert!(!g.overlaps(MMIO_BASE - 8, 4));
+        assert!(!g.overlaps(DATA_BASE, 0));
     }
 
     #[test]

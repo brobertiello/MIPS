@@ -11,13 +11,24 @@ pub mod keys;
 
 use super::PanelCtx;
 use super::console::lines::{LineIndex, display_row};
+use super::devices::Host;
 use super::reference::widgets::{code_block, copy_button, empty_state};
 use crate::panels::TabBadge;
+use crate::run_loop::group_thousands;
 use crate::theme::{Palette, palette};
-use eframe::egui::{self, RichText, Sense, TextStyle, TextWrapMode, Ui};
+use crate::wb::chip::{ChipKind, chip_with};
+use crate::wb::text::{self, Weight};
+use crate::wb::{TypeRole, metrics};
+use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
+use eframe::egui::{
+    self, Color32, CornerRadius, CursorIcon, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextStyle,
+    TextWrapMode, Ui, vec2,
+};
 use keys::{ControlBits, key_description, key_label};
 use mips_core::layout::{RECEIVER_CONTROL, RECEIVER_DATA, TRANSMITTER_CONTROL, TRANSMITTER_DATA};
 use mips_core::machine::Status;
+use mips_core::memory::Memory;
+use mips_core::mmio::Devices;
 use std::collections::VecDeque;
 
 /// How many recently typed keys are shown as feedback.
@@ -36,12 +47,36 @@ tx:     lw   $t1, 8($t0)         # transmitter control
         sw   $a0, 12($t0)        # transmitter data: show the key
         j    wait";
 
+/// Placeholder of the Devices tab's key-capture box (RC §7.3).
+pub const CAPTURE_PLACEHOLDER: &str = "keys go to 0xffff0004 one at a time";
+/// The Devices tab's label above the key-capture box.
+pub const CAPTURE_LABEL: &str = "Type keys for the program";
+/// Message of the capture area before a program is loaded.
+const IDLE_MESSAGE: &str = "Assemble a program (F3) first: typed keys go to the running program.";
+/// Message of the focused capture area.
+pub const FOCUSED_MESSAGE: &str = "Typing goes to the program — press Esc or click elsewhere to stop.";
+/// Message of the capture area while it waits for a click.
+const CLICK_MESSAGE: &str = "Click here, then type to send keys to the program.";
+/// Tooltip of the capture area.
+const CAPTURE_TIP: &str = "Click here and type: every key is queued for the receiver data register (0xffff0004). \
+                           Enter sends 10 (newline), Backspace 8, Tab 9. Press Esc or click elsewhere to stop.";
+/// Most queued keys quoted in the last-key line.
+const WAITING_SHOWN: usize = 12;
+
 /// The keyboard & display tab.
 pub struct KeyboardPanel {
     /// Display rows of the device's display text.
     lines: LineIndex,
     /// The most recently typed keys (newest last).
     recent: VecDeque<u8>,
+    /// `cumulative_frame_nr` of the last frame the Devices tab drew its
+    /// capture area with [`KeyboardPanel::capture_id`] (it has priority).
+    devices_frame: Option<u64>,
+    /// The same for the standalone tab.
+    standalone_frame: Option<u64>,
+    /// Where the Devices tab's capture area was drawn last (for shots).
+    #[cfg(test)]
+    pub capture_rect: Option<Rect>,
 }
 
 impl Default for KeyboardPanel {
@@ -53,7 +88,14 @@ impl Default for KeyboardPanel {
 impl KeyboardPanel {
     /// A keyboard & display view with nothing typed yet.
     pub fn new() -> Self {
-        Self { lines: LineIndex::default(), recent: VecDeque::new() }
+        Self {
+            lines: LineIndex::default(),
+            recent: VecDeque::new(),
+            devices_frame: None,
+            standalone_frame: None,
+            #[cfg(test)]
+            capture_rect: None,
+        }
     }
 
     /// Widget id of the key-capture area; focusing it (e.g. with
@@ -79,7 +121,7 @@ impl KeyboardPanel {
                     |ui| {
                         self.key_capture(ui, cx, &pal);
                         ui.add_space(6.0);
-                        registers(ui, cx, &pal);
+                        registers(ui, &cx.machine.mem, &pal);
                         ui.add_space(4.0);
                         egui::CollapsingHeader::new("How the keyboard & display work")
                             .id_salt("keyboard_help")
@@ -144,11 +186,86 @@ impl KeyboardPanel {
         let loaded = cx.machine.status != Status::Idle;
         let height = ui.text_style_height(&TextStyle::Body) * 2.0 + 16.0;
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
-        let resp = ui.interact(rect, Self::capture_id(), Sense::click());
-        let resp = resp.on_hover_text(
-            "Click here and type: every key is queued for the receiver data register (0xffff0004). \
-             Enter sends 10 (newline), Backspace 8, Tab 9. Press Esc or click elsewhere to stop.",
-        );
+        let id = self.claim_capture_id(ui.ctx(), Host::Standalone);
+        let resp = ui.interact(rect, id, Sense::click());
+        let resp = resp.on_hover_text(CAPTURE_TIP);
+        let focused = self.capture_keys(ui, cx, &resp, loaded);
+
+        let visuals = ui.visuals();
+        let stroke = if focused {
+            egui::Stroke::new(2.0, pal.info)
+        } else if resp.hovered() && loaded {
+            visuals.widgets.hovered.bg_stroke
+        } else {
+            visuals.widgets.noninteractive.bg_stroke
+        };
+        let painter = ui.painter_at(rect.expand(2.0));
+        painter.rect(rect, 4.0, visuals.extreme_bg_color, stroke, egui::StrokeKind::Inside);
+        let (msg, color) = if !loaded {
+            (IDLE_MESSAGE, pal.muted)
+        } else if focused {
+            (FOCUSED_MESSAGE, pal.info)
+        } else {
+            (CLICK_MESSAGE, visuals.text_color())
+        };
+        let body = TextStyle::Body.resolve(ui.style());
+        painter.text(rect.left_top() + egui::vec2(8.0, 6.0), egui::Align2::LEFT_TOP, msg, body, color);
+        if !self.recent.is_empty() {
+            let mono = TextStyle::Monospace.resolve(ui.style());
+            painter.text(
+                rect.left_bottom() + egui::vec2(8.0, -6.0),
+                egui::Align2::LEFT_BOTTOM,
+                self.sent_text(),
+                mono,
+                pal.muted,
+            );
+        }
+        if let Some(&last) = self.recent.back() {
+            ui.label(RichText::new(format!("Last key: {}", key_description(last))).small().color(pal.muted));
+        }
+    }
+
+    /// `Sent: 1 2 ↵ 4 5 ↵`: the most recently typed keys.
+    fn sent_text(&self) -> String {
+        let recent: Vec<String> = self.recent.iter().map(|&b| key_label(b)).collect();
+        format!("Sent: {}", recent.join(" "))
+    }
+
+    /// The id `host` gives its capture area this frame: [`Self::capture_id`]
+    /// for the host that owns the keyboard (Devices first), a salted id for
+    /// the other one, so both can be drawn in one frame without a clash.
+    fn capture_id_for(&self, ctx: &egui::Context, host: Host) -> egui::Id {
+        let frame = ctx.cumulative_frame_nr();
+        let owns = match host {
+            Host::Devices => self.standalone_frame != Some(frame),
+            // Devices drawn this frame or the last one keeps the shared id.
+            Host::Standalone => !self.devices_frame.is_some_and(|f| f.saturating_add(1) >= frame),
+        };
+        if owns { Self::capture_id() } else { Self::capture_id().with(host) }
+    }
+
+    /// [`Self::capture_id_for`], recording that `host` drew with the shared id.
+    fn claim_capture_id(&mut self, ctx: &egui::Context, host: Host) -> egui::Id {
+        let id = self.capture_id_for(ctx, host);
+        if id == Self::capture_id() {
+            let frame = Some(ctx.cumulative_frame_nr());
+            match host {
+                Host::Devices => self.devices_frame = frame,
+                Host::Standalone => self.standalone_frame = frame,
+            }
+        }
+        id
+    }
+
+    /// Whether `host`'s capture area has the keyboard focus (typing goes to the program).
+    pub fn has_capture_focus(&self, ctx: &egui::Context, host: Host) -> bool {
+        let id = self.capture_id_for(ctx, host);
+        ctx.memory(|m| m.has_focus(id))
+    }
+
+    /// Focus the capture area on a click, and while it is focused send the
+    /// frame's keys to the device. Returns whether it is focused.
+    fn capture_keys(&mut self, ui: &mut Ui, cx: &mut PanelCtx, resp: &Response, loaded: bool) -> bool {
         if loaded && resp.clicked() {
             resp.request_focus();
         }
@@ -170,46 +287,251 @@ impl KeyboardPanel {
                 }
             }
         }
+        focused
+    }
 
-        let visuals = ui.visuals();
-        let stroke = if focused {
-            egui::Stroke::new(2.0, pal.info)
+    /// The key-capture area of the Devices tab (RC §7.3), with the same
+    /// capture logic as the Keyboard tab. `compact`: a 28 px box styled as an
+    /// input with the placeholder `keys go to 0xffff0004 one at a time`;
+    /// otherwise the two-line area (message and `Sent: …`), 2 px `accent` on
+    /// `canvas` while focused.
+    pub fn capture_area(&mut self, ui: &mut Ui, cx: &mut PanelCtx, compact: bool) -> Response {
+        let p = palette(ui);
+        let s = metrics(ui).s;
+        let loaded = cx.machine.status != Status::Idle;
+        let width = ui.available_width();
+        let pad = vec2(8.0 * s, 5.0 * s);
+        let message = text::format(ui, TypeRole::SmallButton, Color32::PLACEHOLDER);
+        let message = TextFormat { line_height: Some(15.0 / 11.5 * message.font_id.size), ..message };
+        let mono_small = text::format(ui, TypeRole::MonoSmall, Color32::PLACEHOLDER);
+        let (msg, msg_color) = if !loaded {
+            (IDLE_MESSAGE, p.muted)
+        } else if self.has_capture_focus(ui.ctx(), Host::Devices) {
+            (FOCUSED_MESSAGE, p.accent)
+        } else {
+            (CLICK_MESSAGE, p.ink)
+        };
+        let wrap = TextWrapping::wrap_at_width((width - 2.0 * pad.x).max(1.0));
+        let laid_msg = text::layout_glyphs(ui.ctx(), &[(msg, message)], wrap);
+        let height = if compact {
+            28.0 * text::scale(ui.style(), true)
+        } else {
+            let row = ui.ctx().fonts_mut(|f| f.row_height(&mono_small.font_id));
+            2.0 * pad.y + laid_msg.size().y + 3.0 * s + row + 4.0
+        };
+        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        #[cfg(test)]
+        {
+            self.capture_rect = Some(rect);
+        }
+        let id = self.claim_capture_id(ui.ctx(), Host::Devices);
+        let resp = ui.interact(rect, id, Sense::click()).on_hover_text(CAPTURE_TIP);
+        let resp = if loaded { resp.on_hover_cursor(CursorIcon::Text) } else { resp };
+        let focused = self.capture_keys(ui, cx, &resp, loaded);
+        if !ui.is_rect_visible(rect) {
+            return resp;
+        }
+        let (fill, stroke) = if focused {
+            (p.canvas, Stroke::new(2.0, p.accent))
         } else if resp.hovered() && loaded {
-            visuals.widgets.hovered.bg_stroke
+            (p.input_bg, Stroke::new(1.0, p.ink))
         } else {
-            visuals.widgets.noninteractive.bg_stroke
+            (p.input_bg, Stroke::new(1.0, p.border))
         };
-        let painter = ui.painter_at(rect.expand(2.0));
-        painter.rect(rect, 4.0, visuals.extreme_bg_color, stroke, egui::StrokeKind::Inside);
-        let (msg, color) = if !loaded {
-            ("Assemble a program (F3) first: typed keys go to the running program.", pal.muted)
-        } else if focused {
-            ("Typing goes to the program — press Esc or click elsewhere to stop.", pal.info)
+        let painter = ui.painter_at(rect);
+        painter.rect(rect, CornerRadius::same(p.btn_radius), fill, stroke, StrokeKind::Inside);
+        let inner = rect.shrink2(pad);
+        if compact {
+            let (shown, color) = if !loaded {
+                (IDLE_MESSAGE.to_owned(), p.muted)
+            } else if self.recent.is_empty() {
+                (CAPTURE_PLACEHOLDER.to_owned(), p.faint)
+            } else {
+                (self.sent_text(), p.muted)
+            };
+            let format = text::format(ui, TypeRole::CodeHint, Color32::PLACEHOLDER);
+            let wrap = TextWrapping::truncate_at_width(inner.width().max(1.0));
+            let laid = text::layout_glyphs(ui.ctx(), &[(&shown, format)], wrap);
+            let pos = egui::pos2(inner.left(), rect.center().y - laid.size().y / 2.0);
+            laid.paint(&painter, pos, color);
         } else {
-            ("Click here, then type to send keys to the program.", visuals.text_color())
-        };
-        let body = TextStyle::Body.resolve(ui.style());
-        painter.text(rect.left_top() + egui::vec2(8.0, 6.0), egui::Align2::LEFT_TOP, msg, body, color);
-        if !self.recent.is_empty() {
-            let mono = TextStyle::Monospace.resolve(ui.style());
-            let recent: Vec<String> = self.recent.iter().map(|&b| key_label(b)).collect();
-            painter.text(
-                rect.left_bottom() + egui::vec2(8.0, -6.0),
-                egui::Align2::LEFT_BOTTOM,
-                format!("Sent: {}", recent.join(" ")),
-                mono,
-                pal.muted,
+            laid_msg.paint(&painter, inner.left_top(), msg_color);
+            if !self.recent.is_empty() {
+                let wrap = TextWrapping::truncate_at_width(inner.width().max(1.0));
+                let sent = text::layout_glyphs(ui.ctx(), &[(&self.sent_text(), mono_small)], wrap);
+                let y = inner.top() + laid_msg.size().y + 3.0 * s;
+                sent.paint(&painter, egui::pos2(inner.left(), y), p.muted);
+            }
+        }
+        resp
+    }
+
+    /// The display output (characters written to 0xffff000c) painted into
+    /// `rect` on the `screen` fill: Mono 12/18, wrapped anywhere, the last
+    /// lines, so the newest output is always in view.
+    pub fn screen(&mut self, ui: &Ui, cx: &PanelCtx, rect: Rect) {
+        let p = palette(ui);
+        let s = metrics(ui).s;
+        let text = cx.machine.mem.devices.display_text();
+        self.lines.update(text);
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, CornerRadius::same(p.btn_radius), p.screen);
+        let inner = rect.shrink2(vec2(8.0 * s, 6.0 * s));
+        if inner.width() <= 1.0 || inner.height() <= 1.0 {
+            return;
+        }
+        let font = text::font(ui, TypeRole::CodeHint);
+        let row_h = 18.0 / 12.0 * font.size;
+        let format =
+            TextFormat { line_height: Some(row_h), font_id: font.clone(), color: p.screen_fg, ..Default::default() };
+        let char_w = ui.ctx().fonts_mut(|f| f.glyph_width(&font, '0')).max(1.0);
+        let rows_fit = (inner.height() / row_h).ceil() as usize + 1;
+        let cols_fit = (inner.width() / char_w).ceil() as usize + 1;
+        let shown = tail_rows(&self.lines, text, rows_fit, rows_fit * cols_fit);
+        let mut job = LayoutJob::single_section(shown, format);
+        job.wrap = TextWrapping { max_width: inner.width(), break_anywhere: true, ..Default::default() };
+        let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
+        // Bottom-aligned once it is full: the newest line sits on the last row.
+        let top = (inner.bottom() - galley.size().y).min(inner.top());
+        painter.with_clip_rect(inner).galley(egui::pos2(inner.left(), top), galley, p.screen_fg);
+    }
+
+    /// The status chips of the Devices tab (RC §7.3, D31): `RX ready` /
+    /// `RX empty` (or `RX overrun · n keys lost` once the capped queue
+    /// dropped keys), `RX IE on/off`, `TX ready/busy`; with `extras` also the
+    /// queue size and the `Clear display` link. Each status chip's tooltip is
+    /// the register table of the Keyboard tab.
+    pub fn chips(&mut self, ui: &mut Ui, cx: &mut PanelCtx, extras: bool) {
+        let s = metrics(ui).s;
+        let devices = &cx.machine.mem.devices;
+        let labels = chip_labels(devices, cx.settings.machine.key_queue_cap);
+        let empty = devices.display_text().is_empty();
+        let mut clear = false;
+        let mem = &cx.machine.mem;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0 * s, 6.0 * s);
+            for (label, kind) in &labels.status {
+                chip_with(ui, label, *kind, true).on_hover_ui(|ui| {
+                    let pal = palette(ui);
+                    registers(ui, mem, &pal);
+                });
+            }
+            if extras {
+                chip_with(ui, &labels.queued, ChipKind::Neutral, true)
+                    .on_hover_text("Keys typed but not yet in the receiver: the device hands them over one at a time.");
+                clear = chip_with(ui, "Clear display", ChipKind::Link, !empty)
+                    .on_hover_text("Erase the display output")
+                    .clicked();
+            }
+        });
+        if clear {
+            cx.machine.mem.devices.clear_display();
+        }
+    }
+
+    /// The Devices tab's toolbar while typing (RC §7.3 keys mode): `Copy` ·
+    /// `Clear display` · `|` · `Pending keys: n` (accent bold when > 0).
+    pub fn toolbar_compact(&mut self, ui: &mut Ui, cx: &mut PanelCtx) {
+        let p = palette(ui);
+        let s = metrics(ui).s;
+        let devices = &cx.machine.mem.devices;
+        let empty = devices.display_text().is_empty();
+        let pending = devices.pending_keys();
+        let (mut copy, mut clear) = (false, false);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0 * s;
+            copy = chip_with(ui, "Copy", ChipKind::Outline, !empty)
+                .on_hover_text("Copy the display text to the clipboard")
+                .clicked();
+            clear = chip_with(ui, "Clear display", ChipKind::Outline, !empty)
+                .on_hover_text("Erase the display output")
+                .clicked();
+            text::label_with_glyphs(ui, TypeRole::SmallButton, "|", p.disabled);
+            let (weight, color) = if pending > 0 { (Weight::Bold, p.accent) } else { (Weight::Regular, p.muted) };
+            let font = text::font_weighted(ui, TypeRole::SmallButton, weight);
+            ui.label(RichText::new(format!("Pending keys: {pending}")).font(font).color(color)).on_hover_text(
+                "Keys typed but not yet read by the program (including the one waiting in the receiver).",
             );
+        });
+        if copy {
+            ui.ctx().copy_text(cx.machine.mem.devices.display_text().to_owned());
         }
-        if let Some(&last) = self.recent.back() {
-            ui.label(RichText::new(format!("Last key: {}", key_description(last))).small().color(pal.muted));
+        if clear {
+            cx.machine.mem.devices.clear_display();
         }
+    }
+
+    /// `Last key: Enter (newline) = 10 = 0x0a · “5 ↵” still waiting` (the
+    /// tail only while keys are queued); `None` before the first key.
+    pub fn last_key_line(&self, devices: &Devices) -> Option<String> {
+        let last = *self.recent.back()?;
+        let mut line = format!("Last key: {}", key_description(last));
+        let queued = devices.queued_keys();
+        if !queued.is_empty() {
+            let skip = queued.len().saturating_sub(WAITING_SHOWN);
+            let labels: Vec<String> = queued[skip..].iter().map(|&b| key_label(b)).collect();
+            let more = if skip > 0 { "… " } else { "" };
+            line.push_str(&format!(" · “{more}{}” still waiting", labels.join(" ")));
+        }
+        Some(line)
     }
 }
 
+/// The chip texts of the device state (RC §7.3, D31, R16).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChipLabels {
+    /// RX, RX IE and TX chips with their kinds.
+    pub status: Vec<(String, ChipKind)>,
+    /// `{n} keys queued`, or `{n} / {cap} queued` with the queue cap on.
+    pub queued: String,
+}
+
+/// The chip texts for `devices`. `setting` is the Settings ▸ Machine cap,
+/// used while the machine has not applied one yet (before the next load).
+pub fn chip_labels(devices: &Devices, setting: Option<usize>) -> ChipLabels {
+    let lost = devices.dropped_keys();
+    let rx = if lost > 0 {
+        let keys = if lost == 1 { "key" } else { "keys" };
+        (format!("RX overrun · {} {keys} lost", group_thousands(lost)), ChipKind::Bad)
+    } else if devices.receiver_ready() {
+        ("RX ready".to_owned(), ChipKind::Ok)
+    } else {
+        ("RX empty".to_owned(), ChipKind::Neutral)
+    };
+    let ie = if devices.receiver_interrupt_enabled() { "RX IE on" } else { "RX IE off" };
+    let tx = if devices.transmitter_ready() { "TX ready" } else { "TX busy" };
+    let n = devices.queued_keys().len();
+    let queued = match devices.key_queue_cap().or(setting) {
+        Some(cap) => format!("{} / {cap} queued", group_thousands(n as u64)),
+        None if n == 1 => "1 key queued".to_owned(),
+        None => format!("{} keys queued", group_thousands(n as u64)),
+    };
+    ChipLabels { status: vec![rx, (ie.to_owned(), ChipKind::Neutral), (tx.to_owned(), ChipKind::Neutral)], queued }
+}
+
+/// The last `rows` display rows of `text` (at most about `max_chars`
+/// characters from the end), joined with newlines, control characters removed.
+fn tail_rows(lines: &LineIndex, text: &str, rows: usize, max_chars: usize) -> String {
+    let count = lines.row_count();
+    let mut picked: Vec<String> = Vec::new();
+    let mut chars = 0usize;
+    for i in (count.saturating_sub(rows)..count).rev() {
+        let row = display_row(lines.row(text, i));
+        let n = row.chars().count();
+        let keep = n.min(max_chars.saturating_sub(chars).max(1));
+        let start = row.char_indices().nth(n - keep).map_or(row.len(), |(b, _)| b);
+        picked.push(row[start..].to_owned());
+        chars += keep + 1;
+        if chars >= max_chars {
+            break;
+        }
+    }
+    picked.reverse();
+    picked.join("\n")
+}
+
 /// The four device registers with their decoded bits.
-fn registers(ui: &mut Ui, cx: &PanelCtx, pal: &Palette) {
-    let mem = &cx.machine.mem;
+fn registers(ui: &mut Ui, mem: &Memory, pal: &Palette) {
     let rx_ctl = mem.peek_u32(RECEIVER_CONTROL);
     let rx_data = mem.peek_u32(RECEIVER_DATA);
     let tx_ctl = mem.peek_u32(TRANSMITTER_CONTROL);
