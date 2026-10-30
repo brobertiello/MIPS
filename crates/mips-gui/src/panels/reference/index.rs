@@ -12,7 +12,7 @@ use mips_core::ExceptionCause;
 use mips_core::assembler::{directive_names, pseudo_mnemonics};
 use mips_core::docs::{self, ExceptionDoc, InstrDoc, PseudoDoc, RegisterDoc};
 use mips_core::isa::registers::{CP0_VISIBLE, cp0_name, gpr_name, parse_fpr, parse_gpr};
-use mips_core::isa::{Category, Op};
+use mips_core::isa::{Category, Format, Op};
 
 /// One page of the reference.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -649,6 +649,221 @@ impl RefIndex {
             },
             RefTarget::Search(text) => Resolved::Search(text.clone()),
         }
+    }
+}
+
+// ------------------------------------------------------------------ dock filters (WA §4.1)
+
+/// The category chips of the Reference dock: single-select, each a set of
+/// [`Group`]s (All is every group).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Filter {
+    #[default]
+    All,
+    Topics,
+    Instructions,
+    Pseudo,
+    Directives,
+    Syscalls,
+}
+
+impl Filter {
+    /// Every chip, in display order.
+    pub const ALL: [Filter; 6] =
+        [Filter::All, Filter::Topics, Filter::Instructions, Filter::Pseudo, Filter::Directives, Filter::Syscalls];
+
+    /// The chip's text.
+    pub fn label(self) -> &'static str {
+        match self {
+            Filter::All => "All",
+            Filter::Topics => "Topics",
+            Filter::Instructions => "Instructions",
+            Filter::Pseudo => "Pseudo",
+            Filter::Directives => "Directives",
+            Filter::Syscalls => "Syscalls",
+        }
+    }
+
+    /// Whether entries of `group` pass this filter.
+    pub fn admits(self, group: Group) -> bool {
+        match self {
+            Filter::All => true,
+            Filter::Topics => group == Group::Topics,
+            Filter::Instructions => group == Group::Instructions,
+            Filter::Pseudo => group == Group::Pseudo,
+            Filter::Directives => group == Group::Directives,
+            Filter::Syscalls => group == Group::Syscalls,
+        }
+    }
+}
+
+/// The rows of the dock's BROWSE list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BrowseGroup {
+    ArithmeticLogic,
+    LoadStore,
+    BranchesJumps,
+    FloatingPoint,
+    Pseudo,
+    Syscalls,
+    Directives,
+}
+
+impl BrowseGroup {
+    /// Every row, in display order.
+    pub const ALL: [BrowseGroup; 7] = [
+        BrowseGroup::ArithmeticLogic,
+        BrowseGroup::LoadStore,
+        BrowseGroup::BranchesJumps,
+        BrowseGroup::FloatingPoint,
+        BrowseGroup::Pseudo,
+        BrowseGroup::Syscalls,
+        BrowseGroup::Directives,
+    ];
+
+    /// The row's name (verbatim, WA §4.1).
+    pub fn label(self) -> &'static str {
+        match self {
+            BrowseGroup::ArithmeticLogic => "Arithmetic & logic",
+            BrowseGroup::LoadStore => "Load & store",
+            BrowseGroup::BranchesJumps => "Branches & jumps",
+            BrowseGroup::FloatingPoint => "Floating point",
+            BrowseGroup::Pseudo => "Pseudo-instructions",
+            BrowseGroup::Syscalls => "Syscalls",
+            BrowseGroup::Directives => "Directives",
+        }
+    }
+
+    /// The examples after the name (verbatim, WA §4.1).
+    pub fn examples(self) -> &'static str {
+        match self {
+            BrowseGroup::ArithmeticLogic => "add, sub, and, sll\u{2026}",
+            BrowseGroup::LoadStore => "lw, sb, lui\u{2026}",
+            BrowseGroup::BranchesJumps => "beq, j, jal, jr\u{2026}",
+            BrowseGroup::FloatingPoint => "add.s, cvt.w.d\u{2026}",
+            BrowseGroup::Pseudo => "li, la, move, blt\u{2026}",
+            BrowseGroup::Syscalls => "print_int, read_string\u{2026}",
+            BrowseGroup::Directives => ".word, .asciiz, .align\u{2026}",
+        }
+    }
+
+    /// The chip a click on the row selects.
+    pub fn filter(self) -> Filter {
+        match self {
+            BrowseGroup::Pseudo => Filter::Pseudo,
+            BrowseGroup::Syscalls => Filter::Syscalls,
+            BrowseGroup::Directives => Filter::Directives,
+            _ => Filter::Instructions,
+        }
+    }
+
+    /// The browse row an instruction category belongs to. `lui` is listed
+    /// with the loads; traps and system instructions with the jumps.
+    pub fn of_category(cat: Category) -> BrowseGroup {
+        match cat {
+            Category::Arithmetic
+            | Category::MulDiv
+            | Category::Logical
+            | Category::Shift
+            | Category::Compare
+            | Category::CondMove
+            | Category::BitManip => BrowseGroup::ArithmeticLogic,
+            Category::Load | Category::Store => BrowseGroup::LoadStore,
+            Category::Branch | Category::Jump | Category::Trap | Category::System => BrowseGroup::BranchesJumps,
+            Category::FpArith
+            | Category::FpConvert
+            | Category::FpCompare
+            | Category::FpBranch
+            | Category::FpMove
+            | Category::FpLoadStore => BrowseGroup::FloatingPoint,
+        }
+    }
+
+    /// The browse row of an instruction (`lui` counts as a load, as the row's examples say).
+    pub fn of_op(op: Op) -> BrowseGroup {
+        if op == Op::Lui { BrowseGroup::LoadStore } else { BrowseGroup::of_category(op.category()) }
+    }
+
+    /// Whether `entry` is listed under this row.
+    pub fn contains(self, entry: &Entry) -> bool {
+        match (&entry.page, self) {
+            (Page::Instruction(op), _) => BrowseGroup::of_op(*op) == self,
+            (Page::Pseudo(_), BrowseGroup::Pseudo)
+            | (Page::Syscall(_), BrowseGroup::Syscalls)
+            | (Page::Directive(_), BrowseGroup::Directives) => true,
+            _ => false,
+        }
+    }
+}
+
+/// The kind column of a dock result row: `I-type`, `R-type`, `J-type`,
+/// `FPU`, `CP0`, `pseudo`, `syscall {n}`, `directive`, `register`, `topic`
+/// or `exception`.
+pub fn entry_kind(entry: &Entry) -> String {
+    match &entry.page {
+        Page::Instruction(op) => {
+            if BrowseGroup::of_category(op.category()) == BrowseGroup::FloatingPoint {
+                return "FPU".to_string();
+            }
+            match op.info().format {
+                Format::R => "R-type",
+                Format::I => "I-type",
+                Format::J => "J-type",
+                Format::FR | Format::FI => "FPU",
+                Format::Cop => "CP0",
+            }
+            .to_string()
+        }
+        Page::Pseudo(_) => "pseudo".to_string(),
+        Page::Syscall(n) => format!("syscall {n}"),
+        Page::Directive(_) => "directive".to_string(),
+        Page::Register(_) => "register".to_string(),
+        Page::Topic(_) | Page::Home => "topic".to_string(),
+        Page::Exception(_) => "exception".to_string(),
+    }
+}
+
+/// An entry's summary as a result row shows it: lower-case first letter
+/// (`load word`) unless the summary starts with an acronym (`FPU …`).
+pub fn row_summary(entry: &Entry) -> String {
+    let s = entry.summary.trim();
+    let mut chars = s.chars();
+    match (chars.next(), chars.next()) {
+        (Some(first), Some(second)) if first.is_uppercase() && second.is_lowercase() => {
+            first.to_lowercase().chain(s.chars().skip(1)).collect()
+        }
+        _ => s.to_string(),
+    }
+}
+
+impl RefIndex {
+    /// How many entries a BROWSE row lists.
+    pub fn browse_count(&self, group: BrowseGroup) -> usize {
+        self.entries.iter().filter(|e| group.contains(e)).count()
+    }
+
+    /// How many entries pass a chip.
+    pub fn filter_count(&self, filter: Filter) -> usize {
+        self.entries.iter().filter(|e| filter.admits(e.group)).count()
+    }
+
+    /// The entries matching `query` that pass `filter` (and `browse`, when
+    /// set), best first; ties keep the index order (instructions first). An
+    /// empty query lists every entry that passes, in index order.
+    pub fn filtered(&self, query: &str, filter: Filter, browse: Option<BrowseGroup>) -> Vec<usize> {
+        let passes = |e: &Entry| filter.admits(e.group) && browse.is_none_or(|b| b.contains(e));
+        if query.trim().is_empty() {
+            return self.entries.iter().enumerate().filter(|(_, e)| passes(e)).map(|(i, _)| i).collect();
+        }
+        let mut scored: Vec<(u32, usize)> = self
+            .search(query)
+            .into_iter()
+            .enumerate()
+            .filter(|&(i, _)| passes(&self.entries[i]))
+            .filter_map(|(i, s)| s.map(|s| (s, i)))
+            .collect();
+        scored.sort_unstable();
+        scored.into_iter().map(|(_, i)| i).collect()
     }
 }
 
