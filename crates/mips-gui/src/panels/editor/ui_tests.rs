@@ -126,10 +126,12 @@ fn goto_line_bar() {
     // A number past the end: the live hint (deliberately added in W-CHROME) and the status hint.
     panel.goto_text = "99".into();
     let shown = texts(&painted(&mut h, &mut panel, vec![]));
-    let hint = "99 is past the end \u{2014} Go jumps to line 4";
+    // Three lines, as people (and the Messages log) count them: the empty line
+    // after the final newline does not count (changed in the W-CHROME review).
+    let hint = "99 is past the end \u{2014} Go jumps to line 3";
     assert!(shown.iter().any(|t| t == hint), "{shown:?}");
-    assert!(shown.iter().any(|t| t == "The file has 4 lines."), "{shown:?}");
-    assert_eq!(panel.status_hint().as_deref(), Some("ENTER GOES TO LINE 4 \u{b7} ESC CLOSES"));
+    assert!(shown.iter().any(|t| t == "The file has 3 lines."), "{shown:?}");
+    assert_eq!(panel.status_hint().as_deref(), Some("ENTER GOES TO LINE 3 \u{b7} ESC CLOSES"));
     panel.goto_text = "2".into();
     assert_eq!(panel.status_hint().as_deref(), Some("ENTER GOES TO LINE 2 \u{b7} ESC CLOSES"));
     panel.goto_text = "abc".into();
@@ -782,6 +784,11 @@ fn renders_an_empty_document() {
     assert_eq!(hint_font, egui::TextStyle::Monospace.resolve(&h.ctx.global_style()), "in the code font");
     assert!(shown.iter().any(|t| t.starts_with("mips_w_editor_no_such_file.asm")), "{shown:?}");
     assert!(panel.start.rows()[0].missing, "a missing recent file");
+    // The footer of a blank document (WbWriteEmpty): no shortcut hint, no counts.
+    for text in ["Ln 1, Col 1", "MIPS32 assembly", "Tab = 4 spaces"] {
+        assert!(shown.iter().any(|t| t == text), "{text:?} in {shown:?}");
+    }
+    assert!(!shown.iter().any(|t| t.starts_with("Ctrl+/ comment")), "{shown:?}");
     // The code area is one row tall: the chooser starts right below it.
     let v = panel.code.view.unwrap();
     assert!(v.viewport.height() < 2.0 * v.row_h + 12.0, "{:?}", v.viewport);
@@ -1230,7 +1237,9 @@ fn the_replace_field_is_always_there_and_ctrl_h_focuses_it() {
     draw(&mut h, &mut panel, vec![key(Key::F, Modifiers::COMMAND)]);
     let shown = texts(&painted(&mut h, &mut panel, vec![]));
     assert_eq!(h.ctx.memory(|m| m.focused()), Some(find_id()), "Ctrl+F focuses Find");
-    for text in ["Find", "Replace", chrome::REPLACE_HINT, "All"] {
+    // The tip shows when the bar is wide enough (1000 px here), the fields
+    // shrinking a little for it if need be.
+    for text in ["Find", "Replace", chrome::REPLACE_HINT, "All", chrome::FIND_TIP] {
         assert!(shown.iter().any(|t| t == text), "{text:?} in {shown:?}");
     }
     draw(&mut h, &mut panel, vec![key(Key::H, Modifiers::COMMAND)]);
@@ -1334,7 +1343,7 @@ fn the_footer_counts_problems_and_shows_file_facts() {
     for text in ["Ln 1, Col 1", "MIPS32 assembly", "Tab = 4 spaces", "CRLF line endings", chrome::LATIN1] {
         assert!(shown.iter().any(|t| t == text), "{text:?} in {shown:?}");
     }
-    assert!(shown.iter().any(|t| t.starts_with("1,202 lines \u{b7} ") && t.ends_with(" KB")), "{shown:?}");
+    assert!(shown.iter().any(|t| t.starts_with("1,201 lines \u{b7} ") && t.ends_with(" KB")), "{shown:?}");
     assert!(shown.iter().any(|t| t == "1 error") && shown.iter().any(|t| t == "2 warnings"), "{shown:?}");
     let errors = text_rect(&out, "1 error").unwrap();
     click(&mut h, errors.center(), egui::PointerButton::Primary, |ui, cx| panel.ui(ui, cx));
@@ -2016,8 +2025,8 @@ mod shots {
         no_toasts(&mut shot);
         shot.app(|app| {
             let hint = app.panels.editor.status_hint();
-            // 54 lines and the empty one after the last newline.
-            assert_eq!(hint.as_deref(), Some("ENTER GOES TO LINE 55 \u{b7} ESC CLOSES"));
+            // 54 lines, as the Messages log counts them (the empty line after the last newline does not count).
+            assert_eq!(hint.as_deref(), Some("ENTER GOES TO LINE 54 \u{b7} ESC CLOSES"));
         });
         shot.save(out.join("navigate_light.png"));
     }

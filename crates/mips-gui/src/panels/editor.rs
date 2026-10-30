@@ -402,7 +402,7 @@ impl EditorPanel {
             Bar::Hidden => {}
             Bar::Find { replace } => self.find_bar(ui, cx, replace, now, include_text.as_deref()),
             Bar::GotoLine => {
-                let lines = ops::line_count(include_text.as_deref().unwrap_or(&cx.doc.text));
+                let lines = chrome::file_lines(include_text.as_deref().unwrap_or(&cx.doc.text));
                 self.goto_bar(ui, cx, lines);
             }
         }

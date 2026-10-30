@@ -48,6 +48,10 @@ pub const REPLACE_FIELD_PX: f32 = 130.0;
 pub const GOTO_FIELD_PX: f32 = 70.0;
 /// Height of the bars' fields.
 pub const FIELD_H_PX: f32 = 24.0;
+/// The find bar's fields shrink to at most this share of their width to make
+/// room for the tip (at 1440 px the W toggle and ⏶ ⏷, which the board leaves
+/// out, take the room otherwise).
+pub const TIP_MIN_FIELD_SCALE: f32 = 0.85;
 
 /// The tip at the right of the find bar.
 pub const FIND_TIP: &str = "Esc closes \u{b7} Ctrl+G go to line";
@@ -235,6 +239,13 @@ pub fn goto_hint(input: &str, lines: usize) -> Option<String> {
     (n > lines as u64).then(|| {
         format!("{} is past the end \u{2014} Go jumps to line {}", group_thousands(n), group_thousands(lines as u64))
     })
+}
+
+/// How many lines a file has, as people count them (and as the Messages
+/// log's `Opened {name} ({n} lines)` does): the empty line after a final
+/// newline does not count; a blank file has one line.
+pub fn file_lines(text: &str) -> usize {
+    text.lines().count().max(1)
 }
 
 /// The line Enter goes to: the typed number clamped to the file, else the last line.
@@ -655,7 +666,17 @@ impl EditorPanel {
         let full_replace = crate::wb::metrics::text_w(ui, REPLACE_FIELD_PX, true);
         let fixed = self.chrome.find_fixed_w;
         let room_for_fields = rect.width() - 12.0 * s - (20.0 + 12.0 + 8.0) * s - fixed;
-        let k = if fixed > 0.0 { (room_for_fields / (full_find + full_replace)).clamp(0.45, 1.0) } else { 1.0 };
+        let fields_w = full_find + full_replace;
+        // The tip (and the 12 px before it) when the fields need shrink only a
+        // little for it; else the fields take the room and the tip is left out.
+        let tip_w = ui_text(ui, FIND_TIP, Weight::Regular, p.muted).size().x + 12.0 * s;
+        let k = if fixed <= 0.0 {
+            1.0
+        } else if (room_for_fields - tip_w) / fields_w >= TIP_MIN_FIELD_SCALE {
+            ((room_for_fields - tip_w) / fields_w).min(1.0)
+        } else {
+            (room_for_fields / fields_w).clamp(0.45, 1.0)
+        };
         let field_w =
             |_: &Ui, px: f32| if px == FIND_FIELD_PX { (full_find * k).round() } else { (full_replace * k).round() };
         let mut row = bar_row(ui, rect, s);
@@ -1039,7 +1060,7 @@ impl EditorPanel {
             (format!("Tab = {} spaces", cx.settings.tab_width), None),
         ];
         if include.is_none() {
-            let lines = ops::line_count(&cx.doc.text);
+            let lines = file_lines(&cx.doc.text);
             if lines >= 1_000 {
                 let kb = (cx.doc.text.len() as u64).div_ceil(1024);
                 items
@@ -1066,13 +1087,18 @@ impl EditorPanel {
             items.push((format!("pointer on {token}"), None));
         }
         let hint = if self.bar == Bar::GotoLine {
-            "F1 on a label \u{2192} its definition"
+            Some("F1 on a label \u{2192} its definition")
         } else if self.chrome.hover_token.is_some() {
-            "F1 \u{2192} Reference"
+            Some("F1 \u{2192} Reference")
+        } else if include.is_none() && cx.doc.text.trim().is_empty() {
+            // A blank document has nothing to comment or look up (WbWriteEmpty).
+            None
         } else {
-            "Ctrl+/ comment \u{b7} F1 reference"
+            Some("Ctrl+/ comment \u{b7} F1 reference")
         };
-        items.push((hint.to_string(), None));
+        if let Some(hint) = hint {
+            items.push((hint.to_string(), None));
+        }
         let mut x = inner.left();
         let limit = right_left - gap;
         for (i, (item, tip)) in items.iter().enumerate() {
