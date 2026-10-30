@@ -12,30 +12,74 @@
 
 use mips_core::config::{join_program_args, split_program_args};
 
-/// The arguments in `text`, or why the line can't be split (a quote is not
-/// closed).
+/// The arguments in `text`, or why the line can't be split: a quote is not
+/// closed (WN §5.2): "Unclosed quote — add a closing {q} after {tail}. Until
+/// then the previous arguments are kept.", where `{q}` is the opening quote
+/// and `{tail}` the text after it (trimmed, at most 24 characters, "…" when cut).
 pub fn split_args(text: &str) -> Result<Vec<String>, String> {
-    split_program_args(text).map_err(|e| {
-        let mut e = e;
-        if let Some(first) = e.get(..1) {
-            e.replace_range(..1, &first.to_uppercase());
+    split_program_args(text).map_err(|e| match unclosed_quote(text) {
+        Some((quote, tail)) => format!(
+            "Unclosed quote — add a closing {quote} after {}. Until then the previous arguments are kept.",
+            cut_tail(tail)
+        ),
+        None => {
+            let mut e = e;
+            if let Some(first) = e.get(..1) {
+                e.replace_range(..1, &first.to_uppercase());
+            }
+            format!("{e}. Until then the previous arguments are kept.")
         }
-        format!("{e}: close it, or the arguments stay as they were.")
     })
+}
+
+/// Longest tail an error quotes (characters).
+const TAIL_CHARS: usize = 24;
+
+/// `tail` trimmed, cut to [`TAIL_CHARS`] with "…".
+fn cut_tail(tail: &str) -> String {
+    let tail = tail.trim();
+    if tail.chars().count() <= TAIL_CHARS {
+        return tail.to_string();
+    }
+    let kept: String = tail.chars().take(TAIL_CHARS - 1).collect();
+    format!("{}…", kept.trim_end())
+}
+
+/// The quote left open in `text` and the text after it, scanning by the
+/// rules of [`split_program_args`] (a backslash run escapes a quote only when
+/// it is odd and right before that quote).
+fn unclosed_quote(text: &str) -> Option<(char, &str)> {
+    let mut open: Option<(char, usize)> = None;
+    let mut iter = text.char_indices().peekable();
+    while let Some((at, c)) = iter.next() {
+        if c == '\\' {
+            let mut run = 1;
+            while iter.peek().is_some_and(|&(_, b)| b == '\\') {
+                iter.next();
+                run += 1;
+            }
+            let quotes = |n: char| match open {
+                Some((q, _)) => n == q,
+                None => n == '"' || n == '\'',
+            };
+            if run % 2 == 1 && iter.peek().is_some_and(|&(_, n)| quotes(n)) {
+                iter.next();
+            }
+            continue;
+        }
+        match open {
+            Some((q, _)) if c == q => open = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => open = Some((c, at + c.len_utf8())),
+            None => {}
+        }
+    }
+    open.map(|(q, after)| (q, &text[after..]))
 }
 
 /// One line that [`split_args`] turns back into `args`.
 pub fn join_args(args: &[String]) -> String {
     join_program_args(args)
-}
-
-/// `argc = 3: «a» «b c» «»`, a preview of what the program receives.
-pub fn describe_args(args: &[String]) -> String {
-    if args.is_empty() {
-        return "No arguments: $a0 and $a1 start at 0.".to_string();
-    }
-    let list: Vec<String> = args.iter().map(|a| format!("«{a}»")).collect();
-    format!("argc = {}: {}", args.len(), list.join(" "))
 }
 
 #[cfg(test)]
@@ -67,9 +111,20 @@ mod tests {
 
     #[test]
     fn an_unclosed_quote_is_reported() {
-        let error = split_args("a \"b c").unwrap_err();
-        assert!(error.starts_with("Missing closing \""), "{error}");
-        assert!(error.contains("stay as they were"), "{error}");
+        // WN §5.2: the opening quote, the text after it, and what happens meanwhile.
+        let error = split_args("input.txt -v \"hello world").unwrap_err();
+        assert_eq!(
+            error,
+            "Unclosed quote — add a closing \" after hello world. Until then the previous arguments are kept."
+        );
+        let error = split_args("a 'it is").unwrap_err();
+        assert!(error.contains("closing ' after it is."), "{error}");
+        // A long tail is cut with "…"; an escaped quote does not open one.
+        let error = split_args("\"one two three four five six seven").unwrap_err();
+        assert!(error.contains("after one two three four five…. Until"), "{error}");
+        let error = split_args(r#"x\" "y"#).unwrap_err();
+        assert!(error.contains("closing \" after y."), "{error}");
+        assert!(split_args(r#"x\" y"#).is_ok());
     }
 
     #[test]
@@ -81,11 +136,5 @@ mod tests {
             assert_eq!(split(&line), args, "{line}");
         }
         assert_eq!(join_args(&v(&["x", "y z"])), "x \"y z\"");
-    }
-
-    #[test]
-    fn previews_what_the_program_gets() {
-        assert!(describe_args(&[]).contains("No arguments"));
-        assert_eq!(describe_args(&v(&["a", "b c"])), "argc = 2: «a» «b c»");
     }
 }
