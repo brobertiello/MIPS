@@ -265,6 +265,7 @@ fn app_menu_is_readable_in_every_theme() {
         h.app.shell.commands.push(Command::SetTheme(theme));
         h.frames(3);
         let menu = open_app_menu(&mut h);
+        h.frames(12);
         let out = frame_output(&mut h, Vec::new());
         let problems: Vec<String> = audit(&h.ctx, &out, &AuditOptions::default())
             .into_iter()

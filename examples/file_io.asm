@@ -25,7 +25,7 @@
 #      (ASCII view) after the read.
 #
 #  Settings: file I/O must be enabled (on by default; it is the "File I/O
-#  syscalls" row of Settings > All settings... > Execution). The program
+#  syscalls" row of Settings > Execution). The program
 #  creates or overwrites mips_file_demo.txt.
 # =============================================================================
 

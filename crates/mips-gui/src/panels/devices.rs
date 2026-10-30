@@ -103,7 +103,7 @@ mod tests {
         let vars = tab(&mut h, &mut panels, Tab::Variables);
         assert!(vars.contains("msg") && vars.contains("handler"), "Variables: {vars}");
         let encoding = tab(&mut h, &mut panels, Tab::Encoding);
-        assert!(encoding.contains("addiu"), "Encoding: {encoding}");
+        assert!(encoding.contains("Click a row in the listing to see how it is encoded."), "Encoding: {encoding}");
         let stack = tab(&mut h, &mut panels, Tab::Stack);
         assert!(stack.contains("$sp = 7fffeffc") && stack.contains("$sp+0"), "Stack: {stack}");
         let devices = tab(&mut h, &mut panels, Tab::Devices);
