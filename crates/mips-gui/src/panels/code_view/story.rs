@@ -735,7 +735,8 @@ fn breakpoint_banner(cx: &StoryCtx, addr: u32, hit: u32) -> BannerSpec {
         } else if matches!(ins.op, Op::Bc1t | Op::Bc1f) {
             text.push_str(&format!("{SEP}{mn} won’t be taken"));
         } else {
-            let r = ins.rs();
+            // The register the branch tests (`bne $zero, $t0` tests $t0).
+            let r = if ins.rs() == 0 { ins.rt() } else { ins.rs() };
             let v = hints::fmt_value(Some(mips_core::RegSlot::Gpr(r as u8)), m.cpu.reg(r), None);
             text.push_str(&format!("{SEP}{mn} won’t be taken ({} = {v})", reg(cx, r)));
         }
@@ -1256,9 +1257,15 @@ pub fn history_label(cx: &StoryCtx) -> String {
         },
         _ => {
             // Paused (or waiting): where the run is in its recorded history.
+            // Waiting, an interrupt and a handler loop read as a plain pause
+            // (boards WbRunInput, WbRunInterrupt, WbRunStuck).
+            let exception_handler =
+                o.in_handler.is_some_and(|h| h.cause != ExceptionCause::Interrupt) && o.handler_loop.is_none();
             if o.history_full {
                 format!("step {n} · history full, oldest dropped")
-            } else if o.in_handler.is_some() {
+            } else if matches!(sit.phase, Phase::Waiting(_)) {
+                format!("step {n} · drag to rewind")
+            } else if exception_handler {
                 format!("step {n} · Back steps out of the handler too")
             } else if let LastStop::GoalDone { kind: GoalKind::Out, count, .. } = sit.last {
                 format!("step {n} · Back undoes the {} steps one at a time", group_thousands(count))

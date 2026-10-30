@@ -151,6 +151,21 @@ fn draws_the_title_the_label_the_track_and_the_knob() {
     assert!((knob[0].right() - track.right()).abs() < 0.5, "at the newest step: {knob:?} on {track:?}");
     assert!(knob[0].height() > track.height(), "it reaches above and below the track");
     assert_eq!(segments(&out, p.cell_border), 0, "no recorded future, no hatch");
+    // Nothing recorded yet: a disabled knob just left of the track.
+    let fresh = machine(50_000, 0);
+    let (out, _) = frame(&ctx, Vec::new(), &fresh, &view(&fresh, 0, false));
+    assert_eq!(rects(&out, p.label).len(), 0);
+    let knob = rects(&out, p.disabled);
+    assert_eq!(knob.len(), 1, "a disabled knob");
+    assert!((knob[0].right() - self::track(&out, &p).left()).abs() < 0.5, "{knob:?}");
+    // Rewound all the way to step 0: the recorded future keeps the knob live.
+    let mut back = machine(50_000, 5);
+    for _ in 0..5 {
+        assert!(back.step_back());
+    }
+    assert!(back.history.is_empty());
+    let (out, _) = frame(&ctx, Vec::new(), &back, &view(&back, 5, false));
+    assert_eq!(rects(&out, p.label).len(), 1, "a live knob at step 0");
 }
 
 #[test]

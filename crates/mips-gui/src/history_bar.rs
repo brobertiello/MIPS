@@ -136,7 +136,8 @@ fn track_ui(ui: &mut Ui, cx: &HistoryBarCtx, painter: &Painter, p: &Palette, s: 
             painter.rect_filled(tick, 0.0, p.accent);
         }
     }
-    let knob_color = if off || machine.history.is_empty() { p.disabled } else { p.label };
+    // Disabled when nothing is recorded, behind or ahead (rewound to step 0 keeps a future).
+    let knob_color = if off || newest <= first { p.disabled } else { p.label };
     let knob = |x: f32| {
         Rect::from_min_max(pos2(x - KNOB_W * s, track.top() - KNOB_OVER * s), pos2(x, track.bottom() + KNOB_OVER * s))
     };

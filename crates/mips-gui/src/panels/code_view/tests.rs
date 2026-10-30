@@ -465,7 +465,11 @@ fn run_stop(src: &str) -> Fx {
 
 /// FACT after a Step Out of `fact(3)` back into `main`.
 fn stepped_out() -> Fx {
-    let mut fx = Fx::load(FACT).step(2);
+    step_out(Fx::load(FACT).step(2))
+}
+
+/// Step Out of the current function, as the shell records it.
+fn step_out(mut fx: Fx) -> Fx {
     let info = goal_info(&fx.m, GoalKind::Out, None);
     let callee = goal_callee(&fx.m, GoalKind::Out);
     let mut goal = fx.m.step_out_goal();
@@ -486,9 +490,15 @@ fn keyboard_interrupt() -> Fx {
 }
 
 /// STUCK after 2,000 steps, paused in the handler with the repeats counted
-/// (and, when `rewound`, two steps back).
+/// (and, when `rewound`, one step behind the newest).
 fn stuck(rewound: bool) -> Fx {
-    let mut fx = Fx::load(STUCK);
+    stuck_at(STUCK, 0x8000_0180, rewound)
+}
+
+/// `src` after 2,000 steps of a handler loop, paused at its `eret` with the
+/// repeats counted (and, when `rewound`, one step behind the newest).
+fn stuck_at(src: &str, eret: u32, rewound: bool) -> Fx {
+    let mut fx = Fx::load(src);
     fx.m.run(2_000);
     let mut last = None;
     for event in fx.m.drain_events() {
@@ -499,7 +509,7 @@ fn stuck(rewound: bool) -> Fx {
     let last: ExceptionInfo = last.expect("exceptions were taken");
     assert!(last.repeats >= HANDLER_LOOP_MIN);
     fx.view.last_exception = Some(last);
-    let mut fx = fx.until(|m| m.cpu.pc == 0x8000_0180);
+    let mut fx = fx.until(|m| m.cpu.pc == eret);
     fx.view.last = LastStop::UserPause { during: None };
     if rewound {
         fx.m.step();
@@ -710,6 +720,11 @@ fn b20_paused_at_a_breakpoint() {
     let mut fx = fx;
     fx.view.last = LastStop::Breakpoint { addr: beq, hit: 3 };
     assert!(fx.banner().is_none_or(|b| b.title != "Paused at breakpoint"));
+    // The register the branch tests is named, not $zero.
+    let fx = Fx::load("main: li $t0, 0\nbne $zero, $t0, main\nnop\n");
+    let bne = fx.addr(2);
+    let fx = fx.hit_breakpoint(bne);
+    assert_eq!(fx.banner().expect("B20").text, "line 2 · 1st hit · bne won’t be taken ($t0 = 0)");
 }
 
 #[test]
@@ -845,6 +860,24 @@ fn rows_of_the_handler_loop_and_the_silent_division() {
     let rows = fx.rows();
     let eret = row(&rows, 6);
     assert_eq!(eret, Some((RowKind::Bad, Some(format!("→ 0x00400008 again · pass {count}").as_str()))));
+    // A handler that writes EPC back unchanged: the mtc0 says so, and the eret repeats.
+    let src = "\
+.text
+main: li $t0, 0x7fffffff
+loop: addi $t1, $t0, 1
+      j loop
+.ktext 0x80000180
+      mfc0 $k0, $14
+      mtc0 $k0, $14
+      eret
+";
+    let mut fx = stuck_at(src, 0x8000_0188, false);
+    let count = crate::run_loop::group_thousands(fx.view.last_exception.expect("loop").repeats);
+    let hints = fx.hints();
+    assert_eq!(hints[&line(6)].text, "$k0 = 00400008", "mfc0 values are hex");
+    assert_eq!(hints[&line(7)].text, "EPC ← 00400008 (unchanged)");
+    let eret = &hints[&line(8)];
+    assert_eq!((eret.kind, eret.text.clone()), (Some(RowKind::Bad), format!("→ 0x00400008 again · pass {count}")));
     let fx = silent_div();
     let rows = fx.rows();
     assert_eq!(row(&rows, 3), Some((RowKind::Warn, Some("⚠ ÷ 0 · HI, LO unchanged"))));
@@ -886,6 +919,63 @@ fn history_labels() {
     assert_eq!(silent_div().history(), "step 4 · nothing went wrong as far as the CPU knows");
     let off = Fx::load_with(FACT, MachineConfig { history_limit: 0, ..MachineConfig::default() }).step(3);
     assert_eq!(off.history(), "not recording · limit 0 steps");
+}
+
+/// Waiting, an interrupt handler and a handler loop read as a plain pause
+/// (boards WbRunInput, WbRunInterrupt and WbRunStuck).
+#[test]
+fn history_labels_of_waits_interrupts_and_handler_loops() {
+    let src = "main: li $t0, 0\nask: addi $t0, $t0, 1\nli $v0, 5\nsyscall\nj ask\n";
+    let fx = Fx::load(src);
+    let ask = fx.addr(2);
+    let mut fx = fx.hit_breakpoint(ask);
+    fx.m.breakpoints.remove(&ask);
+    let mut fx = fx.run();
+    fx.view.last = LastStop::Step;
+    assert!(matches!(fx.sit().phase, Phase::Waiting(_)), "{:?}", fx.sit().phase);
+    assert_eq!(fx.view.hit_steps.len(), 1, "a tick on the bar");
+    let plain = |fx: &Fx| format!("step {} · drag to rewind", crate::run_loop::group_thousands(fx.steps()));
+    assert_eq!(fx.history(), plain(&fx));
+    let fx = keyboard_interrupt();
+    assert!(fx.sit().overlays.in_handler.is_some());
+    assert_eq!(fx.history(), plain(&fx));
+    let fx = stuck(false);
+    assert!(fx.sit().overlays.in_handler.is_some() && fx.sit().overlays.handler_loop.is_some());
+    assert_eq!(fx.history(), plain(&fx));
+}
+
+/// With delay slots on, a call's frame starts after the `jal`'s delay slot
+/// and the return lands after the `jr`'s (R16): crumbs, hints and the Step
+/// Out banner follow.
+#[test]
+fn delay_slots_move_frames_and_returns_past_the_slot() {
+    let src = "\
+main: li $a0, 7
+      jal f
+      nop
+      move $s0, $v0
+      li $v0, 10
+      syscall
+f:    addi $v0, $a0, 1
+      jr $ra
+      nop
+";
+    let config = || MachineConfig { delay_slots: true, ..MachineConfig::default() };
+    let fx = Fx::load_with(src, config()).step(2);
+    assert_eq!(fx.crumb(), "fact.asm · main ▸ line 3", "in the jal's delay slot f is not entered yet");
+    let fx = fx.step(1);
+    assert_eq!(fx.crumb(), "fact.asm · main ▸ f(7) ▸ line 7");
+    let mut fx = fx.step(3);
+    assert_eq!(fx.crumb(), "fact.asm · main ▸ line 4", "back after the jr's delay slot");
+    let texts = fx.hint_texts();
+    let get = |n: u32| texts.iter().find(|(l, _)| *l == n).map(|(_, t)| t.as_str());
+    assert_eq!(get(2), Some("returned $v0 = 8"));
+    assert_eq!(get(8), Some("→ returned to line 4"));
+    // Step Out of f: the banner names the call site, the crumb the callee.
+    let fx = step_out(Fx::load_with(src, config()).step(3));
+    let b = fx.banner().expect("B21");
+    assert_eq!(b.text, "f(7) ran to its jr $ra · stopped after the jal on line 2 · logged in Messages");
+    assert_eq!(fx.crumb(), "fact.asm · main ▸ line 4 · back from f(7)");
 }
 
 #[test]
