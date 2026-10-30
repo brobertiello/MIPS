@@ -21,6 +21,7 @@ use std::sync::Arc;
 const T0: usize = 8;
 const T1: usize = 9;
 const T2: usize = 10;
+const S7: usize = 23;
 
 // ------------------------------------------------------------------ harness
 
@@ -166,14 +167,33 @@ fn compare(p: &Option<Preview>, before: &CpuState, stats: &Stats, m: &Machine, o
             && (before.cp0[CP0_CAUSE] ^ m.cpu.cp0[CP0_CAUSE]) & !cause::IP_MASK == 0;
         assert!(mirror_only || slots.contains(&slot), "{at}: {slot:?} changed but is not previewed: {p:?}");
     }
+    let ins = t.op.map(|op| crate::isa::Instr { op, word: t.word });
     if let Some(a) = p.mem
-        && !Devices::contains(a.addr)
+        && (!Devices::contains(a.addr) || (a.store && a.addr & !3 == TRANSMITTER_DATA))
     {
         // A load leaves memory alone, so it still holds what was read; a
-        // store left its value there (unless it is an `sc` that failed).
-        let failed_sc = t.op == Some(Op::Sc) && m.cpu.reg(crate::isa::Instr { op: Op::Sc, word: t.word }.rt()) == 0;
+        // store left its value there (unless it is an `sc` that failed). The
+        // transmitter data register keeps the last value written to it.
+        let failed_sc = t.op == Some(Op::Sc) && ins.is_some_and(|i| m.cpu.reg(i.rt()) == 0);
         if !failed_sc {
             assert_eq!(peek(m, a.addr, a.size), a.value, "{at}: memory value");
+        }
+    }
+    // A load's value is what the step put into its destination (device
+    // registers included, whose reads may change them).
+    if let (Some(a), Some(ins)) = (p.mem, ins)
+        && !a.store
+    {
+        let (rt, ft) = (ins.rt(), ins.ft());
+        let loaded = match ins.op {
+            Op::Lw | Op::Ll | Op::Lb | Op::Lbu | Op::Lh | Op::Lhu if rt != 0 => Some(u64::from(m.cpu.reg(rt))),
+            Op::Lwc1 => Some(u64::from(m.cpu.fpr[ft])),
+            Op::Ldc1 => Some(u64::from(m.cpu.fpr[ft]) | u64::from(m.cpu.fpr[(ft + 1) & 31]) << 32),
+            _ => None, // lwl / lwr merge the word into the register
+        };
+        if let Some(loaded) = loaded {
+            let mask = if a.size == 8 { u64::MAX } else { (1u64 << (8 * a.size)) - 1 };
+            assert_eq!(loaded & mask, a.value, "{at}: loaded value");
         }
     }
 }
@@ -768,6 +788,143 @@ fn preview_never_changes_the_machine() {
         }
         assert_eq!(m.console.text(), "7");
         assert_eq!(m.mem.devices.display_text(), "B");
+    }
+}
+
+/// Instructions the examples rarely or never use (partial-word loads and
+/// stores, ll/sc, HI/LO arithmetic, bit-field ops, linking branches, traps,
+/// `break`, overflow, a store into `.text`, a software interrupt, FPU moves
+/// and conversions), each step previewed and compared with the step, with
+/// delay slots off and on and with self-modifying code on. The handler skips
+/// every faulting instruction and clears the software interrupt.
+#[test]
+fn rarely_used_instructions_match_their_steps() {
+    let src = ".data
+        .align 3
+        dbl: .double 1.5, -2.25
+        w:   .word 0x11223344, 0x55667788, 0, 0
+        .text
+        main: la $s0, w
+              li $t0, 0xaabbccdd
+              lwl $t1, 1($s0)
+              lwr $t1, 5($s0)
+              lwr $t2, 4($s0)
+              swl $t0, 9($s0)
+              swr $t0, 14($s0)
+              sh $t0, 2($s0)
+              lh $t3, 2($s0)
+              lhu $t4, 2($s0)
+              lbu $t5, 3($s0)
+              lb $t6, 3($s0)
+              ll $t7, 0($s0)
+              sc $t0, 0($s0)
+              sc $t0, 0($s0)
+              mult $t0, $t1
+              multu $t0, $t1
+              madd $t0, $t1
+              msubu $t0, $t1
+              mthi $t0
+              mtlo $t1
+              mfhi $t2
+              clz $t3, $t4
+              clo $t3, $t0
+              seb $t3, $t0
+              seh $t3, $t0
+              wsbh $t3, $t0
+              ext $t3, $t0, 4, 8
+              ins $t3, $t0, 4, 8
+              rotr $t3, $t0, 4
+              rotrv $t3, $t0, $t1
+              srav $t3, $t0, $t1
+              nor $t3, $t0, $t1
+              sltiu $t3, $t0, -1
+              divu $t0, $t1
+              li $t9, 1
+              bltzal $t9, main
+              nop
+              bgezal $t9, sub1
+              nop
+              la $t8, sub2
+              jalr $t8
+              nop
+              teq $t9, $zero
+              teq $t9, $t9
+              tgei $t9, 0
+              break
+              li $t0, 0x7fffffff
+              addi $t0, $t0, 1
+              la $t0, patch
+              li $t1, 0x24170022
+              sw $t1, 0($t0)
+        patch: nop
+              la $s1, dbl
+              ldc1 $f0, 0($s1)
+              ldc1 $f2, 8($s1)
+              add.d $f4, $f0, $f2
+              c.lt.d $f2, $f0
+              bc1t fp
+              nop
+        fp:   movt.d $f6, $f0
+              movf.d $f8, $f0
+              movz.d $f10, $f0, $zero
+              cvt.s.d $f12, $f4
+              cvt.w.d $f14, $f0
+              mfc1 $t0, $f14
+              mtc1 $t0, $f16
+              sqrt.d $f18, $f0
+              neg.s $f20, $f12
+              sdc1 $f4, 8($s0)
+              swc1 $f12, 4($s0)
+              lw $t0, 8($s0)
+              li $t0, 0x0301
+              mtc0 $t0, $12
+              li $t0, 0x0100
+              mtc0 $t0, $13
+              nop
+              nop
+              li $v0, 10
+              syscall
+        sub1: jr $ra
+              nop
+        sub2: jr $ra
+              nop
+        .ktext 0x80000180
+              mfc0 $k0, $13
+              andi $k1, $k0, 0x7c
+              beq $k1, $zero, irq
+              nop
+              mfc0 $k0, $14
+              addiu $k0, $k0, 4
+              mtc0 $k0, $14
+              eret
+        irq:  mtc0 $zero, $13
+              eret";
+    for (delay_slots, self_modifying_code) in [(false, false), (true, false), (false, true)] {
+        let mut m = load(src, MachineConfig { delay_slots, self_modifying_code, ..MachineConfig::default() });
+        let mut exceptions = Vec::new();
+        let mut steps = 0;
+        while !m.is_halted() {
+            let (p, _) = check_step(&mut m);
+            exceptions.extend(p.and_then(|p| p.exception));
+            steps += 1;
+            assert!(steps < 1000, "the program loops");
+        }
+        assert!(matches!(m.status, Status::Halted(Halt::Exited { .. })), "{:?}", m.status);
+        let mut expected = vec![
+            ExceptionCause::Trap,
+            ExceptionCause::Trap,
+            ExceptionCause::Breakpoint,
+            ExceptionCause::Overflow,
+            ExceptionCause::AddressStore,
+            ExceptionCause::Interrupt,
+        ];
+        if self_modifying_code {
+            expected.retain(|&c| c != ExceptionCause::AddressStore);
+            assert_eq!(m.cpu.reg(S7), 0x22, "the patched word ran");
+        } else {
+            assert_eq!(m.cpu.reg(S7), 0, "the store into .text faulted");
+        }
+        assert_eq!(exceptions, expected, "delay slots {delay_slots}, self-modifying code {self_modifying_code}");
     }
 }
 
