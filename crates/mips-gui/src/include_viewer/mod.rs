@@ -1,171 +1,97 @@
-//! The "Included file" window: a read-only view of a `.include`d source file
-//! (the editor holds only the main file), with line numbers, syntax
-//! highlighting, the current-PC line, breakpoints (click the gutter to toggle
-//! one) and the assembler's errors and warnings for that file.
+//! The "Included file" window (WA §7.2, WN §10, board WinInclude): a
+//! read-only view of a `.include`d source file (the editor holds only the
+//! main file), drawn by the shared include body ([`body::include_body`]):
+//! line numbers, syntax colours from the editor's highlighter, the PC line,
+//! breakpoints (click the gutter to toggle one) and the assembler's errors and
+//! warnings for that file.
+//!
+//! The window is a kit tool window, 700 px wide and resizable, first opened
+//! over the code panel inside the workspace (never over the header, R25). Its
+//! 42 px title bar holds the file name (its path is the tooltip), the
+//! `included · read-only` chip, a file chooser when the program includes more
+//! than one file, the Follow PC checkbox and ✕. A strip under it says when the
+//! file changed on disk since the program was assembled, with a
+//! `Re-assemble F3` chip; a dashed footer says where the PC is.
 //!
 //! It opens when a message, a Text Segment row or a label points into an
 //! included file, and when execution stops in one. Opening it never touches
-//! the loaded program, so the debugging session goes on.
+//! the loaded program, so the debugging session goes on. The file is read
+//! again whenever it changes on disk (checked every second).
 
 pub mod body;
 
+use crate::breakpoint_list::BreakpointBook;
 use crate::dialogs::WindowCtx;
 use crate::files;
-use crate::theme::{Palette, palette};
-use eframe::egui::{self, Color32, FontId, Id, RichText, TextFormat, text::LayoutJob};
-use mips_core::Status;
-use mips_core::assembler::{directive_names, pseudo_mnemonics};
-use mips_core::isa::{Op, registers};
+use crate::theme::palette;
+use crate::wb::menu::{self, MenuItem};
+use crate::wb::table::dashed_rule;
+use crate::wb::text::{self, Weight};
+use crate::wb::window::{self, ToolAnchor, ToolSpec};
+use crate::wb::{Role, TypeRole, banner, button, chip, focus, metrics};
+use body::{Geometry, IncludeBodyCtx, IncludeScroll, include_body};
+use eframe::egui::text::{TextFormat, TextWrapping};
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, CursorIcon, Id, Layout, Pos2, Rect, Sense, Ui, UiBuilder, Vec2, WidgetInfo,
+    WidgetType, pos2, vec2,
+};
 use mips_core::program::{Diagnostic, SourceFile, SourceLoc};
-use std::collections::{HashMap, HashSet};
+use mips_core::{Machine, Status};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// What a piece of a line is, for colouring.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Plain,
-    Comment,
-    String,
-    Number,
-    Register,
-    Instruction,
-    Pseudo,
-    Directive,
-    Label,
-    MacroParam,
+/// Board width of the window (px).
+pub const WIDTH_PX: f32 = 700.0;
+/// Board height of the title bar (px).
+pub const TITLE_H_PX: f32 = 42.0;
+/// Code rows the window shows when it first opens (fewer for a shorter file).
+pub const DEFAULT_ROWS: usize = 14;
+/// Code rows the window keeps when it is made smaller.
+pub const MIN_ROWS: usize = 4;
+/// Where the window first opens, from the workspace's top-left corner
+/// (board: over the code panel at 120, 150 of 1440 × 900).
+pub const OFFSET_PX: Vec2 = vec2(120.0, 94.0);
+
+/// The chip beside the file name.
+pub const READ_ONLY_CHIP: &str = "included · read-only";
+/// The chip's tooltip.
+pub const READ_ONLY_TIP: &str = "The editor holds the main file only. Edit this file in another editor (the simulator \
+                                 notices the change and reassembles on the next Run or Step), or open it with File › \
+                                 Open, which closes the program being debugged.";
+/// The bold lead of the changed-on-disk strip.
+pub const CHANGED_TITLE: &str = "Changed on disk";
+/// The strip's chip.
+pub const REASSEMBLE: &str = "Re-assemble F3";
+/// The Follow PC checkbox and its tooltip.
+pub const FOLLOW_PC: &str = "Follow PC";
+pub const FOLLOW_PC_TIP: &str = "Scroll to the instruction about to execute whenever it is in an included file.";
+
+/// The text of the changed-on-disk strip after its bold lead.
+pub fn changed_text(name: &str) -> String {
+    format!("{name} was edited after assembling — the code below may not match what’s running.")
 }
 
-fn is_ident_start(c: char) -> bool {
-    c.is_ascii_alphabetic() || matches!(c, '_' | '.' | '$')
-}
-
-fn is_ident(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$')
-}
-
-/// End (byte index) of a quoted literal starting at `start`.
-fn quoted_end(line: &str, start: usize, quote: char) -> usize {
-    let mut chars = line[start..].char_indices().skip(1);
-    while let Some((i, c)) = chars.next() {
-        if c == '\\' {
-            chars.next();
-        } else if c == quote {
-            return start + i + c.len_utf8();
+/// The footer (WA §7.2, PLAN D57): where the PC is, then how to edit `name`.
+/// `pc` is the PC's source line while a program runs or is paused.
+pub fn footer_text(name: &str, files: &[SourceFile], file: u16, pc: Option<SourceLoc>) -> String {
+    let edit = format!("the gutter sets breakpoints here too · to edit, open {name} in Write");
+    match pc {
+        Some(loc) if loc.file == file => format!("The PC is on line {} of this file · {edit}", loc.line),
+        Some(loc) => {
+            let pc_file = files.get(usize::from(loc.file)).map_or("the main file", |f| f.name.as_str());
+            format!("The PC is in {pc_file} (line {}), not in this file · {edit}", loc.line)
         }
-    }
-    line.len()
-}
-
-/// Split one line into coloured pieces covering it completely, in order: a
-/// small version of the editor's highlighter (mnemonic, directive, register,
-/// number, string, comment, label definition, macro parameter).
-pub fn highlight_line(line: &str) -> Vec<(std::ops::Range<usize>, Kind)> {
-    let mut out: Vec<(std::ops::Range<usize>, Kind)> = Vec::new();
-    let push = |out: &mut Vec<(std::ops::Range<usize>, Kind)>, r: std::ops::Range<usize>, k: Kind| {
-        if let Some(last) = out.last_mut()
-            && last.1 == k
-            && last.0.end == r.start
-        {
-            last.0.end = r.end;
-            return;
+        None => {
+            let mut chars = edit.chars();
+            chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
         }
-        out.push((r, k));
-    };
-    // Whether the statement's mnemonic has been seen (labels come before it).
-    let mut mnemonic_seen = false;
-    let mut i = 0;
-    while i < line.len() {
-        let c = line[i..].chars().next().unwrap_or(' ');
-        let start = i;
-        if c == '#' {
-            push(&mut out, i..line.len(), Kind::Comment);
-            break;
-        }
-        if c == '"' || c == '\'' {
-            i = quoted_end(line, i, c);
-            push(&mut out, start..i, Kind::String);
-            continue;
-        }
-        let signed_number = (c == '-' || c == '+')
-            && line[i + 1..].starts_with(|d: char| d.is_ascii_digit())
-            && !out.last().is_some_and(|(_, k)| matches!(k, Kind::Number | Kind::Register));
-        if c.is_ascii_digit() || signed_number {
-            i += 1;
-            while i < line.len() && line[i..].starts_with(|d: char| d.is_ascii_alphanumeric() || d == '.') {
-                i += 1;
-            }
-            push(&mut out, start..i, Kind::Number);
-            continue;
-        }
-        if c == '%' && line[i + 1..].starts_with(is_ident_start) {
-            i += 1;
-            while i < line.len() && line[i..].starts_with(is_ident) {
-                i += 1;
-            }
-            push(&mut out, start..i, Kind::MacroParam);
-            continue;
-        }
-        if is_ident_start(c) {
-            while i < line.len() && line[i..].starts_with(is_ident) {
-                i += 1;
-            }
-            let word = &line[start..i];
-            let label_def = !mnemonic_seen && line[i..].trim_start().starts_with(':');
-            let kind = if word.starts_with('$')
-                && (registers::parse_gpr(word).is_some() || registers::parse_fpr(word).is_some())
-            {
-                Kind::Register
-            } else if label_def {
-                Kind::Label
-            } else if !mnemonic_seen {
-                mnemonic_seen = true;
-                let lower = word.to_ascii_lowercase();
-                if lower.starts_with('.') {
-                    if directive_names().contains(&lower.as_str()) { Kind::Directive } else { Kind::Plain }
-                } else if Op::from_mnemonic(word).is_some() {
-                    Kind::Instruction
-                } else if pseudo_mnemonics().contains(&lower.as_str()) {
-                    Kind::Pseudo
-                } else {
-                    Kind::Plain
-                }
-            } else {
-                Kind::Plain
-            };
-            push(&mut out, start..i, kind);
-            if label_def {
-                // The colon belongs to the label.
-                let colon = i + line[i..].find(':').unwrap_or(0) + 1;
-                push(&mut out, i..colon, Kind::Label);
-                i = colon;
-            }
-            continue;
-        }
-        i += c.len_utf8();
-        push(&mut out, start..i, Kind::Plain);
-    }
-    out
-}
-
-fn color(kind: Kind, p: &Palette, plain: Color32) -> Color32 {
-    match kind {
-        Kind::Plain => plain,
-        Kind::Comment => p.syn_comment,
-        Kind::String => p.syn_string,
-        Kind::Number => p.syn_number,
-        Kind::Register => p.syn_register,
-        Kind::Instruction => p.syn_instruction,
-        Kind::Pseudo => p.syn_pseudo,
-        Kind::Directive => p.syn_directive,
-        Kind::Label => p.syn_label,
-        Kind::MacroParam => p.syn_macro,
     }
 }
 
 /// A file's text as read from disk.
 struct Loaded {
-    lines: Vec<String>,
+    text: String,
     modified: Option<SystemTime>,
     error: Option<String>,
     /// `egui` time of the last check for changes on disk.
@@ -181,14 +107,9 @@ fn modified(path: &Path) -> Option<SystemTime> {
 
 fn load(path: &Path, now: f64) -> Loaded {
     match files::read_source(path) {
-        Ok(src) => Loaded {
-            lines: src.text.split('\n').map(str::to_string).collect(),
-            modified: modified(path),
-            error: None,
-            checked_at: now,
-        },
+        Ok(src) => Loaded { text: src.text, modified: modified(path), error: None, checked_at: now },
         Err(e) => Loaded {
-            lines: Vec::new(),
+            text: String::new(),
             modified: None,
             error: Some(format!("Could not read {}: {}.", path.display(), files::describe_io_error(&e))),
             checked_at: now,
@@ -200,14 +121,19 @@ fn load(path: &Path, now: f64) -> Loaded {
 pub struct ViewerCtx<'a> {
     /// The source files of the last assembly (index = `SourceLoc::file`).
     pub files: &'a [SourceFile],
-    /// Where the PC is in the source, if it is at an assembled instruction.
+    /// Where the PC is in the source, if it is at an assembled instruction
+    /// (`None` while no program runs).
     pub pc_loc: Option<SourceLoc>,
-    /// Source lines that have a breakpoint.
-    pub breakpoint_lines: &'a HashSet<SourceLoc>,
+    /// The machine (its program and breakpoints).
+    pub machine: &'a Machine,
+    /// Every breakpoint, also disabled ones and the lines kept while no program is loaded.
+    pub breakpoints: &'a BreakpointBook,
     /// Errors and warnings of the last assembly.
     pub diagnostics: &'a [Diagnostic],
     /// Files changed on disk since the program was assembled.
     pub stale: &'a [PathBuf],
+    /// The workspace between the header and the status bar: the window first opens inside it.
+    pub workspace: Rect,
 }
 
 /// Something the user did in the window.
@@ -230,12 +156,29 @@ pub struct IncludeViewer {
     pub follow_pc: bool,
     last_pc: Option<SourceLoc>,
     loaded: HashMap<PathBuf, Loaded>,
+    /// Scroll and caret of each file shown.
+    scrolls: HashMap<u16, IncludeScroll>,
 }
 
 impl Default for IncludeViewer {
     fn default() -> Self {
-        Self { open: false, file: 1, scroll_to: None, follow_pc: true, last_pc: None, loaded: HashMap::new() }
+        Self {
+            open: false,
+            file: 1,
+            scroll_to: None,
+            follow_pc: true,
+            last_pc: None,
+            loaded: HashMap::new(),
+            scrolls: HashMap::new(),
+        }
     }
+}
+
+/// The window's first position: over the code panel, inside the workspace.
+pub fn first_position(workspace: Rect, s: f32) -> Pos2 {
+    let pos = workspace.left_top() + OFFSET_PX * s;
+    pos2(pos.x.min(workspace.right() - 200.0).max(workspace.left()), pos.y.min(workspace.bottom() - 120.0))
+        .max(workspace.left_top())
 }
 
 impl IncludeViewer {
@@ -251,10 +194,10 @@ impl IncludeViewer {
         self.loaded.clear();
     }
 
-    /// The text of the file shown, as lines (for tests).
+    /// The text of the file at `path` as read (for tests).
     #[cfg(test)]
-    pub fn lines(&self, path: &Path) -> Option<&[String]> {
-        self.loaded.get(path).map(|l| l.lines.as_slice())
+    pub fn text(&self, path: &Path) -> Option<&str> {
+        self.loaded.get(path).map(|l| l.text.as_str())
     }
 
     /// Draw the window while open (PLAN §3 C15); returns what the user did.
@@ -265,19 +208,17 @@ impl IncludeViewer {
             return Vec::new();
         }
         let machine = &*wcx.machine;
-        let breakpoint_lines: HashSet<SourceLoc> = match &machine.program {
-            Some(p) => machine.breakpoints.iter().filter_map(|&a| p.text_at(a)).map(|e| e.loc).collect(),
-            None => HashSet::new(),
-        };
         let stale = wcx.doc.changed_includes();
         let pc_loc = if machine.status == Status::Idle { None } else { machine.source_loc_at_pc() };
         let files = wcx.doc.last_build.as_ref().map_or(&[][..], |b| b.files.as_slice());
         let cx = ViewerCtx {
             files,
             pc_loc,
-            breakpoint_lines: &breakpoint_lines,
+            machine,
+            breakpoints: wcx.breakpoints,
             diagnostics: &wcx.doc.diagnostics,
             stale: &stale,
+            workspace: wcx.workspace,
         };
         self.draw(ctx, &cx)
     }
@@ -308,7 +249,8 @@ impl IncludeViewer {
             }
             self.last_pc = cx.pc_loc;
         }
-        let file = &cx.files[self.file as usize];
+        let file_idx = self.file;
+        let file = &cx.files[file_idx as usize];
         let now = ctx.input(|i| i.time);
         if let Some(path) = &file.path {
             let reload = match self.loaded.get(path) {
@@ -323,218 +265,228 @@ impl IncludeViewer {
                 l.checked_at = now;
             }
         }
+
+        let s = metrics::metrics_ctx(ctx).s;
         let mut open = self.open;
-        let title = format!("Included file: {}", file.name);
-        egui::Window::new(title)
-            .id(Id::new("mips-include-viewer"))
-            .open(&mut open)
-            .resizable(true)
-            .default_width(560.0)
-            .default_height(420.0)
-            .show(ctx, |ui| {
-                let p = palette(ui);
-                ui.horizontal_wrapped(|ui| {
-                    if included.len() > 1 {
-                        egui::ComboBox::from_id_salt("mips-include-file").selected_text(file.name.clone()).show_ui(
-                            ui,
-                            |ui| {
-                                for (i, f) in &included {
-                                    ui.selectable_value(&mut self.file, *i, f.name.clone());
-                                }
-                            },
-                        );
-                    }
-                    ui.checkbox(&mut self.follow_pc, "Follow PC").on_hover_text(
-                        "Scroll to the instruction about to execute whenever it is in an included file.",
-                    );
-                    ui.label(RichText::new("read-only").weak()).on_hover_text(
-                        "The editor holds the main file only. Edit this file in another editor (the simulator \
-                         notices the change and reassembles on the next Run or Step), or open it with File › \
-                         Open, which closes the program being debugged.",
-                    );
-                });
-                if let Some(path) = &file.path {
-                    ui.label(RichText::new(path.display().to_string()).weak().small());
-                    if cx.stale.iter().any(|s| s == path) {
-                        ui.label(
-                            RichText::new(
-                                "This file changed on disk since the program was assembled: press F3 (or Run / \
-                                 Step) to assemble it again.",
-                            )
-                            .color(p.warning),
-                        );
-                    }
-                }
-                ui.separator();
-                let Some(loaded) = file.path.as_ref().and_then(|path| self.loaded.get(path)) else {
-                    ui.label(RichText::new("The file's location is unknown.").color(p.error));
-                    return;
-                };
-                if let Some(e) = &loaded.error {
-                    ui.label(RichText::new(e).color(p.error));
-                    return;
-                }
-                let scroll_to = self.scroll_to.take();
-                if let Some(ev) = self.lines_view(ui, cx, &loaded.lines, scroll_to, &p) {
-                    events.push(ev);
-                }
+        let mut follow = self.follow_pc;
+        let mut chosen = file_idx;
+        let spec = ToolSpec {
+            id: Id::new("mips-include-viewer"),
+            title: "",
+            subtitle: None,
+            width: WIDTH_PX,
+            anchor: ToolAnchor::At(first_position(cx.workspace, s)),
+            resizable: true,
+            title_h: TITLE_H_PX,
+        };
+        let scroll_to = self.scroll_to.take();
+        let loaded = file.path.as_ref().and_then(|path| self.loaded.get(path));
+        let scroll = self.scrolls.entry(file_idx).or_default();
+        let stale = file.path.as_ref().is_some_and(|path| cx.stale.iter().any(|s| s == path));
+        let title = |ui: &mut Ui| {
+            button::checkbox16(ui, &mut follow, FOLLOW_PC).on_hover_text(FOLLOW_PC_TIP);
+            let rest = ui.available_rect_before_wrap();
+            ui.scope_builder(UiBuilder::new().max_rect(rest).layout(Layout::left_to_right(Align::Center)), |ui| {
+                title_left(ui, file, &included, &mut chosen);
             });
+        };
+        window::tool_window(ctx, &mut open, spec, title, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            if stale && changed_strip(ui, &file.name) {
+                events.push(ViewerEvent::Assemble);
+            }
+            let pc = cx.pc_loc;
+            let footer = footer_text(&file.name, cx.files, file_idx, pc);
+            match loaded {
+                None => error_notice(ui, "The file's location is unknown."),
+                Some(Loaded { error: Some(e), .. }) => error_notice(ui, e),
+                Some(Loaded { text, .. }) => {
+                    let g = Geometry::of(ui);
+                    let rows = text.split('\n').count();
+                    let footer_h = footer_height(ui, &footer);
+                    let sized_id = Id::new("mips-include-viewer").with("sized");
+                    let sized = ui.data(|d| d.get_temp::<bool>(sized_id)).unwrap_or(false);
+                    let code_h = if sized {
+                        (ui.available_height() - footer_h).max(g.height(rows.min(MIN_ROWS)))
+                    } else {
+                        // Fit the workspace, below the title bar, strip and footer.
+                        let room = cx.workspace.height() - OFFSET_PX.y * s - 160.0 * s;
+                        let fit = (room / g.row_h).floor().max(MIN_ROWS as f32) as usize;
+                        g.height(rows.min(DEFAULT_ROWS).min(fit))
+                    };
+                    ui.data_mut(|d| d.insert_temp(sized_id, true));
+                    let width = ui.available_width();
+                    let body_cx = IncludeBodyCtx {
+                        file: file_idx,
+                        name: &file.name,
+                        text,
+                        diags: cx.diagnostics,
+                        breakpoints: cx.breakpoints,
+                        machine: cx.machine,
+                        pc_line: pc.filter(|l| l.file == file_idx).map(|l| l.line),
+                        scroll_to,
+                        highlights: &[],
+                        current: None,
+                        scroll,
+                    };
+                    let inner = ui.allocate_ui_with_layout(vec2(width, code_h), Layout::top_down(Align::Min), |ui| {
+                        ui.set_min_size(vec2(width, code_h));
+                        include_body(ui, body_cx)
+                    });
+                    events.extend(inner.inner);
+                }
+            }
+            footer_row(ui, &footer);
+        });
         self.open = open;
+        self.follow_pc = follow;
+        if chosen != file_idx {
+            self.file = chosen;
+        }
         events
     }
+}
 
-    fn lines_view(
-        &self,
-        ui: &mut egui::Ui,
-        cx: &ViewerCtx,
-        lines: &[String],
-        scroll_to: Option<u32>,
-        p: &Palette,
-    ) -> Option<ViewerEvent> {
-        let font = egui::TextStyle::Monospace.resolve(ui.style());
-        let row_height = ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
-        let digits = lines.len().max(1).to_string().len();
-        let file = self.file;
-        let pc_line = cx.pc_loc.filter(|l| l.file == file).map(|l| l.line);
-        let diags: HashMap<u32, &Diagnostic> =
-            cx.diagnostics.iter().filter(|d| d.loc.file == file).map(|d| (d.loc.line, d)).collect();
-        let mut area = egui::ScrollArea::both().auto_shrink([false, false]);
-        if let Some(line) = scroll_to {
-            let avail = ui.available_height();
-            let target = ((line.saturating_sub(1)) as f32 * row_height - avail / 3.0).max(0.0);
-            area = area.vertical_scroll_offset(target);
-        }
-        let mut event = None;
-        let plain = ui.visuals().text_color();
-        area.show_rows(ui, row_height, lines.len(), |ui, range| {
-            for idx in range {
-                let line_no = idx as u32 + 1;
-                let loc = SourceLoc::new(file, line_no);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    // Gutter: breakpoint dot (click to toggle), line number, PC arrow.
-                    let has_bp = cx.breakpoint_lines.contains(&loc);
-                    let (dot, sense) = ui.allocate_exact_size(egui::vec2(row_height, row_height), egui::Sense::click());
-                    if has_bp {
-                        ui.painter().circle_filled(dot.center(), row_height * 0.3, p.breakpoint);
-                    } else if sense.hovered() {
-                        ui.painter().circle_stroke(dot.center(), row_height * 0.3, (1.0, p.breakpoint));
-                    }
-                    if sense.on_hover_text("Click to set or remove a breakpoint on this line.").clicked() {
-                        event = Some(ViewerEvent::ToggleBreakpoint(loc));
-                    }
-                    let number = format!("{line_no:>digits$}");
-                    let diag = diags.get(&line_no);
-                    let num_color = match diag {
-                        Some(d) if d.is_error() => p.error,
-                        Some(_) => p.warning,
-                        None => p.muted,
-                    };
-                    let num = ui.label(RichText::new(number).monospace().color(num_color));
-                    if let Some(d) = diag {
-                        num.on_hover_text(&d.message);
-                    }
-                    let is_pc = pc_line == Some(line_no);
-                    ui.label(
-                        RichText::new(if is_pc { crate::toolbar::icons::RUN } else { " " })
-                            .monospace()
-                            .color(p.pc_marker),
-                    );
-                    let mut job = LayoutJob::default();
-                    let text = &lines[idx];
-                    for (r, kind) in highlight_line(text) {
-                        let mut format = TextFormat::simple(font.clone(), color(kind, p, plain));
-                        if is_pc {
-                            format.background = p.current_line_bg;
-                        }
-                        job.append(&text[r], 0.0, format);
-                    }
-                    if job.sections.is_empty() {
-                        job.append("", 0.0, TextFormat::simple(FontId::monospace(font.size), plain));
-                    }
-                    ui.add(egui::Label::new(job).extend());
-                });
+/// The left of the title bar: the file name (its path as the tooltip), the
+/// read-only chip and, with more than one included file, the file chooser.
+fn title_left(ui: &mut Ui, file: &SourceFile, included: &[(u16, &SourceFile)], chosen: &mut u16) {
+    let p = palette(ui);
+    let s = metrics(ui).s;
+    ui.spacing_mut().item_spacing.x = 10.0 * s;
+    let chip_text = TextFormat { font_id: text::font(ui, TypeRole::Ui), color: p.muted, ..Default::default() };
+    let chip_laid = text::layout_glyphs(ui.ctx(), &[(READ_ONLY_CHIP, chip_text)], TextWrapping::no_max_width());
+    let chip_size = chip_laid.size() + 2.0 * vec2(8.0, 1.0) * s;
+    let chooser_w = if included.len() > 1 { 160.0 * s } else { 0.0 };
+    let room = (ui.available_width() - chip_size.x - chooser_w - 20.0 * s).max(24.0);
+    let name_format = TextFormat {
+        font_id: text::font_weighted(ui, TypeRole::DialogTitle, Weight::Bold),
+        color: p.ink,
+        ..Default::default()
+    };
+    let name = text::layout_glyphs(ui.ctx(), &[(&file.name, name_format)], TextWrapping::truncate_at_width(room));
+    let (rect, response) = ui.allocate_exact_size(name.size(), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &file.name));
+    name.paint(ui.painter(), rect.min, p.ink);
+    if let Some(path) = &file.path {
+        response.on_hover_text(path.display().to_string());
+    }
+    let (rect, response) = ui.allocate_exact_size(chip_size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, READ_ONLY_CHIP));
+    ui.painter().rect_filled(rect, CornerRadius::same(p.btn_radius), p.raised);
+    chip_laid.paint(ui.painter(), rect.center() - chip_laid.size() / 2.0, p.muted);
+    response.on_hover_text(READ_ONLY_TIP);
+    if included.len() > 1 {
+        chip::dropdown_chip(ui, "mips-include-file", &file.name, |ui| {
+            for (i, f) in included {
+                if menu::item(ui, MenuItem::new(&f.name).check(*i == *chosen)).clicked() {
+                    *chosen = *i;
+                }
             }
         });
-        event
+    }
+}
+
+/// The Re-assemble chip's fill and text (hovered or not): `primary_bg` /
+/// `primary_fg`, inverted to the strip's ink on its fill where `primary_bg`
+/// is the strip's own fill (Phosphor), so the chip stays a chip.
+pub fn reassemble_chip_colors(p: &crate::theme::Palette, hovered: bool) -> (Color32, Color32) {
+    let strip = Role::Hi.colors(p);
+    let (fill, text) = if p.primary_bg == strip.bg { (strip.ink, strip.bg) } else { (p.primary_bg, p.primary_fg) };
+    (if hovered { fill.gamma_multiply(0.9) } else { fill }, text)
+}
+
+/// The changed-on-disk strip: `hi_bg`, a 1 px `label` rule below, padding
+/// 8 × 14, Body text in `hi_ink` with a bold lead, and the `Re-assemble F3`
+/// chip at the right. Returns whether the chip was clicked.
+fn changed_strip(ui: &mut Ui, name: &str) -> bool {
+    let p = palette(ui);
+    let s = metrics(ui).s;
+    let c = Role::Hi.colors(&p);
+    let pad = vec2(14.0, 8.0) * s;
+    let gap = 10.0 * s;
+    let width = ui.available_width();
+    let fmt = |weight: Weight, color: Color32| TextFormat {
+        font_id: text::font_weighted(ui, TypeRole::Body, weight),
+        color,
+        ..Default::default()
+    };
+    let lead =
+        text::layout_glyphs(ui.ctx(), &[(CHANGED_TITLE, fmt(Weight::Bold, c.ink))], TextWrapping::no_max_width());
+    let chip_fg = reassemble_chip_colors(&p, false).1;
+    let chip =
+        text::layout_glyphs(ui.ctx(), &[(REASSEMBLE, fmt(Weight::SemiBold, chip_fg))], TextWrapping::no_max_width());
+    let chip_size = chip.size() + 2.0 * vec2(8.0, 2.0) * s;
+    let room = (width - 2.0 * pad.x - lead.size().x - chip_size.x - 2.0 * gap).max(40.0);
+    let body = text::layout_glyphs(
+        ui.ctx(),
+        &[(&changed_text(name), fmt(Weight::Regular, c.ink))],
+        TextWrapping::wrap_at_width(room),
+    );
+    let inner_h = lead.size().y.max(body.size().y).max(chip_size.y);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, inner_h + 2.0 * pad.y), Sense::hover());
+    let chip_rect =
+        Rect::from_min_size(pos2(rect.right() - pad.x - chip_size.x, rect.center().y - chip_size.y / 2.0), chip_size);
+    let response = ui
+        .interact(chip_rect, ui.id().with("mips-include-reassemble"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text("Assemble the program again with the file as it is now.");
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, REASSEMBLE));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect_filled(rect, 0.0, c.bg);
+        painter.hline(rect.x_range(), rect.bottom() - 0.5, egui::Stroke::new(1.0, c.line));
+        let top = rect.top() + pad.y;
+        lead.paint(painter, pos2(rect.left() + pad.x, top + (inner_h - lead.size().y) / 2.0), c.ink);
+        let x = rect.left() + pad.x + lead.size().x + gap;
+        body.paint(painter, pos2(x, top + (inner_h - body.size().y) / 2.0), c.ink);
+        let (fill, fg) = reassemble_chip_colors(&p, response.hovered());
+        painter.rect_filled(chip_rect, CornerRadius::same(p.btn_radius), fill);
+        chip.paint(painter, chip_rect.center() - chip.size() / 2.0, fg);
+        focus::ring(ui, &response);
+    }
+    response.clicked()
+}
+
+/// An error inside the body (the file cannot be read, or its path is unknown).
+fn error_notice(ui: &mut Ui, message: &str) {
+    let s = metrics(ui).s;
+    let width = ui.available_width();
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_size(ui.cursor().min + vec2(14.0, 10.0) * s, vec2(width - 28.0 * s, 200.0)))
+            .layout(Layout::top_down(Align::Min)),
+        |ui| {
+            banner::notice(ui, Role::Error, None, message);
+        },
+    );
+    ui.add_space(10.0 * s);
+}
+
+/// The footer's text, laid out for `ui`'s width.
+fn footer_laid(ui: &Ui, footer: &str) -> text::GlyphText {
+    let p = palette(ui);
+    let s = metrics(ui).s;
+    let format = TextFormat { font_id: text::font(ui, TypeRole::Ui), color: p.muted, ..Default::default() };
+    let width = (ui.available_width() - 28.0 * s).max(40.0);
+    text::layout_glyphs(ui.ctx(), &[(footer, format)], TextWrapping::wrap_at_width(width))
+}
+
+fn footer_height(ui: &Ui, footer: &str) -> f32 {
+    footer_laid(ui, footer).size().y + 16.0 * metrics(ui).s + 1.0
+}
+
+/// The footer: a dashed `dashed` rule, padding 8 × 14, Ui text in `muted`.
+fn footer_row(ui: &mut Ui, footer: &str) {
+    let p = palette(ui);
+    let s = metrics(ui).s;
+    let laid = footer_laid(ui, footer);
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, laid.size().y + 16.0 * s + 1.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        dashed_rule(ui.painter(), rect.top() + 0.5, rect.x_range(), p.dashed);
+        laid.paint(ui.painter(), pos2(rect.left() + 14.0 * s, rect.top() + 1.0 + 8.0 * s), p.muted);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn kinds(line: &str) -> Vec<(String, Kind)> {
-        highlight_line(line)
-            .into_iter()
-            .filter(|(r, _)| !line[r.clone()].trim().is_empty())
-            .map(|(r, k)| (line[r].trim().to_string(), k))
-            .collect()
-    }
-
-    #[test]
-    fn lines_are_coloured_like_the_editor() {
-        let k = kinds("helper: li $v0, 4   # print");
-        assert_eq!(k[0], ("helper:".to_string(), Kind::Label));
-        assert_eq!(k[1], ("li".to_string(), Kind::Pseudo));
-        assert_eq!(k[2], ("$v0".to_string(), Kind::Register));
-        assert_eq!(k[4], ("4".to_string(), Kind::Number));
-        assert_eq!(k.last().unwrap(), &("# print".to_string(), Kind::Comment));
-        let k = kinds("  lw $t0, -4($sp)");
-        assert_eq!(k[0].1, Kind::Instruction);
-        assert!(k.contains(&("-4".to_string(), Kind::Number)));
-        let k = kinds("msg: .asciiz \"a # b\"");
-        assert_eq!(k[1], (".asciiz".to_string(), Kind::Directive));
-        assert_eq!(k[2], ("\"a # b\"".to_string(), Kind::String), "a # in a string is not a comment");
-        assert_eq!(kinds("move $a0, %x")[3], ("%x".to_string(), Kind::MacroParam));
-        // Every byte is covered, in order.
-        for line in ["", "  ", "a: b: nop", "li $t0, 'é'", "\"unterminated", "x-1", "\t.word 1,2"] {
-            let mut pos = 0;
-            for (r, _) in highlight_line(line) {
-                assert_eq!(r.start, pos, "{line:?}");
-                pos = r.end;
-            }
-            assert_eq!(pos, line.len(), "{line:?}");
-        }
-    }
-
-    #[test]
-    fn the_window_shows_an_included_file_and_follows_the_pc() {
-        let dir = std::env::temp_dir().join(format!("mips-gui-viewer-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let lib = dir.join("lib.asm");
-        std::fs::write(&lib, "# helpers\nhelper: jr $ra\n").unwrap();
-        let files = vec![
-            SourceFile { name: "main.asm".into(), path: Some(dir.join("main.asm")) },
-            SourceFile { name: "lib.asm".into(), path: Some(lib.clone()) },
-        ];
-        let bps: HashSet<SourceLoc> = [SourceLoc::new(1, 2)].into();
-        let mut viewer = IncludeViewer::default();
-        let ctx = egui::Context::default();
-        let frame = |viewer: &mut IncludeViewer, pc: Option<SourceLoc>| {
-            let cx = ViewerCtx { files: &files, pc_loc: pc, breakpoint_lines: &bps, diagnostics: &[], stale: &[] };
-            let mut events = Vec::new();
-            let mut out = ctx.run_ui(egui::RawInput::default(), |_| events = viewer.draw(&ctx, &cx));
-            out.textures_delta.clear();
-            events
-        };
-        assert!(frame(&mut viewer, None).is_empty(), "closed: nothing drawn");
-        viewer.open_at(SourceLoc::new(1, 2));
-        frame(&mut viewer, None);
-        assert_eq!(viewer.lines(&lib).map(<[String]>::len), Some(3));
-        assert!(viewer.open);
-        // The PC moving into the file is followed.
-        viewer.file = 1;
-        frame(&mut viewer, Some(SourceLoc::new(1, 2)));
-        assert_eq!(viewer.last_pc, Some(SourceLoc::new(1, 2)));
-        // Without included files there is nothing to show.
-        let only_main = &files[..1];
-        let cx = ViewerCtx { files: only_main, pc_loc: None, breakpoint_lines: &bps, diagnostics: &[], stale: &[] };
-        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {
-            viewer.draw(&ctx, &cx);
-        });
-        out.textures_delta.clear();
-        assert!(!viewer.open);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-}
+mod tests;
