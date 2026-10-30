@@ -27,10 +27,9 @@ pub struct CodeViewPanel {
     listing: TextSegmentPanel,
     /// The source line of the selected row.
     selected: Option<SourceLoc>,
-    /// A line [`select_loc`](Self::select_loc) asked to reveal, the next time the view draws.
+    /// A line [`select_loc`](Self::select_loc) asked to reveal, the next time the
+    /// view draws with a program.
     reveal: Option<SourceLoc>,
-    /// The Listing's own selection when last drawn, to notice the user's clicks.
-    seen: Option<u32>,
     /// The program last drawn (to map addresses to lines and back).
     program: Option<Arc<Program>>,
 }
@@ -48,7 +47,9 @@ impl CodeViewPanel {
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut PanelCtx) {
         self.follow_program(cx.machine.program.clone());
-        if let Some(loc) = self.reveal.take()
+        // A reveal waits for a program to show it in.
+        if self.program.is_some()
+            && let Some(loc) = self.reveal.take()
             && let Some(addr) = self.address_of(loc)
         {
             // Scroll to the row and tint it (the Listing's reveal).
@@ -57,13 +58,15 @@ impl CodeViewPanel {
         // Leave the bottom inset free (the Compact console drawer covers it).
         let mut rect = ui.available_rect_before_wrap();
         rect.max.y = (rect.max.y - cx.chrome.bottom_inset.max(0.0)).max(rect.min.y);
+        // Every selection the user makes in the Listing (click, arrow keys,
+        // go-to box) is sent to the Inspector through `nav.inspect_addr`; that
+        // is how a click is noticed, also on the row the Listing already has
+        // selected (after `select_loc` chose another line).
+        let pending = cx.nav.inspect_addr.take();
         ui.scope_builder(UiBuilder::new().max_rect(rect).id_salt("code_view"), |ui| self.listing.ui(ui, cx));
-        let clicked = self.listing.selected();
-        if clicked != self.seen {
-            self.seen = clicked;
-            if let Some(addr) = clicked {
-                self.selected = self.line_of(addr);
-            }
+        match cx.nav.inspect_addr {
+            Some(addr) => self.selected = self.line_of(addr),
+            None => cx.nav.inspect_addr = pending,
         }
     }
 
@@ -154,6 +157,53 @@ mod hooks_tests {
         h.frames(1, draw(&mut panel));
         assert_eq!(panel.selected_loc(), Some(entry.loc));
         assert_eq!(h.nav.inspect_addr, Some(entry.addr), "the click inspects the row, as in the Listing");
+    }
+
+    #[test]
+    fn clicking_the_listings_row_again_after_select_loc_selects_it() {
+        let program = sample_program();
+        let (clicked, chosen) = (program.text[3].clone(), program.text[5].clone());
+        let mut h = Harness::new(loaded_machine(program));
+        let mut panel = CodeViewPanel::new();
+        h.frames(2, draw(&mut panel));
+        h.click_text(&format!("{:#010x}", clicked.addr), false, draw(&mut panel));
+        h.frames(1, draw(&mut panel));
+        assert_eq!(panel.selected_loc(), Some(clicked.loc));
+        h.nav.inspect_addr = None;
+        panel.select_loc(Some(chosen.loc));
+        h.frames(1, draw(&mut panel));
+        assert_eq!(panel.selected_loc(), Some(chosen.loc));
+        assert_eq!(h.nav.inspect_addr, None, "a programmatic selection does not inspect");
+        // The Listing still has the first row selected; clicking it again selects its line.
+        h.click_text(&format!("{:#010x}", clicked.addr), false, draw(&mut panel));
+        h.frames(1, draw(&mut panel));
+        assert_eq!(panel.selected_loc(), Some(clicked.loc));
+    }
+
+    #[test]
+    fn a_pending_inspection_passes_through_untouched() {
+        let program = sample_program();
+        let addr = program.text[2].addr;
+        let mut h = Harness::new(loaded_machine(program));
+        let mut panel = CodeViewPanel::new();
+        h.nav.inspect_addr = Some(addr);
+        h.frames(1, draw(&mut panel));
+        assert_eq!(h.nav.inspect_addr, Some(addr), "left for the Inspector");
+        assert_eq!(panel.selected_loc(), None, "not a selection made here");
+    }
+
+    #[test]
+    fn a_reveal_waits_for_a_program() {
+        let program = sample_program();
+        let entry = program.text[5].clone();
+        let mut h = Harness::new(mips_core::Machine::new(mips_core::MachineConfig::default()));
+        let mut panel = CodeViewPanel::new();
+        panel.select_loc(Some(entry.loc));
+        h.frames(1, draw(&mut panel));
+        assert_eq!(panel.reveal, Some(entry.loc), "nothing to reveal it in yet");
+        h.machine = loaded_machine(program);
+        h.frames(1, draw(&mut panel));
+        assert_eq!((panel.reveal, panel.selected_loc()), (None, Some(entry.loc)));
     }
 
     #[test]

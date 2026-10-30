@@ -117,27 +117,29 @@ fn primary(phase: &Phase) -> Primary {
 /// Enablement follows the `UiState` rules (`can_step_back`, `can_step`,
 /// `can_step_over`, `can_reset`). Back is also enabled while the program
 /// waits for input with something to undo (board `input`): the shell keeps
-/// its run active during the wait, and Back stops it first.
+/// its run active during the wait, and Back stops it first. For the same
+/// reason the disabled tips during a wait give the waiting program's reasons
+/// ("waiting for input"), not a running one's ("Pause the program (F6)").
 pub fn run_controls(ui: &UiState, sit: &RunSituation, speed: u32, breakpoints: usize) -> RunControls {
     let waiting = matches!(sit.phase, Phase::Waiting(_));
     let back_on = ui.can_step_back() || (waiting && ui.can_undo);
-    // While a run waits for input, Back is off only for the reasons of a paused program.
-    let back_ui = UiState { running: ui.running && !waiting, ..ui.clone() };
-    let back_note = if back_ui.running {
+    // While a run waits for input, the controls are off only for the reasons of a waiting program.
+    let why = UiState { running: ui.running && !waiting, waiting: ui.waiting || waiting, ..ui.clone() };
+    let back_note = if why.running {
         ""
     } else if !ui.history_enabled {
         BACK_HISTORY_OFF_NOTE
     } else {
         BACK_NOTHING_NOTE
     };
-    let step_why = ui.step_disabled_reason();
+    let step_why = why.step_disabled_reason();
     RunControls {
         back: ctl(
             "◀ Back",
             "F8",
             back_on,
             "Step Back (F8): undo the last instruction, restoring registers, memory and output.",
-            (back_ui.step_back_disabled_reason(), back_note),
+            (why.step_back_disabled_reason(), back_note),
             Action::StepBack,
         ),
         step: ctl(
@@ -400,6 +402,12 @@ mod tests {
             c.back.disabled_tip,
             Some(("Nothing to undo yet: no instruction has been executed.".into(), BACK_NOTHING_NOTE.into()))
         );
+        // Step, Over and Out name the wait, not a run to pause (pausing would not enable them).
+        let input = "The program is waiting for input: type it in the Console (or answer the dialog).";
+        for ctl in [&c.step, &c.over, &c.out] {
+            assert_eq!(ctl.disabled_tip, Some((input.into(), String::new())), "{}", ctl.label);
+        }
+        assert!(c.reset.enabled && c.reset.disabled_tip.is_none());
     }
 
     /// Every non-ASCII character of these labels is either in the fonts or
