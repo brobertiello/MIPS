@@ -2866,6 +2866,20 @@ here with the final state.
 | R52 | No right-click in the frozen Shot API; context menus are covered by `ui_tests` (declined change). |
 | R53 | **SWEEP** (wave 11): `StackModel::frame_reads`, `Row::value`, `BinaryView::model` become private or `pub(crate)` if still unused outside their package. |
 
+### 9.6 Orchestrator rulings after wave 6
+
+| # | Ruling |
+|---|---|
+| R54 | **Write-back bracket** (R-MACHINE): the boards win; **POLISH-RUN** starts the bracket at 30 % of the Regs box width (RC §7.1 is amended). POLISH-RUN also enforces the 120 px minimum box width in the popped-out Machine window. |
+| R55 | **Failed sub-lines**: the Report keeps "· nothing was loaded" (WA §5.4.1) and the Listing keeps "· nothing was loaded into memory" (D18); both are verbatim from their specs. |
+| R56 | **Report outcome**: the spec's outcome rule wins over the edge board (a build with warnings shows the warnings outcome). |
+| R57 | **INTEGRATION** (wave 9): the shell sets `nav.open_messages_popover` when a toast's Open Messages is clicked in Write, and routes `GotoSource` with file ≠ 0 in Write to `nav.editor_line`. Messages push sites pass sources and labels (`push_from` / `push_entry`) and call `log.reveal(index)` for runtime errors and Step Over/Out results; the stuck diagnostic is kind Error with label "Exception". |
+| R58 | **WORKBENCH** (wave 7), besides R46: the inactive Messages tab title turns `error` when the log holds an error; the Compact slot calls `Panels::machine_strip` (it draws its own background and dashed rule); the 1280 px top dock height is reduced to the boards' value; tab labels keep their padding from the dock's right border (the Assemble "Encoding" tab touches it). |
+| R59 | **POLISH-SHELL** (wave 10) may edit `menus.rs`, `header.rs`, `status_bar*`, `run_controls.rs` and `settings_ui.rs` labels: `menus::tab_description(Tab::Symbols)` no longer says "current value"; Back / Step Over / Step Out labels everywhere reuse `menus::{BACK_LABEL, STEP_OVER_LABEL, STEP_OUT_LABEL}`; the app menu at 960 px must not cut labels with "…" (narrower columns or wrap to fewer columns). |
+| R60 | **POLISH-KIT**, besides R49: remove the stale `KNOWN_ELSEWHERE` entry (Phosphor, "labels", changed); `wb::menu::item` gives hovered greyed rows the `field` fill; add a painted ⇧ (U+21E7) icon. |
+| R61 | **POLISH-WRITE**, besides R50: the caret-line tint stays visible while focus is in the find or go-to field; painted ↓/↑ in the Memory layout as on the board; the Mono location-link underline sits at the board's offset; the Labels footer's trailing ◆ must not wrap onto its own line. |
+| R62 | **SWEEP**: `search::find_all` (tests only) and `search::replace_all` (unused) are removed or made `#[cfg(test)]`; the `messages.rs` test-only pub helpers (`KindTone`, `RowFill`, `tone_color`, `kind_tone`, `one_line`, `LIVE`) become `pub(crate)` or private. |
+
 ---
 
 ## 10. Review resolution (PLAN-critique.md → revision 2)
