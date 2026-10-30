@@ -736,3 +736,47 @@ fn failure_returns_warnings_too() {
 fn messages_helper_counts_only_errors() {
     assert_eq!(messages(".ent x\nfoo $t0").len(), 1);
 }
+
+#[test]
+fn the_report_keeps_symbols_and_data_items_on_failure() {
+    use crate::assembler::{AsmOptions, assemble_report};
+    use crate::layout::{DATA_BASE, TEXT_BASE};
+    use crate::program::DataKind;
+
+    let src = ".data
+nums:   .word 1, 2, 3
+msg:    .asciiz \"hi\"
+        .text
+        .globl main
+main:   la   $t0, nums
+        j    nowhere
+done:   li   $v0, 10
+        syscall";
+    let report = assemble_report(src, &AsmOptions::default());
+    assert!(report.program.is_none());
+    assert_eq!(report.diagnostics.iter().filter(|d| d.is_error()).count(), 1, "{:#?}", report.diagnostics);
+    assert!(report.diagnostics[0].message.contains("nowhere"), "{:#?}", report.diagnostics);
+    // Every other label is still reported, with its address.
+    let addr = |name: &str| report.symbols.iter().find(|s| s.name == name).map(|s| s.addr);
+    assert_eq!(addr("nums"), Some(DATA_BASE));
+    assert_eq!(addr("msg"), Some(DATA_BASE + 12));
+    assert_eq!(addr("main"), Some(TEXT_BASE));
+    assert_eq!(addr("done"), Some(TEXT_BASE + 12), "la is two words, j one");
+    assert_eq!(addr("nowhere"), None);
+    assert!(report.symbols.iter().find(|s| s.name == "main").is_some_and(|s| s.global));
+    let items: Vec<(u32, DataKind, u32)> = report.data_items.iter().map(|d| (d.addr, d.kind, d.size)).collect();
+    assert_eq!(items, [(DATA_BASE, DataKind::Word, 12), (DATA_BASE + 12, DataKind::Asciiz, 3)]);
+    assert_eq!(report.data_items[0].labels, ["nums"]);
+
+    // On success the report carries the program's own lists.
+    let report = assemble_report(&src.replace("nowhere", "done"), &AsmOptions::default());
+    let program = report.program.as_ref().expect("assembles");
+    assert_eq!(report.symbols, program.symbols);
+    assert_eq!(report.data_items, program.data_items);
+    assert_eq!(report.symbols.len(), 4);
+    assert_eq!(report.data_items.len(), 2);
+
+    // A failure before any label is placed reports empty lists.
+    let report = assemble_report("addd $t0, $t1, $t2", &AsmOptions::default());
+    assert!(report.program.is_none() && report.symbols.is_empty() && report.data_items.is_empty());
+}
