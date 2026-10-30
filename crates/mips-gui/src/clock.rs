@@ -6,9 +6,8 @@
 //! with [`local_offset`] and return `None` when it is unknown; callers then
 //! fall back to [`ago`], which needs no time zone.
 //!
-//! [`local_offset`] is the one place that reads the OS time zone. PLAN D2 puts
-//! `chrono` (features `clock`, `std`) behind it; until that dependency is in
-//! the workspace the offset is unknown and every local function returns `None`.
+//! [`local_offset`] is the one place that reads the OS time zone, through
+//! `chrono` (features `clock`, `std`; PLAN D2).
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -17,13 +16,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub struct Offset(pub i32);
 
 /// The local time zone's offset at `t`, or `None` when it is unknown.
-///
-/// No time-zone source is linked yet (PLAN D2 names `chrono`), so this is
-/// always `None`; with chrono it becomes
-/// `Some(Offset(chrono::Local.offset_from_utc_datetime(&utc).local_minus_utc()))`.
 pub fn local_offset(t: SystemTime) -> Option<Offset> {
-    let _ = t;
-    None
+    use chrono::TimeZone;
+    let utc = chrono::DateTime::<chrono::Utc>::from(t).naive_utc();
+    Some(Offset(chrono::Local.offset_from_utc_datetime(&utc).local_minus_utc()))
 }
 
 /// `"10:42"` in local time; `None` when the local offset is unknown.
@@ -244,5 +240,11 @@ mod tests {
             }
         }
         assert_eq!(ago(now, now), "just now");
+    }
+
+    #[test]
+    fn the_os_time_zone_is_read() {
+        let off = local_offset(SystemTime::now()).expect("chrono reads the local offset");
+        assert!(off.0.abs() <= 14 * 3600, "{off:?}");
     }
 }

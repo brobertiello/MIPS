@@ -2803,6 +2803,23 @@ here with the final state.
 | R9 | **Already visible after wave 1:** dock titles "Listing" and "Inspector", Edit ▸ Find / Replace, Settings ▸ Theme ▸ Phosphor (looks like Dark until TOKENS), View ▸ Stage, and 13 new tabs with one-line placeholders. File ▸ Export goes through the ExportSheet stub. |
 | R10 | **Known pre-existing issue.** At 1024 px wide, the editor toolbar's "Follow PC" overlaps the "37 lines" label. The POLISH packages fix it if the redesigned toolbar still shows it. |
 
+### 9.2 Orchestrator rulings after wave 2
+
+| # | Ruling |
+|---|---|
+| R11 | **Dependencies are final.** The orchestrator added `chrono = "=0.4.45"` (features `clock`, `std`) and `regex-lite = "=0.1.9"` (D2, D20). `clock::local_offset` now reads the OS time zone, so `hh_mm`, `day_label` and the other local functions return `Some`. Rule 3 applies: no new dependencies from here on. |
+| R12 | **C5 `wb::icons::Icon::Star`** (for `glyph_icon('★')`) is accepted into the contract. |
+| R13 | `run_loop::tests::short_sleeps_do_not_end_the_frame_at_max_speed` is `#[ignore]` (rule 13: it asserts a 12 ms wall-clock budget and failed under parallel load). |
+| R14 | **Test-only or private items that later packages need.** Each owner makes its item usable outside tests in its own wave: `TextSegmentPanel::select` (A-LISTING, wave 4, for R-CODE), `highlight::collect_names` (W-EDITOR, wave 4, for W-HELP / caret_target), `MemoryPanel::set_mode` and the fields `memory/stack.rs` reads (B-MEMORY, wave 4, for B-STACK). |
+| R15 | **Dialog replay.** RUN-MODEL's `on_state_edited` also calls `Machine::clear_dialog_replay()`: a debugger edit drops the recorded future, so the replayed dialog answers go with it. |
+| R16 | **Delay slots.** With delay slots on, the call stack changes after the delay slot of a `jal` or `jr`, not in the jump step itself (CORE-A). R-STORY and B-STACK describe frames accordingly. A key already in the keyboard receiver does not count toward the queue cap: Devices shows `queued_keys().len()` and "RX overrun · {n} keys lost" uses `dropped_keys()`. |
+| R17 | **History size.** A step record is about 750 B. SETTINGS sets `HISTORY_BYTES_PER_STEP` to 750 and the hint to "about 0.75 KB" (and updates its own test); DOCS updates DESIGN.md §4.7. |
+| R18 | **Kit usage.** Restyle one ui with `*ui.visuals_mut() = …`, never `ui.set_visuals(…)` (it reaches the global style). Dialog fields use `wb::input::text_field_h(ui, field, DIALOG_FIELD_H)`. On Phosphor current and hot rows, text uses `wb::table::row_ink`. Any test that calls `wb::text::missing_glyphs` first runs one `ctx.run_ui` pass after `testing::install`. |
+| R19 | **Phosphor readability defects** listed in `theme_audit` `KNOWN_ELSEWHERE` are bugs for their owners to fix in their own waves: Listing PC row green on green (A-LISTING), editor current line text on `cur_bg` (W-EDITOR), changed values without `changed_bg` (B-MEMORY, A-LABELS-ENC), Reference code blocks on `field` (REFWIN). POLISH-KIT empties the list in wave 10. |
+| R20 | **Shell wiring owed by wave 3.** SHELL calls `wb::focus::track(ctx)` once per frame, `wb::canvas::grid` before the dock and `wb::canvas::scanlines` after the windows, checks how scanlines layer against popups, and adds the run-command auto-switch to Run (F5 in Write shows Run). SHELL-HEADER deletes `toolbar::tests::ui_glyphs_render` (KIT's `every_text_glyph_renders` covers it). |
+| R21 | **Layout migration.** WORKBENCH-BASE's `mips.dock` → `mips.wb.*` migration resets a stored layout once on the first launch (D15, LegacyReset note). This is expected. |
+| R22 | INTEGRATION adds the CORE-A and CORE-B items (`Machine::deepest_call`, `DeepestCall`, `Devices::{KEY_QUEUE_CAP, dropped_keys}`, `MachineConfig::key_queue_cap`, `AsmReport::{symbols, data_items}`) to `contracts_are_reachable`. |
+
 ---
 
 ## 10. Review resolution (PLAN-critique.md → revision 2)

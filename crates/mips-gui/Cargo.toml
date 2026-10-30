@@ -25,6 +25,9 @@ eframe = { version = "=0.36.2", features = ["persistence"] }
 egui_extras = "=0.36.2"
 egui_dock = { version = "=0.21.1", features = ["serde"] }
 rfd = "0.17"
+# Local time of day (PLAN D2) and find/replace regexes (PLAN D20).
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+regex-lite = "=0.1.9"
 
 # Headless rendering for the shots harness (src/shots.rs, PLAN §0 rule 14).
 [dev-dependencies]

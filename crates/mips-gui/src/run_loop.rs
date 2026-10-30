@@ -748,6 +748,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "wall-clock: asserts a 12 ms frame budget (PLAN §0 rule 13); run with --ignored"]
     fn short_sleeps_do_not_end_the_frame_at_max_speed() {
         // A loop of `sleep 0`: every one ends at once, so the frame keeps running.
         // (The frame has a 12 ms budget: on a heavily loaded machine the test
