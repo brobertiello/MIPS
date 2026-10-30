@@ -1,5 +1,10 @@
-//! The menu bar: File, Edit, Run, View, Settings and Help, the app menu that
-//! holds them under the header's logo, and the Export menu.
+//! The app menu under the header's logo (File, Edit, Run, View, Settings and
+//! Help) and the Export menu.
+//!
+//! Transitional (SHELL): today's six menus as submenus of the app menu, with
+//! the workbench's rules: Edit ▸ Cut / Copy / Paste act on the editor (D58),
+//! View holds the dock-group toggles and Go to panel by stage, and Theme lists
+//! Light, Dark, Follow system and Phosphor. MENU builds the designed panel.
 
 use crate::commands::{Command, EditorCommand, FontChange, SettingToggle, ShellWindow, UiState};
 use crate::examples::{EXAMPLES, Example};
@@ -7,8 +12,7 @@ use crate::export::ExportKind;
 use crate::files::display_name;
 use crate::panels::{Action, RefTarget, Tab};
 use crate::run_loop::{SPEED_PRESETS, speed_label};
-use crate::settings::Settings;
-use crate::settings_ui::THEMES;
+use crate::settings::{Settings, ThemeChoice};
 use crate::shortcuts;
 use crate::workbench::{Stage, Workbench};
 use eframe::egui::{self, Button, KeyboardShortcut, Response};
@@ -42,6 +46,43 @@ pub fn example_categories(examples: &[Example]) -> Vec<(&'static str, Vec<usize>
         }
     }
     groups
+}
+
+/// View ▸ Theme, in menu order.
+pub const THEME_ROWS: [(ThemeChoice, &str); 4] = [
+    (ThemeChoice::Light, "Light"),
+    (ThemeChoice::Dark, "Dark"),
+    (ThemeChoice::System, "Follow system"),
+    (ThemeChoice::Phosphor, "Phosphor"),
+];
+
+/// The Edit menu's rows with their enabled state (SS §7.2, D58). Every row
+/// acts on the editor and switches to Write first. Undo and Redo follow the
+/// editor's history, Cut and Copy need an editor selection, Paste and the
+/// find, go-to and comment rows are always available.
+pub fn edit_rows(state: &UiState) -> Vec<(EditorCommand, bool)> {
+    EditorCommand::ALL
+        .into_iter()
+        .map(|cmd| {
+            let enabled = match cmd {
+                EditorCommand::Undo => state.edit_can_undo,
+                EditorCommand::Redo => state.edit_can_redo,
+                EditorCommand::Cut | EditorCommand::Copy => state.edit_has_selection,
+                EditorCommand::Paste
+                | EditorCommand::Find
+                | EditorCommand::Replace
+                | EditorCommand::GotoLine
+                | EditorCommand::ToggleComment => true,
+            };
+            (cmd, enabled)
+        })
+        .collect()
+}
+
+/// Run ▸ Run / Continue / Run again: once the program has finished, F5 runs
+/// it again (Reset + Run, D4).
+pub fn run_action(state: &UiState) -> Action {
+    if state.halted { Action::RunAgain } else { Action::Run }
 }
 
 /// One-line description of a tab, used for tooltips.
@@ -83,18 +124,6 @@ fn item(ui: &mut egui::Ui, enabled: bool, label: &str, shortcut: Option<&Keyboar
     ui.add_enabled(enabled, button)
 }
 
-/// Draw the menu bar.
-pub fn menu_bar(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
-    egui::MenuBar::new().ui(ui, |ui| {
-        file_menu(ui, m, out);
-        edit_menu(ui, out);
-        run_menu(ui, m, out);
-        view_menu(ui, m, out);
-        settings_menu(ui, m, out);
-        help_menu(ui, out);
-    });
-}
-
 /// The app menu, opened by the header's logo button. Stub → MENU: today's
 /// six menus as submenus.
 pub fn app_menu(ui: &mut egui::Ui, logo: &Response, cx: &MenuCtx, out: &mut Vec<Command>) {
@@ -102,7 +131,7 @@ pub fn app_menu(ui: &mut egui::Ui, logo: &Response, cx: &MenuCtx, out: &mut Vec<
     let _ = ui;
     egui::Popup::menu(logo).show(|ui| {
         file_menu(ui, cx, out);
-        edit_menu(ui, out);
+        edit_menu(ui, cx, out);
         run_menu(ui, cx, out);
         view_menu(ui, cx, out);
         settings_menu(ui, cx, out);
@@ -197,17 +226,21 @@ fn file_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
     });
 }
 
-fn edit_menu(ui: &mut egui::Ui, out: &mut Vec<Command>) {
+fn edit_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
     ui.menu_button("Edit", |ui| {
-        // Cut, Copy and Paste join the menu with the editor hooks (SHELL, D58).
-        let shown = EditorCommand::ALL
-            .into_iter()
-            .filter(|c| !matches!(c, EditorCommand::Cut | EditorCommand::Copy | EditorCommand::Paste));
-        for cmd in shown {
-            if matches!(cmd, EditorCommand::Find | EditorCommand::ToggleComment) {
+        for (cmd, enabled) in edit_rows(m.state) {
+            if matches!(cmd, EditorCommand::Cut | EditorCommand::Find) {
                 ui.separator();
             }
-            if item(ui, true, cmd.label(), Some(&cmd.shortcut())).on_hover_text(cmd.tooltip()).clicked() {
+            let why = match cmd {
+                EditorCommand::Cut | EditorCommand::Copy => "Select some text in the editor first.",
+                _ => "Nothing to undo or redo in the editor.",
+            };
+            if item(ui, enabled, cmd.label(), Some(&cmd.shortcut()))
+                .on_hover_text(cmd.tooltip())
+                .on_disabled_hover_text(why)
+                .clicked()
+            {
                 out.push(Command::Editor(cmd));
             }
         }
@@ -224,7 +257,7 @@ fn run_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
             .on_disabled_hover_text(st.run_disabled_reason())
             .clicked()
         {
-            out.push(Command::Act(Action::Run));
+            out.push(Command::Act(run_action(st)));
         }
         if item(ui, st.can_pause(), "Pause", Some(&shortcuts::PAUSE)).clicked() {
             out.push(Command::Act(Action::Pause));
@@ -275,7 +308,7 @@ fn run_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
         {
             out.push(Command::ToggleBreakpointHere);
         }
-        if item(ui, st.can_run() && st.cursor_known, "Run to Cursor", None)
+        if item(ui, st.can_run() && !st.halted && st.cursor_known, "Run to Cursor", None)
             .on_hover_text("Run until execution reaches the line with the editor's text cursor.")
             .on_disabled_hover_text(if st.cursor_known {
                 st.run_disabled_reason()
@@ -309,32 +342,23 @@ fn run_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
 
 fn view_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
     ui.menu_button("View", |ui| {
-        // Transitional (CONTRACTS → SHELL drops it once the header's stage tabs exist).
-        ui.menu_button("Stage", |ui| {
-            for stage in Stage::ALL {
-                if ui.radio(m.workbench.stage == stage, stage.label()).clicked() {
-                    out.push(Command::Act(Action::SwitchStage(stage)));
-                }
-            }
-        });
-        ui.menu_button("Go to panel", |ui| {
-            for tab in Tab::ALL {
-                if ui.button(tab.title()).on_hover_text(tab_description(tab)).clicked() {
-                    out.push(Command::Act(Action::Focus(tab)));
-                }
-            }
-        });
-        ui.separator();
-        for tab in Tab::ALL {
-            let mut open = m.workbench.is_open(tab);
-            if ui
-                .checkbox(&mut open, tab.title())
-                .on_hover_text(format!("{} (show or hide this panel)", tab_description(tab)))
-                .clicked()
-            {
-                out.push(Command::ToggleTab(tab));
+        // The Run stage's dock groups (SS §5.6); a group shown again comes back in its place.
+        for (group, label, shown) in m.workbench.view_toggles() {
+            let mut on = shown;
+            if ui.checkbox(&mut on, label).on_hover_text("Show or hide this part of the Run stage.").clicked() {
+                out.push(Command::ToggleGroup(group));
             }
         }
+        ui.menu_button("Go to panel", |ui| {
+            for stage in Stage::ALL {
+                ui.label(egui::RichText::new(stage.label()).weak());
+                for tab in Tab::ALL.into_iter().filter(|t| t.stage() == stage) {
+                    if ui.button(tab.menu_title()).on_hover_text(tab_description(tab)).clicked() {
+                        out.push(Command::Act(Action::Focus(tab)));
+                    }
+                }
+            }
+        });
         ui.separator();
         if ui
             .button(STATISTICS_LABEL)
@@ -352,7 +376,7 @@ fn view_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
         }
         ui.separator();
         ui.menu_button("Theme", |ui| {
-            for (theme, label) in THEMES {
+            for (theme, label) in THEME_ROWS {
                 if ui.radio(m.settings.theme_choice() == theme, label).clicked() {
                     out.push(Command::SetTheme(theme));
                 }
@@ -421,15 +445,17 @@ fn settings_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
 }
 
 fn help_menu(ui: &mut egui::Ui, out: &mut Vec<Command>) {
+    // Help ▸ Getting started and Help ▸ Reference open the Reference window in every stage (D10).
+    let window = |target: Option<RefTarget>| Command::OpenWindow(ShellWindow::Reference(target));
     ui.menu_button("Help", |ui| {
         if ui.button("Getting started").on_hover_text("A beginner's guide to using the simulator.").clicked() {
-            out.push(Command::Act(Action::ShowReference(RefTarget::Topic("getting-started".into()))));
+            out.push(window(Some(RefTarget::Topic("getting-started".into()))));
         }
         if ui.button("MIPS reference").on_hover_text("Instructions, directives, syscalls and registers.").clicked() {
-            out.push(Command::Act(Action::Focus(Tab::Reference)));
+            out.push(window(None));
         }
         if ui.button("Syscall reference").clicked() {
-            out.push(Command::Act(Action::ShowReference(RefTarget::Topic("syscalls-and-io".into()))));
+            out.push(window(Some(RefTarget::Topic("syscalls-and-io".into()))));
         }
         ui.separator();
         if ui.button(WELCOME_TIPS_LABEL).clicked() {
@@ -462,6 +488,42 @@ mod tests {
         // The embedded examples are all reachable.
         let total: usize = example_categories(EXAMPLES).iter().map(|g| g.1.len()).sum();
         assert_eq!(total, EXAMPLES.len());
+    }
+
+    #[test]
+    fn theme_rows_list_every_choice_once_in_menu_order() {
+        let labels: Vec<&str> = THEME_ROWS.iter().map(|r| r.1).collect();
+        assert_eq!(labels, ["Light", "Dark", "Follow system", "Phosphor"]);
+        for (choice, _) in crate::settings_ui::THEMES {
+            assert_eq!(THEME_ROWS.iter().filter(|r| r.0 == choice).count(), 1, "{choice:?}");
+        }
+    }
+
+    /// D58: Cut and Copy need an editor selection, Paste is always available.
+    #[test]
+    fn edit_rows_follow_the_editor() {
+        let idle = UiState::default();
+        let enabled: Vec<EditorCommand> = edit_rows(&idle).into_iter().filter(|r| r.1).map(|r| r.0).collect();
+        assert_eq!(
+            enabled,
+            [
+                EditorCommand::Paste,
+                EditorCommand::Find,
+                EditorCommand::Replace,
+                EditorCommand::GotoLine,
+                EditorCommand::ToggleComment
+            ]
+        );
+        let busy = UiState { edit_can_undo: true, edit_can_redo: true, edit_has_selection: true, ..idle };
+        assert!(edit_rows(&busy).iter().all(|r| r.1));
+        assert_eq!(edit_rows(&busy).len(), EditorCommand::ALL.len(), "Cut, Copy and Paste are in the menu");
+    }
+
+    #[test]
+    fn run_again_once_finished() {
+        let halted = UiState { loaded: true, halted: true, ..UiState::default() };
+        assert_eq!(run_action(&halted), Action::RunAgain);
+        assert_eq!(run_action(&UiState { halted: false, ..halted }), Action::Run);
     }
 
     #[test]
