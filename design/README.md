@@ -5,7 +5,7 @@ This folder holds the design for the GUI overhaul. It covers every screen, dock 
 - **`screens/`** holds a PNG of every board, grouped by canvas page. `screens/index.json` maps each PNG to its title and the component state it shows.
 - **`mockups/`** holds the board sources (`*.dc.html`) and `canvas.json`, the board index with positions, sizes, titles and pages.
 - **`tools/`** has the scripts that render and check the mockups.
-- **`spec/`** has the implementation spec and plan derived from these boards. It is added alongside the overhaul.
+- **`spec/`** has the implementation spec, one file per area (`system-shell`, `write-assemble`, `run-code-top`, `run-bottom-console`, `windows`), and `PLAN.md`, the wave-by-wave implementation plan, with its review in `PLAN-critique.md`.
 
 The interactive canvas lives at <https://claude.ai/artifact/3cnnYApxGfg5sMhU6aDjKg>. It is private to the owner unless shared from its Share menu.
 
