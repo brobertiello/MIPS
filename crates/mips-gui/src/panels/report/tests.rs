@@ -180,6 +180,19 @@ fn stale_report() {
     tcx.settings.auto_assemble = false;
     assert_eq!(model(&mut tcx).cta, Cta::Run { label: "Run old build \u{25b8}  (F5)".into(), action: Action::Run });
     assert_eq!(ReportPanel::new().badge(&tcx.cx()), None);
+    // The unused-label card stays once the live check has caught up with the
+    // edit (WbAssembleStale), and goes when the lints are older than the build.
+    let mut tcx = TestCtx::new();
+    let src = fact_with_buffer();
+    assembled(&mut tcx, &src, "fact.asm");
+    tcx.doc.revision = 2;
+    tcx.doc.live.revision = 2;
+    let m = model(&mut tcx);
+    assert_eq!(m.outcome, ReportOutcome::Stale);
+    assert_eq!(kinds(&m), [MessageKind::Warning, MessageKind::Note]);
+    assert_eq!(m.messages[0].place, format!("line {}", line_of(&src, "buffer:")));
+    tcx.doc.live.revision = 0;
+    assert_eq!(kinds(&model(&mut tcx)), [MessageKind::Note]);
     // Only an include changed on disk.
     let build = tcx.doc.last_build.clone().unwrap();
     let inputs = ReportInputs {

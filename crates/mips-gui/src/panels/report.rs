@@ -483,9 +483,12 @@ pub fn badge_for(state: BuildState, warnings: usize) -> Option<TabBadge> {
     }
 }
 
-/// The lints of `build`'s revision, if the document still holds them.
+/// The unused-label lints the Report shows: those of `build`'s revision, or,
+/// once the source has moved on (stale), those of the newer text, so the stale
+/// Report keeps its warning cards (WbAssembleStale) with lines that match the
+/// editor. Lints older than the build are never shown.
 fn build_lints<'a>(cx: &'a PanelCtx, build: &BuildReport) -> &'a [Lint] {
-    if cx.doc.live.revision == build.revision { &cx.doc.live.lints } else { &[] }
+    if cx.doc.live.revision >= build.revision { &cx.doc.live.lints } else { &[] }
 }
 
 /// The include that alone changed on disk since `build`, as the stale strip names it.
