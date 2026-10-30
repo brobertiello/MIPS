@@ -412,9 +412,17 @@ pub fn notes(i: &Inputs) -> Cp0Notes {
         Cp0State::Masked => masked(i, &mut out),
         Cp0State::SilentDiv => out.banner = Some(Banner { role: Role::Warn, text: DIV_ZERO_BANNER.into() }),
     }
-    // The handler sentence, unless the banner already talks about the handler.
-    let said =
-        matches!(state, Cp0State::Unhandled(_) | Cp0State::Handler(_) | Cp0State::Interrupt | Cp0State::Stuck { .. });
+    // The handler sentence, unless the banner already talks about the handler
+    // or the stop (a bad fetch only stops a program without a handler; board
+    // WbRunBadJump has no footer).
+    let said = matches!(
+        state,
+        Cp0State::Unhandled(_)
+            | Cp0State::BadFetch(_)
+            | Cp0State::Handler(_)
+            | Cp0State::Interrupt
+            | Cp0State::Stuck { .. }
+    );
     if !said {
         let present = i.machine.exception_handler_present();
         out.footer = Some(if present { FOOTER_HANDLER } else { FOOTER_NO_HANDLER });

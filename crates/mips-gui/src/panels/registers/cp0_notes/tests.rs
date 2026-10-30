@@ -203,7 +203,7 @@ fn a_bad_jump_is_a_fetch_error() {
     );
     assert_eq!(hot(&n), [true; 4]);
     assert_eq!(n.cards[0].chips[1].tone, Alert);
-    assert_eq!((n.footer, n.state.badge_mark()), (Some(FOOTER_NO_HANDLER), Some(BadgeMark::Error)));
+    assert_eq!((n.footer, n.state.badge_mark()), (None, Some(BadgeMark::Error)), "no footer, as on the board");
 }
 
 #[test]
