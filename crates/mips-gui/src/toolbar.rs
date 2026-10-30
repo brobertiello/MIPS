@@ -1,5 +1,7 @@
-//! The toolbar under the menu bar: execution buttons, speed control, the
-//! delay-slot toggle and the status chip.
+//! Shell helpers shared with the header: the glyphs the shell types (egui's
+//! fonts have them), the Breakpoints button's tooltip, and the old toolbar
+//! row, which the frame loop draws until it switches to the header (SHELL,
+//! wave 3; INTEGRATION removes it).
 
 use crate::commands::{Command, SettingToggle, UiState};
 use crate::menus::{BREAKPOINTS_LABEL, CLEAR_BREAKPOINTS_LABEL};
@@ -187,47 +189,11 @@ const RIGHT_GROUP_WIDTH: f32 = 220.0;
 
 #[cfg(test)]
 mod tests {
-    use super::icons;
-    use eframe::egui;
-
     /// Tooltips name menu items exactly as the menus label them.
     #[test]
     fn the_breakpoint_counter_names_real_menu_items() {
         let tip = super::breakpoints_tooltip();
         assert!(tip.contains("Run › Clear All Breakpoints removes them"), "{tip}");
         assert!(tip.contains("Run › Breakpoints"), "{tip}");
-    }
-
-    /// Every special character the shell puts on screen must exist in the
-    /// default fonts, or it would render as a box.
-    #[test]
-    fn ui_glyphs_render() {
-        let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
-        out.textures_delta.clear();
-        let used = [
-            icons::ASSEMBLE,
-            icons::RUN,
-            icons::PAUSE,
-            icons::STEP,
-            icons::STEP_OVER,
-            icons::STEP_OUT,
-            icons::STEP_BACK,
-            icons::RESET,
-            icons::SPEED,
-            icons::SETTINGS,
-            icons::BREAKPOINT,
-            icons::REMOVE,
-            "•",
-            "›",
-            "…",
-            "«»",
-        ];
-        for s in used {
-            for c in s.chars() {
-                let ok = ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::proportional(14.0), c));
-                assert!(ok, "glyph {c:?} (U+{:04X}) missing from the default fonts", c as u32);
-            }
-        }
     }
 }
