@@ -115,6 +115,9 @@ fn every_window_renders() {
     windows.settings_ui.open = false;
     (windows.show_about, windows.show_shortcuts, windows.show_welcome) = (false, false, false);
     windows.reference_window.open = false;
+    // The tool windows open at the top left, over the header's logo (the range dialog covers it).
+    (windows.statistics.open, windows.breakpoints.open, windows.range_dialog.open) = (false, false, false);
+    h.frame();
     let menu = open_app_menu(&mut h);
     assert!(menu.is_positive() && menu.top() >= h.app.shell.logo.top(), "under the logo: {menu:?}");
     // The syscall dialog renders every kind of request.

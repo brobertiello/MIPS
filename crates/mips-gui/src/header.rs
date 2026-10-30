@@ -170,10 +170,11 @@ pub const DIVIDER_H: f32 = 30.0;
 /// The logo's caret and the gap before it (px × chrome scale).
 pub const LOGO_CARET: f32 = 6.0;
 /// The gap between groups and the padding when even the most compact
-/// arrangement does not fit (very large text in a narrow window).
-pub const TIGHT_GAP: f32 = 6.0;
+/// arrangement does not fit (very large text in a narrow window). Sized so
+/// that the Write header fits a 960 px window at 24 pt with IBM Plex.
+pub const TIGHT_GAP: f32 = 4.0;
 /// See [`TIGHT_GAP`].
-pub const TIGHT_PADDING: f32 = 8.0;
+pub const TIGHT_PADDING: f32 = 6.0;
 /// Width of the `More ▾` menu (px × chrome scale).
 pub const MORE_W: f32 = 196.0;
 /// Width of the Speed menu (px × chrome scale).
