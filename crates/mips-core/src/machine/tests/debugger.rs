@@ -323,6 +323,63 @@ fn every_example_returns_from_every_call_it_makes() {
     }
 }
 
+/// Every example, with delay slots off and on: run up to `STEPS` steps (with
+/// a no-op HI edit now and then, which still ends a division-by-zero mark),
+/// then step back all the way; the call stack, execution counts and
+/// division-by-zero mark come back exactly, step by step.
+#[test]
+fn stepping_back_through_every_example_restores_the_debugger_state() {
+    const STEPS: usize = 20_000;
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".asm"))
+        .collect();
+    names.sort();
+    assert!(names.len() > 10, "{names:?}");
+    let mut frames_seen = 0;
+    for name in &names {
+        let src = std::fs::read_to_string(dir.join(name)).unwrap();
+        for delay_slots in [false, true] {
+            let opts =
+                AsmOptions { delay_slots, file_name: name.clone(), base_dir: Some(dir.clone()), ..Default::default() };
+            let Ok(program) = assemble(&src, &opts) else { continue };
+            let config = MachineConfig { delay_slots, file_io: false, random_seed: Some(1), ..Default::default() };
+            let mut m = machine_with(program, config);
+            m.push_input("10\n7\nabc\n3\n");
+            for &k in b"ab\n" {
+                m.mem.devices.push_key(k);
+            }
+            let mut states = vec![DebugState::of(&m)];
+            for i in 0..STEPS {
+                if i % 997 == 996 {
+                    m.edit_registers(&[(RegTarget::Hi, m.cpu.hi)]);
+                    states.push(DebugState::of(&m));
+                }
+                // Halts that execute nothing and input waits record nothing.
+                let recorded = m.history.len();
+                let outcome = m.step();
+                if m.history.len() > recorded {
+                    frames_seen += m.call_stack().len();
+                    states.push(DebugState::of(&m));
+                }
+                if !matches!(outcome, StepOutcome::Executed | StepOutcome::ExceptionTaken(_) | StepOutcome::Sleep(_)) {
+                    break;
+                }
+            }
+            let end = states.pop().unwrap();
+            assert_eq!(DebugState::of(&m), end, "{name} (delay slots {delay_slots})");
+            while let Some(state) = states.pop() {
+                assert!(m.step_back(), "{name} (delay slots {delay_slots}): {} steps left", states.len() + 1);
+                assert_eq!(DebugState::of(&m), state, "{name} (delay slots {delay_slots}), step {}", states.len());
+            }
+            assert!(!m.step_back(), "{name} (delay slots {delay_slots})");
+        }
+    }
+    assert!(frames_seen > 0, "the examples make calls");
+}
+
 #[test]
 fn exceptions_push_a_frame_that_eret_pops() {
     let mut m = machine(
@@ -571,6 +628,9 @@ fn execution_counts_follow_steps_and_step_back() {
     assert_eq!(m.exec_count(at(2)), 3);
     assert_eq!(m.exec_count(at(5)), 0, "past the program");
     assert_eq!(m.exec_count(DATA_BASE), 0);
+    for offset in 1..4 {
+        assert_eq!(m.exec_count(at(2) + offset), 0, "not an instruction address");
+    }
 
     // Step-back takes executions back; stepping forward again adds them.
     assert!(m.step_back() && m.step_back());

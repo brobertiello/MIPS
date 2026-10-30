@@ -1145,11 +1145,14 @@ impl Machine {
 /// Debugger views and edits (PLAN §3 C17).
 impl Machine {
     /// How many times the instruction at `addr` has executed since the last
-    /// load or reset; 0 where the program has no instruction. An instruction
-    /// that raised an exception counts, as in `stats.instructions`; an
-    /// interrupt taken instead of an instruction does not. Step-back takes
-    /// the execution back.
+    /// load or reset; 0 where the program has no instruction (including any
+    /// address that is not word-aligned). An instruction that raised an
+    /// exception counts, as in `stats.instructions`; an interrupt taken
+    /// instead of an instruction does not. Step-back takes the execution back.
     pub fn exec_count(&self, addr: u32) -> u64 {
+        if addr & 3 != 0 {
+            return 0;
+        }
         self.code.index(addr).map_or(0, |i| self.exec[i])
     }
 
