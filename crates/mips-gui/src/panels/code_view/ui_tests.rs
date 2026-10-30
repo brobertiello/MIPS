@@ -669,7 +669,8 @@ fn every_text_glyph_renders() {
 ///
 /// * `paused_*`: `1-wb/WbRun.png`, `2-system/SysRunDark.png`, `SysRunPhosphor.png`.
 /// * `running`, `breakpoint`, `exception`, `exited`, `rewound`, `input`: `3-states/WbRun*.png`.
-/// * `exit2`, `stepover`, `handler`, `histstart`: `4-more/WbRun*.png`.
+/// * `handler`, `histstart`: `4-more/WbRunHandler.png`, `WbRunHistStart.png`.
+/// * `exception_dark`, `exception_phosphor`: `3-states/WbRunException.png` in the other themes.
 /// * `narrow_1280`, `narrow_1024`: `2-system/SysNarrow1280.png`, `SysNarrow1024.png`.
 ///
 /// Run them one at a time (R24):
@@ -709,8 +710,9 @@ mod shots {
     fn shots_r_code_paused() {
         for (theme, name) in THEMES {
             let mut shot = run_stage(theme, "factorial.asm", 1440.0, 900.0);
+            // A breakpoint on a line in view (line 50, a `syscall` above the current row), as on the boards.
             shot.app(|app| {
-                let bp = line_addr(app, 82);
+                let bp = line_addr(app, 50);
                 app.actions.push(Action::ToggleBreakpoint(bp));
             });
             steps(&mut shot, 52);
