@@ -50,9 +50,9 @@ use eframe::egui::{
     Vec2, pos2, vec2,
 };
 use mips_core::isa::{self, DisasmOptions, Instr, Op};
-use mips_core::program::{Program, SourceLoc, TextEntry};
+use mips_core::program::{Diagnostic, Program, SourceLoc, TextEntry};
 use mips_core::{Machine, Status, docs};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// Show a centred, de-emphasised hint that fills the remaining space
@@ -169,22 +169,36 @@ pub struct Models {
     pub data: DataModel,
     /// First words of the lines with an assembler warning (▲ in the gutter).
     pub warn_addrs: BTreeSet<u32>,
+    /// The first word of each source line that produced code (a build with a
+    /// thousand warnings looks them up every frame).
+    first_words: HashMap<SourceLoc, u32>,
 }
 
 impl Models {
     fn build(program: &Program, expansions: bool) -> Models {
+        let mut first_words = HashMap::new();
+        for e in program.text.iter().filter(|e| e.expansion_index == 0) {
+            first_words.entry(e.loc).or_insert(e.addr);
+        }
         let warn_addrs = program
             .diagnostics
             .iter()
             .filter(|d| !d.is_error())
-            .filter_map(|d| program.first_address_for_line(d.loc))
+            .filter_map(|d| first_words.get(&d.loc).copied())
             .collect();
         Models {
             user: RowModel::build(&program.text, Section::User, expansions),
             kernel: RowModel::build(&program.text, Section::Kernel, expansions),
             data: DataModel::build(program),
             warn_addrs,
+            first_words,
         }
+    }
+
+    /// The first word of the first assembler warning in `diagnostics` whose
+    /// line produced code (WA §5.3.2, §5.5), if any did.
+    fn first_warning_addr(&self, diagnostics: &[Diagnostic]) -> Option<u32> {
+        diagnostics.iter().filter(|d| !d.is_error()).find_map(|d| self.first_words.get(&d.loc).copied())
     }
 
     fn code(&self, section: Section) -> &RowModel {
@@ -384,7 +398,7 @@ impl TextSegmentPanel {
                     cx.act(Action::Assemble);
                 }
             } else if let (Some(n), Some(b)) = (warnings, build.as_deref()) {
-                match warnings_strip(&mut banner_ui, n, first_warning_line(b), &p) {
+                match warnings_strip(&mut banner_ui, n, first_warning_line(b, models.as_deref()), &p) {
                     Some(StripAction::Review) => cx.act(Action::Focus(Tab::Report)),
                     Some(StripAction::Run) => cx.act(Action::Run),
                     None => {}
@@ -521,7 +535,7 @@ impl TextSegmentPanel {
             self.data_selected = None;
         }
         // Assembled with warnings: the first warning's row is selected (WA §5.5).
-        if assemble_view && let Some(addr) = first_warning_addr(program) {
+        if assemble_view && let Some(addr) = models.first_warning_addr(&program.diagnostics) {
             self.selected = Some(addr);
             self.segment = segment_of(Section::of(addr));
         }
@@ -899,18 +913,11 @@ fn empty_text(segment: ListingSegment) -> &'static str {
     }
 }
 
-/// The first assembler warning's word: the first warning whose line produced
-/// code (WA §5.3.2), if any did.
-fn first_warning_addr(program: &Program) -> Option<u32> {
-    program.diagnostics.iter().filter(|d| !d.is_error()).find_map(|d| program.first_address_for_line(d.loc))
-}
-
 /// The line the warnings strip names: the first warning whose line produced
-/// code, else the first warning.
-fn first_warning_line(build: &BuildReport) -> Option<u32> {
+/// code (in the loaded program's `models`), else the first warning.
+fn first_warning_line(build: &BuildReport, models: Option<&Models>) -> Option<u32> {
     let warnings = || build.diagnostics.iter().filter(|d| !d.is_error());
-    let with_code =
-        build.program.as_deref().and_then(|p| warnings().find(|d| p.first_address_for_line(d.loc).is_some()));
+    let with_code = models.and_then(|m| warnings().find(|d| m.first_words.contains_key(&d.loc)));
     with_code.or_else(|| warnings().next()).map(|d| d.loc.line)
 }
 

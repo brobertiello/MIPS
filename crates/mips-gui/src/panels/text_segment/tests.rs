@@ -545,6 +545,32 @@ fn warnings_strip() {
     assert_eq!(h.actions, vec![Action::Run]);
 }
 
+/// WA §5.3.2: the strip names the first warning whose line produced code (a
+/// warning on a directive line comes first here), and that row is selected.
+#[test]
+fn the_first_warning_with_code_is_named() {
+    let src = "        .text\nmain:   .ent main\n        li $t0, 1\n        li $v0, 10\n        syscall 10\n";
+    let mut h = Harness::new(Machine::new(MachineConfig::default()));
+    let build = assembled(&mut h, src, "fact.asm");
+    assert_eq!(build.warning_count(), 2, "{:?}", build.diagnostics);
+    let mut panel = TextSegmentPanel::new();
+    let text = h.frames(2, draw(&mut panel));
+    assert!(text.contains("Assembled with 2 warnings."), "{text}");
+    assert!(text.contains("check line 5 first."), "{text}");
+    let row = h.machine.program.as_ref().unwrap().first_address_for_line(SourceLoc::new(0, 5)).unwrap();
+    assert_eq!(panel.selected, Some(row));
+    let models = &panel.cache.as_ref().unwrap().2;
+    assert_eq!(models.warn_addrs.iter().copied().collect::<Vec<_>>(), vec![row], "no ▲ without code");
+    // Only warnings without code: the first warning's line.
+    let only = "        .text\nmain:   .ent main\n        li $v0, 10\n        syscall\n";
+    let mut h = Harness::new(Machine::new(MachineConfig::default()));
+    assembled(&mut h, only, "fact.asm");
+    let mut panel = TextSegmentPanel::new();
+    let text = h.frames(2, draw(&mut panel));
+    assert!(text.contains("check line 2 first."), "{text}");
+    assert_eq!(panel.selected, None);
+}
+
 #[test]
 fn footer_texts_per_outcome() {
     let base = FooterInputs {
