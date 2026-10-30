@@ -33,14 +33,14 @@ fn click_at(pos: Pos2) -> Vec<egui::Event> {
     vec![egui::Event::PointerMoved(pos), button(true), button(false)]
 }
 
-/// Open the app menu by clicking the header's logo; returns the menu's rect.
+/// Open the app menu by clicking the header's logo; returns the menu's rect
+/// (every foreground area shown: the menu is the only one).
 fn open_app_menu(h: &mut Harness) -> Rect {
     let logo = h.app.shell.logo;
     assert!(logo.is_positive(), "the header drew its logo");
     h.frame_with(click_at(logo.center()), |_| {});
     h.frame();
-    assert!(egui::Popup::is_any_open(&h.ctx), "the app menu is open");
-    h.ctx.memory(|m| {
+    let menu = h.ctx.memory(|m| {
         let areas = m.areas();
         let layers = areas.visible_layer_ids();
         layers
@@ -48,7 +48,9 @@ fn open_app_menu(h: &mut Harness) -> Rect {
             .filter(|l| l.order == egui::Order::Foreground)
             .filter_map(|l| m.area_rect(l.id))
             .fold(Rect::NOTHING, |a, b| a.union(b))
-    })
+    });
+    assert!(menu.is_positive(), "the app menu is open");
+    menu
 }
 
 /// The transitional contract surfaces draw without panicking: the Reference
@@ -181,6 +183,23 @@ fn included_files_are_shown_and_their_changes_noticed() {
     assert!(!h.app.run.running);
     assert_eq!(h.app.machine.source_loc_at_pc(), Some(SourceLoc::new(1, 3)), "stopped at the kept breakpoint");
     assert_eq!(h.app.machine.cpu.reg(2), 7, "the edited helper ran");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// GotoSource in an `.include`d file opens the Included file window in
+/// place, in every stage (SS §5.7); the program stays loaded.
+#[test]
+fn goto_source_in_an_included_file_opens_its_window() {
+    let (dir, mut h) = include_project("goto");
+    for stage in Stage::ALL {
+        h.app.shell.windows.include_viewer.open = false;
+        h.act(Action::SwitchStage(stage));
+        h.act(Action::GotoSource(SourceLoc::new(1, 3)));
+        assert!(h.app.shell.windows.include_viewer.open, "{stage:?}");
+        assert_eq!(h.app.shell.windows.include_viewer.file, 1);
+        assert_eq!(h.app.workbench.stage, stage, "the stage stays");
+        assert!(h.app.machine.program.is_some());
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
