@@ -154,7 +154,9 @@ pub fn show(panel: &mut MemoryPanel, ui: &mut egui::Ui, cx: &mut PanelCtx) {
     panel.hovered = out.hovered;
     let shown = out.visible_rows.min(rows.saturating_sub(out.top_row));
     let start = row_address(panel.window_base, out.top_row);
-    cx.nav.memory_view = Some(super::view_range(start, shown as u64 * u64::from(ROW_BYTES)));
+    let range = super::view_range(start, shown as u64 * u64::from(ROW_BYTES));
+    panel.view = range;
+    cx.nav.memory_view = Some(range);
 }
 
 #[allow(clippy::too_many_arguments)]

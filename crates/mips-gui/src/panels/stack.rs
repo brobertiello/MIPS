@@ -1,70 +1,64 @@
-//! Run Stack tab: the words of the stack from `$sp` upward.
+//! Run Stack tab (RB §7): the words from `$sp` upward, grouped into call
+//! frames.
 //!
-//! Skeleton (B-MEMORY): the stack view that used to be a mode of the Memory
-//! tab, on the shared memory table (`memory::table`) and edit card
-//! (`memory::edit`): one word per row with its offset from `$sp`, the
-//! current `$fp` frame shaded, saved return addresses and frame pointers
-//! guessed, free words below `$sp` on request, editing, the word menu and
-//! PageUp / PageDown. B-STACK builds the call frames on it (wave 5).
+//! The rows come from `stack/rows.rs` (owner frames from the core's call
+//! stack, saved-slot meanings from a prologue scan, the access at PC,
+//! folding of repeated frames, a misaligned `$sp`), with the frame naming
+//! and code scans in `stack/frames.rs`. The panel draws, top to bottom: the
+//! runaway banner (≥ 1,000 frames, ≥ 95 % identical, "Show the base case"),
+//! the note with the "free space below $sp" checkbox, the table `70 offset |
+//! 92 address | 92 word | 1fr meaning` (no header), the shared edit card
+//! (`memory::edit`) and the footer. Words edit like Memory's; a frame's
+//! first row goes to its call site; a fold row opens and closes; PageUp /
+//! PageDown page. While the program runs live, the rows are a snapshot
+//! refreshed with `RunView::snapshot_gen`.
 
 pub mod frames;
 pub mod rows;
 
 use super::memory::edit::PAUSE_TO_EDIT;
-use super::memory::model::{StackLayout, describe_pointer, offset_label, right_aligned, stack_layout, word_cell_chars};
+use super::memory::format_label;
+use super::memory::model::{labels_in_range, offset_label, right_aligned, word_cell_chars, word_cell_text};
 use super::memory::table::{
-    Cells, FrameData, MenuExtras, Metrics, WordCell, draw_word_cell, paint_cell_text, paint_runs, virtual_table,
+    CellState, Cells, FrameData, MenuExtras, Metrics, UniformRows, WordCell, live_badge, paint_cell, paint_cell_text,
+    virtual_table_rows, word_cell_interact,
 };
-use super::memory::{format_label, view_range};
-use super::{Action, PanelCtx, TabBadge};
-use crate::format;
-use crate::theme;
+use super::memory::view_range;
+use super::{Action, BadgeMark, PanelCtx, TabBadge};
+use crate::theme::{self, Palette};
 use crate::wb::banner::notice_tail;
 use crate::wb::button::checkbox16;
-use crate::wb::text;
+use crate::wb::metrics::text_w;
+use crate::wb::table::{RowState, dashed_rule, row_ink};
+use crate::wb::text::{self, Weight};
 use crate::wb::{Role, TypeRole, metrics};
-use eframe::egui::{self, Align, Align2, Color32, Layout, Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::text::{TextFormat, TextWrapping};
+use eframe::egui::{self, Align, Color32, CursorIcon, Layout, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use frames::last_sp_adjust;
 use mips_core::isa::registers::{FP, SP};
 use mips_core::layout::{SP_INIT, Segment};
+use rows::{Owner, Row, RowKind, Runaway, StackInput, StackModel};
 
-/// Free words listed below `$sp` when "Free space below $sp" is on.
-pub const BELOW_WORDS: u32 = 8;
+pub use rows::BELOW_WORDS;
 
-/// A `$fp` further than this above `$sp` is not treated as the current frame.
-pub const MAX_FRAME_BYTES: u32 = 64 * 1024;
+/// The note above the table (RB §7.1).
+pub const NOTE: &str = "Words from $sp upward, grouped into call frames";
+/// The note when some frames fold.
+pub const NOTE_FOLDED: &str = "Newest frames first · repeated frames fold";
+/// Characters the meaning column keeps before the fixed columns shrink.
+pub const MEANING_MIN_CHARS: f32 = 30.0;
 
-/// Column positions (x offsets, width) of the stack table.
-struct StackCols {
-    offset: (f32, f32),
-    addr: (f32, f32),
-    value: (f32, f32),
-    ascii: (f32, f32),
-    notes: f32,
-    width: f32,
-}
+/// Without a program.
+pub const EMPTY: &str = "Assemble and run the program to see its stack.";
 
-fn stack_cols(fmt: format::NumFormat, cw: f32) -> StackCols {
-    let mut x = cw * 0.5;
-    let offset = (x, 11.0 * cw);
-    x += offset.1 + 1.5 * cw;
-    let addr = (x, 10.0 * cw);
-    x += addr.1 + 1.5 * cw;
-    let value = (x, word_cell_chars(fmt).max(8) as f32 * cw);
-    x += value.1 + 1.5 * cw;
-    // Four characters, but wide enough for the "ASCII" header.
-    let ascii = (x, 5.0 * cw);
-    x += ascii.1 + 1.5 * cw;
-    StackCols { offset, addr, value, ascii, notes: x, width: x + 16.0 * cw }
-}
-
-fn sub(row: Rect, (x, w): (f32, f32)) -> Rect {
-    Rect::from_min_size(pos2(row.left() + x, row.top()), vec2(w, row.height()))
-}
-
-/// The current frame `[$sp, $fp)`, if `$fp` looks like it marks one.
-fn frame_range(sp: u32, fp: u32) -> Option<(u32, u32)> {
-    let (sp, fp) = (sp & !3, fp & !3);
-    (fp > sp && fp - sp <= MAX_FRAME_BYTES).then_some((sp, fp))
+/// What the cached rows were built from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ModelKey {
+    snapshot: u64,
+    /// `None` while live: the snapshot alone decides.
+    state: Option<(u32, u32, u32, usize, u64, bool)>,
+    below: bool,
+    expanded: usize,
 }
 
 /// The Stack tab of the Run dock.
@@ -84,12 +78,61 @@ pub struct StackPanel {
     cells: Cells,
     /// Height of the edit card last frame.
     card_h: f32,
+    /// Folds the user opened: (first folded frame, its entry).
+    expanded: Vec<(usize, u32)>,
+    /// The rows and what they were built from.
+    model: Option<StackModel>,
+    key: Option<ModelKey>,
+    /// Where the tab was drawn last (the shots crop the dock from the app).
+    #[cfg(test)]
+    shown: Option<Rect>,
 }
 
 impl std::fmt::Debug for StackPanel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StackPanel").finish_non_exhaustive()
+        f.debug_struct("StackPanel").field("below", &self.below).finish_non_exhaustive()
     }
+}
+
+/// Column positions (x offset, width) of the Stack table.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StackCols {
+    pub offset: (f32, f32),
+    pub addr: (f32, f32),
+    pub word: (f32, f32),
+    pub meaning: (f32, f32),
+    pub width: f32,
+}
+
+/// `70 offset | 92 address | 92 word | 1fr meaning` in `avail` points (the
+/// board px through `px`); the word column widens for long formats. On
+/// narrow docks, where the meaning would get fewer than [`MEANING_MIN_CHARS`],
+/// the fixed columns shrink to their text; below that the table scrolls
+/// sideways.
+pub fn stack_cols(px: impl Fn(f32) -> f32, word_chars: usize, cw: f32, avail: f32) -> StackCols {
+    let natural_word = (word_chars as f32 + 1.5) * cw;
+    let board = [px(70.0), px(92.0), px(92.0).max(natural_word)];
+    let fixed = if avail - board.iter().sum::<f32>() >= MEANING_MIN_CHARS * cw {
+        board
+    } else {
+        [7.5 * cw, 9.5 * cw, natural_word]
+    };
+    let offset = (0.0, fixed[0]);
+    let addr = (offset.1, fixed[1]);
+    let word = (addr.0 + addr.1, fixed[2]);
+    let x = word.0 + word.1;
+    let width = avail.max(x + 12.0 * cw);
+    StackCols { offset, addr, word, meaning: (x, width - x), width }
+}
+
+fn sub(row: Rect, (x, w): (f32, f32)) -> Rect {
+    Rect::from_min_size(pos2(row.left() + x, row.top()), vec2(w, row.height()))
+}
+
+/// The offset column's colour: `hi_ink`, 600 (`label` on Phosphor, whose
+/// `hi_ink` is the dark ink of its inverted highlight).
+fn offset_color(p: &Palette, hot: bool) -> Color32 {
+    if p.is_phosphor() && !hot { p.label } else { p.hi_ink }
 }
 
 impl StackPanel {
@@ -101,12 +144,16 @@ impl StackPanel {
         let target = cx.nav.stack_addr.take();
         let s = metrics(ui).s;
         let outer = ui.available_rect_before_wrap();
+        #[cfg(test)]
+        {
+            self.shown = Some(outer);
+        }
         let inner = outer.shrink2(vec2(12.0 * s, 8.0 * s));
         ui.scope_builder(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)), |ui| {
             ui.spacing_mut().item_spacing = vec2(6.0 * s, 6.0 * s);
             if cx.machine.program.is_none() {
                 let muted = theme::palette(ui).muted;
-                text::label_with_glyphs(ui, TypeRole::Ui, "Assemble the program (F3) to see its stack.", muted);
+                text::label_with_glyphs(ui, TypeRole::Ui, EMPTY, muted);
                 return;
             }
             ui.push_id("stack", |ui| self.body(ui, cx, target));
@@ -114,80 +161,86 @@ impl StackPanel {
         self.keyboard_paging(ui);
     }
 
+    /// The rows for the machine's state, rebuilt when it changed (while
+    /// live: once per snapshot).
+    fn update_model(&mut self, cx: &PanelCtx) {
+        let frames = cx.machine.call_stack();
+        self.expanded.retain(|&(i, entry)| frames.get(i).is_some_and(|f| f.entry == entry));
+        let cpu = &cx.machine.cpu;
+        let state = (!cx.run_view.live).then(|| {
+            let halted = matches!(cx.machine.status, mips_core::Status::Halted(_));
+            (cpu.reg(SP), cpu.reg(FP), cpu.pc, frames.len(), cx.machine.mem.generation(), halted)
+        });
+        let key =
+            ModelKey { snapshot: cx.run_view.snapshot_gen, state, below: self.below, expanded: self.expanded.len() };
+        if self.key != Some(key) || self.model.is_none() {
+            let input = StackInput::of(cx.machine, self.below, &self.expanded);
+            self.model = Some(StackModel::build(&input));
+            self.key = Some(key);
+        }
+    }
+
+    /// Open the fold that hides `addr`; returns whether one did.
+    fn unfold(&mut self, addr: u32) -> bool {
+        let Some(model) = self.model.as_ref() else { return false };
+        let Some(fold) = model.folded_at(addr) else { return false };
+        self.expanded.push((fold.first, model.frames()[fold.first].entry));
+        true
+    }
+
     fn body(&mut self, ui: &mut Ui, cx: &mut PanelCtx, target: Option<u32>) {
-        let fd = FrameData::with_metrics(ui, cx, Metrics::of(ui, TypeRole::Values));
-        let pal = fd.pal;
-        let (sp, fp) = (fd.cpu.reg(SP), fd.cpu.reg(FP));
-        let (sp_color, fp_color) = (pal.fields[1], pal.fields[4]);
-        let layout = stack_layout(sp, fp, if self.below { BELOW_WORDS } else { 0 });
-        let frame = frame_range(sp, fp);
+        self.update_model(cx);
         if let Some(addr) = target {
-            // "Show in Stack": the word's row, two rows of context above it.
-            let row = (addr & !3).wrapping_sub(layout.start) / 4;
-            if (row as usize) < layout.rows {
-                self.scroll_to_row = Some((row as usize).saturating_sub(2));
+            // "Show in Stack": the word's row (its frames unfolded), two rows of context.
+            if self.unfold(addr) {
+                self.update_model(cx);
+            }
+            if let Some(row) = self.model.as_ref().and_then(|m| m.row_of(addr)) {
+                self.scroll_to_row = Some(row.saturating_sub(2));
             }
             self.cells.selected = Some(addr);
         }
+        let model = self.model.take().expect("built above");
+        let p = theme::palette(ui);
 
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("$sp = {}", format::hex32(sp))).monospace().color(sp_color))
-                .on_hover_text("Stack pointer: the lowest address in use. Pushing = subtract from $sp, then store.");
-            ui.label(RichText::new(format!("$fp = {}", format::hex32(fp))).monospace().color(fp_color))
-                .on_hover_text("Frame pointer: functions that use one set it to the base of their stack frame.");
-            if sp <= SP_INIT && Segment::of(sp) == Segment::Stack {
-                let used = SP_INIT - sp;
-                ui.label(RichText::new(format!("in use: {used} bytes ({} words)", used / 4)).color(pal.muted))
-                    .on_hover_text(format!(
-                        "Distance from the initial stack pointer {} down to $sp.",
-                        format::hex32(SP_INIT)
-                    ));
-            }
-            if let Some((lo, hi)) = frame {
-                ui.label(RichText::new(format!("frame: {} bytes", hi - lo)).color(pal.muted))
-                    .on_hover_text("Size of the current frame, from $sp up to $fp (shaded rows).");
-            }
-            let toggle = checkbox16(ui, &mut self.below, "Free space below $sp").on_hover_text(format!(
-                "Also list the {BELOW_WORDS} words just below $sp - where the next push will go."
-            ));
-            if toggle.changed() {
-                self.scroll_to_row = Some(0);
-            }
-        });
+        if let Some(r) = &model.runaway
+            && runaway_banner(ui, r)
+            && let Some(loc) = r.target()
+        {
+            cx.act(Action::GotoSource(loc));
+        }
+        self.note_row(ui, &model, &p);
         if self.cells.notice_showing(ui) {
             notice_tail(ui, Role::Error, PAUSE_TO_EDIT, "F6 pauses");
         }
 
         let had = self.cells.begin_table(cx);
+        let fd = FrameData::with_metrics(ui, cx, Metrics::of(ui, TypeRole::Values));
         let gap = ui.spacing().item_spacing.y;
+        let footer_h = text::row_height(ui, TypeRole::Caption);
         let card = if self.cells.edit.is_some() { self.card_h + gap } else { 0.0 };
-        let table_h = (ui.available_height() - card).max(fd.m.row_h * 4.0);
+        let table_h = (ui.available_height() - footer_h - gap - card).max(fd.m.row_h * 3.0);
         let width = ui.available_width();
-        let cols = stack_cols(fd.fmt, fd.m.cw);
+        let cols = stack_cols(|px| text_w(ui, px, true), word_cell_chars(fd.fmt), fd.m.cw, width);
         let scroll = self.scroll_to_row.take();
-        let header_font = fd.m.font.clone();
-        let fmt = fd.fmt;
+        let geometry = UniformRows { rows: model.rows.len(), h: fd.m.row_h };
+        let mut clicked: Option<RowClick> = None;
         let out = ui
             .allocate_ui_with_layout(vec2(width, table_h), Layout::top_down(Align::Min), |ui| {
                 ui.set_min_size(vec2(width, table_h));
-                virtual_table(
+                virtual_table_rows(
                     ui,
-                    "memory_stack",
-                    layout.rows,
-                    &fd.m,
+                    "stack_rows",
+                    &geometry,
+                    0.0,
                     cols.width,
                     scroll,
-                    |ui, r, rect| self.draw_row(ui, cx, &fd, &cols, &layout, frame, r, rect),
-                    |painter, rect| {
-                        let muted = pal.muted;
-                        paint_cell_text(painter, sub(rect, cols.offset), "Offset", &header_font, muted, true);
-                        paint_cell_text(painter, sub(rect, cols.addr), "Address", &header_font, muted, false);
-                        let value = sub(rect, cols.value);
-                        paint_cell_text(painter, value, fmt.label(), &header_font, muted, right_aligned(fmt));
-                        paint_cell_text(painter, sub(rect, cols.ascii), "ASCII", &header_font, muted, false);
-                        let notes = (cols.notes, rect.width() - cols.notes);
-                        paint_cell_text(painter, sub(rect, notes), "Notes", &header_font, muted, false);
+                    |ui, r, rect| {
+                        if let Some(c) = self.draw_row(ui, cx, &fd, &model, &cols, r, rect) {
+                            clicked = Some(c);
+                        }
                     },
+                    |_, _| {},
                 )
             })
             .inner;
@@ -195,14 +248,34 @@ impl StackPanel {
         self.top_row = out.top_row;
         self.visible_rows = out.visible_rows;
         self.hovered = out.hovered;
-        let shown = out.visible_rows.min(layout.rows.saturating_sub(out.top_row));
-        cx.nav.memory_view = Some(view_range(layout.addr(out.top_row), shown as u64 * 4));
+        let shown = &model.rows[out.top_row.min(model.rows.len().saturating_sub(1))..];
+        if let Some(first) = shown.first() {
+            let end = shown.get(out.visible_rows.min(shown.len()) - 1).map_or(first.addr, |r| r.addr);
+            cx.nav.memory_view = Some(view_range(first.addr & !3, u64::from(end.saturating_sub(first.addr & !3)) + 4));
+        }
         if let Some(addr) = self.cells.follow.take() {
             cx.act(Action::ShowInMemory(addr));
         }
+        match clicked {
+            Some(RowClick::Fold(first, entry)) => {
+                match self.expanded.iter().position(|&e| e == (first, entry)) {
+                    Some(i) => {
+                        self.expanded.remove(i);
+                    }
+                    None => self.expanded.push((first, entry)),
+                }
+                ui.ctx().request_repaint();
+            }
+            Some(RowClick::CallSite(k)) => {
+                if let Some(loc) = model.call_site(k) {
+                    cx.act(Action::GotoSource(loc));
+                }
+            }
+            None => {}
+        }
 
         let place = self.cells.edit.as_ref().map(|e| {
-            let off = offset_label("$sp", e.key.addr(), layout.sp);
+            let off = offset_label("$sp", e.key.addr(), model.sp & !3);
             format!("{off} · {}", format_label(ui.ctx(), cx.settings.mem_format))
         });
         if let Some(place) = place
@@ -212,6 +285,36 @@ impl StackPanel {
             self.card_h = h;
             ui.ctx().request_repaint();
         }
+
+        let adjust = if model.misaligned {
+            last_sp_adjust(cx.machine.program.as_deref(), cx.machine.trace.iter().rev())
+        } else {
+            None
+        };
+        footer(ui, &model.footer(cx.run_view.live, adjust), footer_h);
+        self.model = Some(model);
+    }
+
+    /// The note and the "free space below $sp" checkbox.
+    fn note_row(&mut self, ui: &mut Ui, model: &StackModel, p: &Palette) {
+        let h = text::row_height(ui, TypeRole::Ui).max(16.0 * metrics(ui).s);
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), h), Layout::left_to_right(Align::Center), |ui| {
+            let note = if model.folds { NOTE_FOLDED } else { NOTE };
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let toggle = checkbox16(ui, &mut self.below, "free space below $sp").on_hover_text(format!(
+                    "Also list the {BELOW_WORDS} words just below $sp - where the next push will go."
+                ));
+                if toggle.changed() {
+                    self.scroll_to_row = Some(0);
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let room = ui.available_width().max(1.0);
+                    let laid = text::glyph_text(ui, TypeRole::Ui, note, p.muted, TextWrapping::truncate_at_width(room));
+                    let (rect, _) = ui.allocate_exact_size(laid.size(), Sense::hover());
+                    laid.paint(ui.painter(), rect.min, p.muted);
+                });
+            });
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -220,115 +323,182 @@ impl StackPanel {
         ui: &mut Ui,
         cx: &mut PanelCtx,
         fd: &FrameData,
+        model: &StackModel,
         cols: &StackCols,
-        layout: &StackLayout,
-        frame: Option<(u32, u32)>,
         r: usize,
         rect: Rect,
-    ) {
-        let addr = layout.addr(r);
-        let value = cx.machine.mem.peek_u32(addr);
-        let written = (0..4).any(|k| fd.written(addr.wrapping_add(k)));
-        let free = addr < layout.sp;
-        let in_frame = frame.is_some_and(|(lo, hi)| addr >= lo && addr < hi);
-        let fp = fd.cpu.reg(FP);
-        let fp_near = Segment::of(fp) == Segment::Stack && addr.abs_diff(fp & !3) <= 256;
+    ) -> Option<RowClick> {
+        let row = model.rows[r];
+        let p = &fd.pal;
         let painter = ui.painter().clone();
-        let pal = &fd.pal;
-        let colors = [pal.fields[1], pal.fields[4], pal.fields[2]];
-
-        if in_frame {
-            painter.rect_filled(rect, 0.0, pal.raised);
+        let state = if row.hot { RowState::Hot } else { RowState::Normal };
+        let ink = row_ink(state, p);
+        if row.hot {
+            painter.rect_filled(rect, 0.0, p.hi_bg);
+        }
+        if row.is_fold() {
+            painter.rect_filled(rect, 0.0, p.canvas);
+            dashed_rule(&painter, rect.top() + 0.5, rect.x_range(), p.border);
+        }
+        if row.frame_top {
+            painter.hline(rect.x_range(), rect.top() + 1.0, Stroke::new(2.0, p.ink));
         }
 
-        // Offset from $sp.
-        let offset_text = offset_label("$sp", addr, layout.sp);
-        let offset_color = if addr == layout.sp {
-            colors[0]
-        } else if free {
-            pal.muted
-        } else {
-            pal.ink
-        };
-        paint_cell_text(&painter, sub(rect, cols.offset), &offset_text, &fd.m.font, offset_color, true);
-
-        // Address.
-        paint_cell_text(&painter, sub(rect, cols.addr), &format::hex32(addr), &fd.m.font, pal.muted, false);
-
-        // Value (shared word cell: states, tooltip, editing, context menu).
-        let mut extra = vec![format!("Offset from $sp: {offset_text}.")];
-        if fp_near {
-            extra.push(format!("Offset from $fp: {}.", offset_label("$fp", addr, fp & !3)));
+        // Offset and address.
+        if let Some(off) = model.offset_text(&row) {
+            let color = if row.owner == Owner::Free { p.muted } else { offset_color(p, row.hot) };
+            let font = text::font_weighted(ui, TypeRole::Values, Weight::SemiBold);
+            paint_cell_text(&painter, sub(rect, cols.offset), &off, &font, ink.unwrap_or(color), false);
         }
-        if free {
-            extra.push("Below $sp: free space - not part of any frame yet.".to_string());
-        }
-        let w = WordCell { addr, value, written, right: right_aligned(fd.fmt) };
-        let extras = MenuExtras { show_in_memory: true };
-        let cell = sub(rect, cols.value);
-        let editor = draw_word_cell(&mut self.cells, ui, cx, fd, &painter, cell, w, &extra, extras);
-
-        // The word as four characters.
-        let ascii_rect = sub(rect, cols.ascii);
-        for (k, b) in value.to_le_bytes().into_iter().enumerate() {
-            let x = ascii_rect.left() + k as f32 * fd.m.cw;
-            let color = if written {
-                let mark = Rect::from_min_size(pos2(x, rect.top() + 1.0), vec2(fd.m.cw, rect.height() - 2.0));
-                painter.rect_filled(mark, 0.0, pal.hi_bg);
-                pal.chg_value
-            } else {
-                fd.value_color(!(0x20..0x7f).contains(&b))
-            };
-            painter.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, format::printable(b), fd.m.font.clone(), color);
+        if !row.is_fold() {
+            let addr = format!("{:08x}", row.addr);
+            paint_cell_text(&painter, sub(rect, cols.addr), &addr, &fd.m.font, ink.unwrap_or(p.muted), false);
         }
 
-        // Notes.
-        let mut runs: Vec<(String, Color32)> = Vec::new();
-        for (&(name, v), &color) in fd.pointers.iter().zip(&colors) {
-            if v.wrapping_sub(addr) < 4 {
-                runs.push((format!("◀{name}"), color));
+        // The word.
+        let mut editor = None;
+        match row.kind {
+            RowKind::Word { value: Some(value), .. } => {
+                editor = self.word_cell(ui, cx, fd, model, &row, value, sub(rect, cols.word), ink);
             }
+            RowKind::Word { value: None, .. } => {
+                let cell = sub(rect, cols.word);
+                crate::panels::memory::table::paint_glyph_text(
+                    ui,
+                    &painter,
+                    cell,
+                    "—",
+                    &fd.m.font,
+                    ink.unwrap_or(p.ink),
+                );
+            }
+            RowKind::Fold(_) => {}
         }
-        if fp_near && addr != fp & !3 {
-            runs.push((offset_label("$fp", addr, fp & !3), pal.muted));
-        }
-        let program = fd.program.as_deref();
-        let pointer = if free { None } else { describe_pointer(program, value, fd.heap_ptr) };
-        let mut hint = None;
-        if let Some(desc) = &pointer {
-            let note = if desc.starts_with("code") {
-                hint = Some("Points into code: probably a saved return address ($ra) pushed by a function.");
-                format!("→ {desc} (saved $ra?)")
-            } else if desc == "stack" {
-                hint =
-                    Some("Points into the stack: probably a saved frame pointer ($fp) or a stack variable's address.");
-                "→ stack (saved $fp?)".to_string()
-            } else {
-                format!("→ {desc}")
-            };
-            runs.push((note, pal.info));
-        }
-        if free && runs.is_empty() {
-            runs.push(("free".to_string(), pal.muted));
-        }
-        if !runs.is_empty() {
-            let notes_rect = Rect::from_min_max(pos2(rect.left() + cols.notes, rect.top()), rect.right_bottom());
-            paint_runs(ui, &painter, notes_rect, pos2(notes_rect.left(), rect.center().y), &runs, &fd.m.font, fd.m.cw);
-            let tip = runs.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join("  ");
-            ui.interact(notes_rect, ui.id().with(("stack_notes", addr)), Sense::hover()).on_hover_ui(|ui| {
-                ui.label(RichText::new(tip).monospace());
-                if let Some(h) = hint {
-                    ui.label(h);
+
+        // The meaning (Sans 12, cut with "…").
+        let meaning = model.meaning(&row);
+        let color = if row.is_fold() {
+            p.accent
+        } else if row.owner == Owner::Free {
+            p.muted
+        } else if row.dim {
+            if row.hot { p.muted } else { p.faint }
+        } else {
+            p.ink
+        };
+        let color = if row.is_fold() { color } else { ink.unwrap_or(color) };
+        let area = sub(rect, cols.meaning);
+        let laid = text::glyph_text(ui, TypeRole::Ui, &meaning, color, TextWrapping::truncate_at_width(area.width()));
+        let cut = laid.galley.elided;
+        laid.paint(
+            &painter.with_clip_rect(area.intersect(painter.clip_rect())),
+            pos2(area.left(), area.center().y - laid.size().y / 2.0),
+            color,
+        );
+
+        // Clicks and tooltips outside the word cell.
+        let mut click = None;
+        let frame = match row.owner {
+            Owner::Frame(k) => Some(k),
+            _ => None,
+        };
+        let clickable = row.is_fold() || (row.frame_top && frame.is_some() && !row.is_fold());
+        let zones = [sub(rect, (cols.offset.0, cols.addr.0 + cols.addr.1)), area];
+        for (i, zone) in zones.into_iter().enumerate() {
+            let sense = if clickable { Sense::click() } else { Sense::hover() };
+            let resp = ui.interact(zone, ui.id().with(("stack_row", r, i)), sense);
+            let resp = if clickable { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
+            let resp = resp.on_hover_ui(|ui| {
+                ui.set_max_width(420.0);
+                if cut || i == 1 {
+                    ui.label(&meaning);
                 }
-                if in_frame {
-                    ui.label("Shaded rows are the current frame: from $sp up to (not including) $fp.");
+                ui.label(format!("Offset from $sp: {}.", model.exact_offset(&row)));
+                match row.kind {
+                    RowKind::Fold(f) => {
+                        let what = if f.expanded { "hide them again" } else { "list their words" };
+                        ui.label(format!("Click to {what}."));
+                    }
+                    _ => {
+                        if let Some(k) = frame {
+                            for line in model.frame_details(k) {
+                                ui.label(line);
+                            }
+                            if row.frame_top && model.call_site(k).is_some() {
+                                ui.label("Click to show the call in the source.");
+                            }
+                        }
+                    }
                 }
             });
+            if resp.clicked() {
+                click = match row.kind {
+                    RowKind::Fold(f) => Some(RowClick::Fold(f.first, model.frames()[f.first].entry)),
+                    _ => frame.map(RowClick::CallSite),
+                };
+            }
         }
 
         if let Some(edit_rect) = editor {
             self.cells.show_field(ui, edit_rect);
         }
+        click
+    }
+
+    /// A word cell: its states, text and the shared word behaviour (tooltip,
+    /// select, edit, menu with "Show in Memory"). Returns where the editor
+    /// goes while this word is edited.
+    #[allow(clippy::too_many_arguments)]
+    fn word_cell(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut PanelCtx,
+        fd: &FrameData,
+        model: &StackModel,
+        row: &Row,
+        value: u32,
+        cell: Rect,
+        ink: Option<Color32>,
+    ) -> Option<Rect> {
+        let addr = row.addr;
+        let key = super::memory::edit::MemEditKey::Word(addr);
+        let outline = cell.expand2(vec2(fd.m.cw * 0.4, 0.0));
+        if self.cells.edit.as_ref().is_some_and(|e| e.key == key) {
+            let width = outline.width().max(fd.m.cw * 10.0);
+            return Some(Rect::from_min_size(outline.min, vec2(width, outline.height())));
+        }
+        let written = (0..4).any(|k| fd.written(addr.wrapping_add(k)));
+        // BadVAddr is the row's marker here (RB §7.5), not a cell outline.
+        let st = CellState {
+            written,
+            pc: false,
+            selected: self.cells.selected.is_some_and(|s| s & !3 == addr),
+            bad: false,
+            blocked: self.cells.blocked_key(fd.now) == Some(key),
+            label: !labels_in_range(fd.symbols(), addr, u64::from(addr) + 4).is_empty(),
+            zero: value == 0,
+        };
+        let painter = ui.painter().clone();
+        let look = paint_cell(&painter, fd, outline, &st);
+        let color = if written || st.bad { look.text } else { ink.unwrap_or(look.text) };
+        let text = word_cell_text(value, fd.fmt);
+        paint_cell_text(&painter, cell, &text, &look.font, color, right_aligned(fd.fmt));
+
+        let mut extra = vec![format!("Offset from $sp: {}.", model.exact_offset(row))];
+        let fp = fd.cpu.reg(FP);
+        if Segment::of(fp) == Segment::Stack && addr.abs_diff(fp & !3) <= 256 {
+            extra.push(format!("Offset from $fp: {}.", offset_label("$fp", addr, fp & !3)));
+        }
+        if row.owner == Owner::Free {
+            extra.push("Below $sp: free space - not part of any frame yet.".to_string());
+        }
+        if addr == SP_INIT {
+            extra.push("The initial stack pointer: the stack grows down from here.".to_string());
+        }
+        let w = WordCell { addr, value, written, right: right_aligned(fd.fmt) };
+        let extras = MenuExtras { show_in_memory: true };
+        word_cell_interact(&mut self.cells, ui, cx, fd, &painter, outline, w, &extra, extras);
+        None
     }
 
     /// Move one screen up (`-1`) or down (`1`).
@@ -356,150 +526,109 @@ impl StackPanel {
         }
     }
 
-    /// The tab's badge (title suffix and mark).
+    /// The tab's badge: "Stack ▲" (label colour) while the runaway banner
+    /// shows (RB §2.2).
     pub fn badge(&self, cx: &PanelCtx) -> Option<TabBadge> {
-        let _ = cx;
-        None
+        let program = cx.machine.program.as_deref();
+        rows::runaway(cx.machine.call_stack(), program, cx.machine.cpu.reg(SP))
+            .map(|_| TabBadge { text: None, mark: Some(BadgeMark::WarnTriangle) })
     }
 
-    /// Items drawn in the tab bar to the right of the tabs.
+    /// "● live snapshot" in the tab bar while the program runs live (RB §2.3).
     pub fn tab_bar_accessory(&mut self, ui: &mut Ui, cx: &mut PanelCtx) {
-        let _ = (ui, cx);
+        if cx.run_view.live {
+            live_badge(ui);
+        }
+    }
+}
+
+/// A click on a row outside its word cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowClick {
+    /// Open or close the fold of these frames.
+    Fold(usize, u32),
+    /// Show where frame `k` was called.
+    CallSite(usize),
+}
+
+/// The runaway banner (RB §7.4): `hi_bg`, a 4 px `label` bar, `hi_ink`
+/// 12/17 text, a bold lead-in and the underlined "Show the base case" link.
+/// Returns whether the link was clicked.
+fn runaway_banner(ui: &mut Ui, r: &Runaway) -> bool {
+    let p = theme::palette(ui);
+    let c = Role::Hi.colors(&p);
+    let s = metrics(ui).s;
+    let pad = vec2(10.0, 5.0) * s;
+    let bar = 4.0 * s;
+    let width = ui.available_width();
+    let line = 17.0 / 12.0 * text::font(ui, TypeRole::Ui).size;
+    let with_line = |mut f: TextFormat| {
+        f.line_height = Some(line);
+        f
+    };
+    let bold = with_line(text::format_with(text::font_weighted(ui, TypeRole::Ui, Weight::Bold), TypeRole::Ui, c.ink));
+    let body = with_line(text::format(ui, TypeRole::Ui, c.ink));
+    let mut link = body.clone();
+    link.underline = Stroke::new(1.0, c.ink);
+    let text = format!(" {} ", r.text());
+    let link_text = r.link();
+    let runs = [(Runaway::TITLE, bold), (text.as_str(), body), (link_text.as_str(), link)];
+    let laid = text::layout_glyphs(ui.ctx(), &runs, TextWrapping::wrap_at_width((width - bar - 2.0 * pad.x).max(1.0)));
+    let (rect, _) = ui.allocate_exact_size(vec2(width, laid.size().y + 2.0 * pad.y), Sense::hover());
+    let origin = pos2(rect.left() + bar + pad.x, rect.top() + pad.y);
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect_filled(rect, 0.0, c.bg);
+        ui.painter().rect_filled(Rect::from_min_max(rect.min, pos2(rect.left() + bar, rect.bottom())), 0.0, c.line);
+        laid.paint(ui.painter(), origin, c.ink);
+    }
+    // The link's rect: its glyphs at the end of the text.
+    let first = Runaway::TITLE.chars().count() + text.chars().count();
+    let mut link_rect = Rect::NOTHING;
+    let mut index = 0usize;
+    for placed in &laid.galley.rows {
+        for glyph in &placed.row.glyphs {
+            if index >= first {
+                let x = placed.pos.x + glyph.pos.x;
+                let r = Rect::from_min_max(
+                    pos2(x, placed.pos.y),
+                    pos2(x + glyph.advance_width, placed.pos.y + placed.row.size.y),
+                );
+                link_rect = link_rect.union(r);
+            }
+            index += 1;
+        }
+        if placed.ends_with_newline {
+            index += 1;
+        }
+    }
+    if !link_rect.is_positive() {
+        return false;
+    }
+    let resp = ui.interact(link_rect.translate(origin.to_vec2()), ui.id().with("runaway_link"), Sense::click());
+    let tip = match (r.base_case, r.entry_loc) {
+        (Some(loc), _) => format!("Line {}: the first test in {}, where the recursion should stop.", loc.line, r.name),
+        (None, Some(loc)) => format!("Line {}: where {} starts.", loc.line, r.name),
+        (None, None) => "The function's source is not known.".to_string(),
+    };
+    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked()
+}
+
+/// The footer: one Caption line at the bottom, `muted`, cut with "…" (the
+/// whole text in the tooltip).
+fn footer(ui: &mut Ui, text_s: &str, height: f32) {
+    let p = theme::palette(ui);
+    let area = ui.max_rect();
+    let rect = Rect::from_min_max(pos2(area.left(), area.bottom() - height), area.max);
+    let laid = text::glyph_text(ui, TypeRole::Caption, text_s, p.muted, TextWrapping::truncate_at_width(rect.width()));
+    let cut = laid.galley.elided;
+    laid.paint(ui.painter(), pos2(rect.left(), rect.center().y - laid.size().y / 2.0), p.muted);
+    let resp = ui.interact(rect, ui.id().with("stack_footer"), Sense::hover());
+    if cut {
+        resp.on_hover_text(text_s);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::panels::memory::edit::{MemEdit, MemEditKey};
-    use crate::panels::registers::test_support::{Harness, press, type_text};
-    use crate::panels::testing::audit;
-    use crate::panels::testing::paint::{Harness as PaintHarness, loaded_machine, sample_program};
-    use crate::settings::{Settings, ThemeChoice};
-
-    #[test]
-    fn shows_the_stack_view_from_sp() {
-        let mut h = PaintHarness::new(loaded_machine(sample_program()));
-        let mut panel = StackPanel::new();
-        h.nav.stack_addr = Some(SP_INIT);
-        let text = h.frames(2, |ui, cx| panel.ui(ui, cx));
-        assert!(text.contains("$sp = 0x7fffeffc") && text.contains("Offset") && text.contains("$sp+0"), "{text}");
-        assert!(!text.contains("Words") && !text.contains("Bytes"), "no Memory view switch: {text}");
-        assert_eq!(h.nav.stack_addr, None, "consumed");
-        assert_eq!(panel.cells.selected, Some(SP_INIT), "Show in Stack selects the word");
-    }
-
-    #[test]
-    fn says_what_to_do_without_a_program() {
-        let mut h = PaintHarness::new(mips_core::Machine::new(mips_core::MachineConfig::default()));
-        let mut panel = StackPanel::new();
-        let text = h.frames(2, |ui, cx| panel.ui(ui, cx));
-        assert!(text.contains("Assemble the program (F3) to see its stack."), "{text}");
-    }
-
-    #[test]
-    fn frame_detection() {
-        assert_eq!(frame_range(SP_INIT - 16, SP_INIT), Some((SP_INIT - 16, SP_INIT)));
-        assert_eq!(frame_range(SP_INIT, 0), None, "$fp = 0 is no frame");
-        assert_eq!(frame_range(SP_INIT, SP_INIT), None, "empty frame");
-        assert_eq!(frame_range(0x1000, 0x7000_0000), None, "too far apart");
-        assert_eq!(frame_range(SP_INIT - 7, SP_INIT - 1), Some((SP_INIT - 8, SP_INIT - 4)));
-    }
-
-    #[test]
-    fn stack_columns_are_ordered() {
-        for fmt in format::NumFormat::ALL {
-            let c = stack_cols(fmt, 8.0);
-            assert!(c.addr.0 >= c.offset.0 + c.offset.1);
-            assert!(c.value.0 >= c.addr.0 + c.addr.1);
-            assert!(c.ascii.0 >= c.value.0 + c.value.1);
-            assert!(c.notes >= c.ascii.0 + c.ascii.1);
-            assert!(c.width > c.notes);
-        }
-    }
-
-    /// Moved from the Memory tab (`stack_view_edits_words`): editing goes
-    /// through the shared edit card.
-    #[test]
-    fn stack_view_edits_words() {
-        let mut h = Harness::new();
-        let mut panel = StackPanel::new();
-        h.frame(vec![], |ui, cx| panel.ui(ui, cx));
-        let sp = h.machine.cpu.reg(SP);
-        panel.cells.edit = Some(MemEdit::with_format(MemEditKey::Word(sp), &h.machine, h.settings.mem_format));
-        h.frame(vec![], |ui, cx| panel.ui(ui, cx));
-        h.frame(vec![type_text("77"), press(egui::Key::Enter)], |ui, cx| panel.ui(ui, cx));
-        h.frame(vec![], |ui, cx| panel.ui(ui, cx));
-        assert_eq!(h.machine.mem.peek_u32(sp), 77);
-        assert!(panel.cells.edit.is_none());
-        assert!(h.chrome.state_edited);
-        assert!(h.machine.step_back(), "Back undoes the edit");
-        assert_ne!(h.machine.mem.peek_u32(sp), 77);
-    }
-
-    /// Moved from the Memory tab (`stack_paging_scrolls_the_list`).
-    #[test]
-    fn stack_paging_scrolls_the_list() {
-        let mut p = StackPanel::new();
-        p.visible_rows = 10;
-        p.scroll_to_row = None;
-        p.page(1);
-        assert_eq!(p.scroll_to_row, Some(10));
-        p.top_row = 10;
-        p.page(-1);
-        p.top_row = 0;
-        p.page(-1);
-        assert_eq!(p.scroll_to_row, Some(0));
-    }
-
-    /// Moved from the Memory tab: the stack view publishes the words it lists.
-    #[test]
-    fn the_words_shown_are_published_for_the_memory_range_export() {
-        let mut h = Harness::new();
-        let mut panel = StackPanel::new();
-        h.frame(vec![], |ui, cx| panel.ui(ui, cx));
-        h.frame(vec![], |ui, cx| panel.ui(ui, cx));
-        let (start, end) = h.nav.memory_view.unwrap();
-        let sp = h.machine.cpu.reg(SP);
-        assert!(start <= sp && sp < end, "{start:#x}..{end:#x} shows $sp = {sp:#x}");
-    }
-
-    #[test]
-    fn every_format_draws_hovers_and_reads_in_three_themes() {
-        for theme in [ThemeChoice::Light, ThemeChoice::Dark, ThemeChoice::Phosphor] {
-            let mut h = Harness::new();
-            let defaults = Settings::default();
-            crate::appearance::apply(
-                &h.ctx,
-                crate::appearance::StyleKey { theme, body: defaults.font_size, mono: defaults.code_font_size },
-            );
-            let mut panel = StackPanel::new();
-            panel.below = true;
-            for fmt in format::NumFormat::ALL {
-                h.settings.mem_format = fmt;
-                h.frame(vec![], |ui, cx| panel.ui(ui, cx));
-            }
-            h.settings.mem_format = format::NumFormat::Hex;
-            if theme == ThemeChoice::Light {
-                h.hover_sweep(|ui, cx| panel.ui(ui, cx));
-            }
-            h.frame(vec![], |ui, cx| panel.ui(ui, cx));
-            let ctx = h.ctx.clone();
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                let mut cx = h.t.cx();
-                panel.ui(ui, &mut cx);
-            });
-            out.textures_delta.clear();
-            audit::assert_readable(&h.ctx, &out);
-        }
-    }
-
-    #[test]
-    fn follow_pointer_shows_the_target_in_memory() {
-        let mut h = Harness::new();
-        let mut panel = StackPanel::new();
-        panel.cells.follow = Some(0x1001_0000);
-        h.frame(vec![], |ui, cx| panel.ui(ui, cx));
-        assert_eq!(h.actions, vec![Action::ShowInMemory(0x1001_0000)]);
-    }
-}
+mod shots;
+#[cfg(test)]
+mod tests;
