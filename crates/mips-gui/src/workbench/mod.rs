@@ -152,9 +152,21 @@ pub struct Workbench {
     pub drawer_tab: Tab,
     /// Show the one-time "layout reset" notice.
     pub migrated_notice: bool,
-    /// The front tab of each group hidden with the View toggles, shown again
-    /// in front when the group comes back (not persisted).
-    group_active: Vec<(DockGroup, Tab)>,
+    /// What each group hidden with the View toggles showed in each dock, so
+    /// it comes back the same way (not persisted).
+    group_memory: Vec<GroupMemory>,
+}
+
+/// A dock group as it was when the View toggles hid it.
+#[derive(Clone, Debug)]
+struct GroupMemory {
+    kind: DockKind,
+    group: DockGroup,
+    /// Its leaf's front tab, when that was one of the group's.
+    front: Option<Tab>,
+    /// The optional tabs (Bitmap, Keyboard) it held: they are not in the
+    /// default layout, so only this brings them back.
+    optional: Vec<Tab>,
 }
 
 impl Default for Workbench {
@@ -182,7 +194,7 @@ impl Workbench {
             drawer_open: false,
             drawer_tab: Tab::Console,
             migrated_notice: false,
-            group_active: Vec::new(),
+            group_memory: Vec::new(),
         }
     }
 
@@ -362,14 +374,17 @@ impl Workbench {
         if tabs.iter().any(|t| t.is_primary()) {
             return;
         }
-        let remembered = self.group_active.iter().find(|(h, _)| *h == g).map(|&(_, t)| t);
         for kind in Self::kinds_of(layout::group_stage(g)) {
             let mode = self.mode_for(kind);
-            let layout = self.kind_layout_mut(kind);
+            let at = self.group_memory.iter().position(|m| m.kind == kind && m.group == g);
             if show {
+                let memory = at.map(|i| self.group_memory.remove(i));
+                let layout = self.kind_layout_mut(kind);
                 layout.hidden_groups.retain(|&h| h != g);
+                let optional = memory.as_ref().map_or(&[][..], |m| &m.optional[..]);
                 let missing: Vec<Tab> = tabs
                     .iter()
+                    .chain(optional)
                     .copied()
                     .filter(|&t| {
                         kind.holds(t) && !layout.hidden_tabs.contains(&t) && layout.dock.find_tab(&t).is_none()
@@ -378,22 +393,33 @@ impl Workbench {
                 for &t in &missing {
                     layout::place(&mut layout.dock, kind, t, mode, false);
                 }
-                let front = remembered.filter(|t| missing.contains(t)).or(missing.first().copied());
+                let front = memory.and_then(|m| m.front).filter(|t| missing.contains(t)).or(missing.first().copied());
                 if let Some(path) = front.and_then(|t| layout.dock.find_tab(&t)) {
                     let _ = layout.dock.set_active_tab(path);
                 }
             } else {
-                let front = layout::home_leaf(layout.dock.main_surface(), kind, g)
+                let layout = self.kind_layout_mut(kind);
+                let front = layout::home_leaf(layout.dock.main_surface(), kind, kind.home(tabs[0]))
                     .and_then(|n| layout.dock.main_surface().leaf(n).ok())
                     .and_then(|leaf| leaf.tabs.get(leaf.active.0).copied())
-                    .filter(|t| !kind.compact && t.group() == g);
-                if !layout.hidden_groups.contains(&g) {
+                    .filter(|t| t.group() == g);
+                let optional: Vec<Tab> = layout
+                    .dock
+                    .iter_all_tabs()
+                    .map(|(_, &t)| t)
+                    .filter(|t| t.group() == g && t.is_optional())
+                    .collect();
+                let was_hidden = layout.hidden_groups.contains(&g);
+                if !was_hidden {
                     layout.hidden_groups.push(g);
                 }
                 layout.dock.retain_tabs(|t| t.group() != g);
-                if let Some(front) = front {
-                    self.group_active.retain(|(h, _)| *h != g);
-                    self.group_active.push((g, front));
+                // A group hidden already keeps what it showed before.
+                if !was_hidden || at.is_none() {
+                    if let Some(i) = at {
+                        self.group_memory.remove(i);
+                    }
+                    self.group_memory.push(GroupMemory { kind, group: g, front, optional });
                 }
             }
         }
@@ -419,7 +445,7 @@ impl Workbench {
             for kind in Self::kinds_of(s) {
                 *self.kind_layout_mut(kind) = fresh(kind);
             }
-            self.group_active.retain(|(g, _)| layout::group_stage(*g) != s);
+            self.group_memory.retain(|m| m.kind.stage != s);
         }
     }
 
@@ -595,6 +621,22 @@ mod tests {
         wb.focus(Tab::Stack);
         assert!(wb.is_active(Tab::Stack) && wb.is_open(Tab::Registers));
         assert!(wb.view_toggles().iter().all(|&(_, _, shown)| shown));
+        // An optional tab the group held comes back with it, in front as before.
+        wb.focus(Tab::Bitmap);
+        wb.toggle_group(DockGroup::RunTop);
+        assert!(!wb.is_open(Tab::Bitmap) && !wb.is_open(Tab::Machine));
+        wb.toggle_group(DockGroup::RunTop);
+        assert_eq!(leaf_of(&wb.run.dock, Tab::Bitmap), [layout::RUN_TOP.as_slice(), &[Tab::Bitmap]].concat());
+        assert!(wb.is_active(Tab::Bitmap));
+        // Hiding twice keeps what the group showed; Reset layout forgets it.
+        wb.focus(Tab::Keyboard);
+        wb.toggle_group(DockGroup::RunTop);
+        wb.set_group_shown(DockGroup::RunTop, false);
+        wb.toggle_group(DockGroup::RunTop);
+        assert!(wb.is_active(Tab::Keyboard) && wb.is_open(Tab::Bitmap));
+        wb.toggle_group(DockGroup::RunTop);
+        wb.reset(Some(Stage::Run));
+        assert!(wb.group_memory.is_empty() && !wb.is_open(Tab::Bitmap) && wb.is_active(Tab::Machine));
     }
 
     #[test]

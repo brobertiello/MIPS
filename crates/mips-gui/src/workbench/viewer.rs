@@ -41,6 +41,9 @@ const BAR_PAD: f32 = 8.0;
 const TAB_CLOSE_W: f32 = 24.0;
 /// A painted badge mark (px at the default text size).
 const MARK_SIZE: f32 = 7.0;
+/// The 1 px rule under a tab bar: egui_dock paints it inside the bar, and the
+/// boards put it below their 36 px strip.
+const RULE_W: f32 = 1.0;
 
 /// The DockArea id of a dock: `("wb-dock", stage, compact)`.
 pub fn dock_id(kind: DockKind) -> Id {
@@ -51,7 +54,8 @@ pub fn dock_id(kind: DockKind) -> Id {
 /// bars on the panel colour with a rule below, tabs sized to their text
 /// (`fill_tab_bar = false`, no minimum width) and padded 0 10, a transparent
 /// gap between docks, and bodies inset by the frame width (the shell paints
-/// the frame over the leaf).
+/// the frame over the leaf). The bar's height adds the frame above the strip
+/// and the rule below it, so the body starts where the boards' does.
 pub fn dock_style(egui_style: &egui::Style, p: &Palette, m: &Metrics, mode: LayoutMode) -> Style {
     let mut s = Style::from_egui(egui_style);
     let fw = p.frame.width.round().clamp(0.0, 8.0);
@@ -69,7 +73,7 @@ pub fn dock_style(egui_style: &egui::Style, p: &Palette, m: &Metrics, mode: Layo
     s.separator.color_hovered = p.accent.gamma_multiply(0.25);
     s.separator.color_dragged = p.accent.gamma_multiply(0.40);
 
-    s.tab_bar.height = m.tab_bar_h + fw;
+    s.tab_bar.height = m.tab_bar_h + fw + RULE_W;
     s.tab_bar.bg_fill = p.panel;
     s.tab_bar.hline_color = p.rule.color;
     s.tab_bar.corner_radius = CornerRadius { nw: r, ne: r, sw: 0, se: 0 };
@@ -409,7 +413,9 @@ mod tests {
             let m = wb::metrics::metrics_ctx(&egui::Context::default());
             let s = dock_style(&egui::Style::default(), p, &m, LayoutMode::Wide);
             assert!(!s.tab_bar.fill_tab_bar && s.tab.minimum_width.is_none(), "tabs are sized to their text");
-            assert_eq!(s.tab_bar.height, m.tab_bar_h + p.frame.width.round());
+            // The frame, the 36 px strip and the 1 px rule below it (boards `Dock*`).
+            assert_eq!(s.tab_bar.height, m.tab_bar_h + p.frame.width.round() + 1.0);
+            assert_eq!(s.tab_bar.inner_margin.top as f32, p.frame.width.round());
             assert_eq!(s.separator.width, 16.0);
             assert_eq!(s.separator.color_idle, Color32::TRANSPARENT);
             assert_eq!((s.tab.active.text_color, s.tab.inactive.text_color), (p.ink, p.muted));
