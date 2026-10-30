@@ -3,6 +3,7 @@
 
 use super::{AssembleOutcome, MipsApp};
 use crate::breakpoint_list;
+use crate::build_report::BuildReport;
 use crate::files;
 use crate::menus;
 use crate::panels::LogKind;
@@ -12,6 +13,7 @@ use eframe::egui;
 use mips_core::assembler::assemble_report;
 use mips_core::{AsmOptions, SourceLoc, Status};
 use std::sync::Arc;
+use std::time::{Instant, SystemTime};
 
 /// How often (seconds) the `.include`d files are checked for changes on disk.
 const INCLUDE_CHECK_SECS: f64 = 1.0;
@@ -40,8 +42,23 @@ impl MipsApp {
         let name = self.display_name();
         let base_dir = self.doc.dir();
         let opts = self.asm_options();
-        let report = assemble_report(&self.doc.text, &opts);
+        let started = Instant::now();
+        let mut report = assemble_report(&self.doc.text, &opts);
+        let took = started.elapsed();
         self.capture_sources(&report);
+        // The build report of every assembly, success or failure (WA §2.2;
+        // WA-MODEL fills in its statistics and error classes).
+        let program = report.program.take().map(Arc::new);
+        let build = BuildReport::build(
+            &report,
+            program.clone(),
+            took,
+            self.doc.revision,
+            &name,
+            SystemTime::now(),
+            base_dir.as_deref(),
+        );
+        self.doc.last_build = Some(Arc::new(build));
         // The report names every source file, including `.include`d ones, even on failure.
         let mut names: Vec<String> = report.files.iter().map(|f| f.name.clone()).collect();
         if names.is_empty() {
@@ -52,7 +69,7 @@ impl MipsApp {
         self.shell.windows.include_viewer.reload();
         // Editing an included file on disk makes this assembly out of date too.
         self.doc.record_includes(report.files.iter().skip(1).filter_map(|f| f.path.clone()));
-        let outcome = match report.program {
+        let outcome = match program {
             Some(program) => {
                 let summary = reports::assemble_success(&program, &name);
                 let warnings = program.diagnostics.clone();
@@ -63,7 +80,6 @@ impl MipsApp {
                 // addresses moved (also after a failed assembly, a reopened
                 // file or a restart, from the lines remembered then).
                 let fresh = self.machine.program.is_none();
-                let program = Arc::new(program);
                 self.machine.load(Arc::clone(&program));
                 self.machine.breakpoints = breakpoint_list::to_addresses(&program, &self.shell.breakpoints.lines);
                 let restored = self.machine.breakpoints.len();

@@ -29,5 +29,11 @@ fn assembly_errors_name_included_files() {
     assert!(h.app.shell.windows.include_viewer.open);
     assert_eq!(h.app.shell.windows.include_viewer.file, loc.file);
     assert_eq!(h.app.shell.source_files[loc.file as usize].name, "lib.asm");
+    // The window draws the failed build's files (it reads them through its WindowCtx).
+    let build = h.app.doc.last_build.clone().expect("every assembly leaves a build report");
+    assert_eq!(build.outcome, crate::build_report::Outcome::Failed);
+    assert_eq!(build.files[loc.file as usize].name, "lib.asm");
+    h.frame();
+    assert!(h.app.shell.windows.include_viewer.open, "still open once drawn");
     std::fs::remove_dir_all(&dir).unwrap();
 }

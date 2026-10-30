@@ -11,16 +11,14 @@ use crate::breakpoint_list::{BreakpointEvent, BreakpointsWindow};
 use crate::commands::Command;
 use crate::dialogs::{self, PendingOp, PromptChoice, PromptCtx, SyscallDialog, WelcomeChoice, WindowCtx};
 use crate::export_sheet::{ExportSheet, ExportSheetEvent};
-use crate::include_viewer::{IncludeViewer, ViewerCtx, ViewerEvent};
+use crate::include_viewer::{IncludeViewer, ViewerEvent};
 use crate::panels::{Action, RefTarget, Tab};
 use crate::range_dialog::{RangeDialog, RangeRequest};
 use crate::reference_window::{ReferenceWindow, ReferenceWindowEvent};
 use crate::settings_ui::{LoadedState, SettingsUi};
 use crate::statistics::StatisticsWindow;
 use eframe::egui;
-use mips_core::program::SourceFile;
-use mips_core::{DialogResponse, SourceLoc, Status};
-use std::collections::HashSet;
+use mips_core::DialogResponse;
 use std::time::SystemTime;
 
 /// Every window's open flag and state.
@@ -83,18 +81,7 @@ impl MipsApp {
         let now = ctx.input(|i| i.time);
         let mut ev = WindowEvents::default();
         let MipsApp { machine, doc, settings, log, run_view, actions, shell, workbench, .. } = self;
-        let Shell {
-            windows,
-            notifier,
-            commands,
-            loaded_args,
-            breakpoints,
-            frame_ui,
-            anchors,
-            workspace,
-            source_files,
-            ..
-        } = shell;
+        let Shell { windows, notifier, commands, loaded_args, breakpoints, frame_ui, anchors, workspace, .. } = shell;
         let loaded = LoadedState { program_args: loaded_args.as_deref(), last_reassemble_reason: None };
         let mut wcx = WindowCtx {
             machine,
@@ -124,9 +111,7 @@ impl MipsApp {
         windows.settings_ui.show(ctx, &mut wcx);
         windows.statistics.show(ctx, &mut wcx);
         ev.breakpoints = windows.breakpoints.show(ctx, &mut wcx);
-        if windows.include_viewer.open {
-            ev.include = show_include_viewer(ctx, &mut windows.include_viewer, &wcx, source_files);
-        }
+        ev.include = windows.include_viewer.show(ctx, &mut wcx);
         if windows.range_dialog.open {
             ev.range = windows.range_dialog.show(ctx, &mut wcx);
         }
@@ -183,28 +168,4 @@ impl MipsApp {
             Some(ReferenceWindowEvent::Close) | None => {}
         }
     }
-}
-
-/// The read-only "Included file" window; returns what the user did.
-fn show_include_viewer(
-    ctx: &egui::Context,
-    viewer: &mut IncludeViewer,
-    wcx: &WindowCtx,
-    files: &[SourceFile],
-) -> Vec<ViewerEvent> {
-    let machine = &*wcx.machine;
-    let breakpoint_lines: HashSet<SourceLoc> = match &machine.program {
-        Some(p) => machine.breakpoints.iter().filter_map(|&a| p.text_at(a)).map(|e| e.loc).collect(),
-        None => HashSet::new(),
-    };
-    let stale = wcx.doc.changed_includes();
-    let pc_loc = if machine.status == Status::Idle { None } else { machine.source_loc_at_pc() };
-    let cx = ViewerCtx {
-        files,
-        pc_loc,
-        breakpoint_lines: &breakpoint_lines,
-        diagnostics: &wcx.doc.diagnostics,
-        stale: &stale,
-    };
-    viewer.show(ctx, &cx)
 }

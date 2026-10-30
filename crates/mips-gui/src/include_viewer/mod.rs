@@ -9,9 +9,11 @@
 
 pub mod body;
 
+use crate::dialogs::WindowCtx;
 use crate::files;
 use crate::theme::{Palette, palette};
 use eframe::egui::{self, Color32, FontId, Id, RichText, TextFormat, text::LayoutJob};
+use mips_core::Status;
 use mips_core::assembler::{directive_names, pseudo_mnemonics};
 use mips_core::isa::{Op, registers};
 use mips_core::program::{Diagnostic, SourceFile, SourceLoc};
@@ -255,8 +257,33 @@ impl IncludeViewer {
         self.loaded.get(path).map(|l| l.lines.as_slice())
     }
 
-    /// Draw the window (when open); returns what the user did.
-    pub fn show(&mut self, ctx: &egui::Context, cx: &ViewerCtx) -> Vec<ViewerEvent> {
+    /// Draw the window while open (PLAN §3 C15); returns what the user did.
+    /// The files are those of the last build (`doc.last_build`), so the
+    /// window also shows them after a failed assembly.
+    pub fn show(&mut self, ctx: &egui::Context, wcx: &mut WindowCtx) -> Vec<ViewerEvent> {
+        if !self.open {
+            return Vec::new();
+        }
+        let machine = &*wcx.machine;
+        let breakpoint_lines: HashSet<SourceLoc> = match &machine.program {
+            Some(p) => machine.breakpoints.iter().filter_map(|&a| p.text_at(a)).map(|e| e.loc).collect(),
+            None => HashSet::new(),
+        };
+        let stale = wcx.doc.changed_includes();
+        let pc_loc = if machine.status == Status::Idle { None } else { machine.source_loc_at_pc() };
+        let files = wcx.doc.last_build.as_ref().map_or(&[][..], |b| b.files.as_slice());
+        let cx = ViewerCtx {
+            files,
+            pc_loc,
+            breakpoint_lines: &breakpoint_lines,
+            diagnostics: &wcx.doc.diagnostics,
+            stale: &stale,
+        };
+        self.draw(ctx, &cx)
+    }
+
+    /// Draw the window (when open) over `cx`; returns what the user did.
+    pub fn draw(&mut self, ctx: &egui::Context, cx: &ViewerCtx) -> Vec<ViewerEvent> {
         let mut events = Vec::new();
         if !self.open {
             return events;
@@ -487,7 +514,7 @@ mod tests {
         let frame = |viewer: &mut IncludeViewer, pc: Option<SourceLoc>| {
             let cx = ViewerCtx { files: &files, pc_loc: pc, breakpoint_lines: &bps, diagnostics: &[], stale: &[] };
             let mut events = Vec::new();
-            let mut out = ctx.run_ui(egui::RawInput::default(), |_| events = viewer.show(&ctx, &cx));
+            let mut out = ctx.run_ui(egui::RawInput::default(), |_| events = viewer.draw(&ctx, &cx));
             out.textures_delta.clear();
             events
         };
@@ -504,7 +531,7 @@ mod tests {
         let only_main = &files[..1];
         let cx = ViewerCtx { files: only_main, pc_loc: None, breakpoint_lines: &bps, diagnostics: &[], stale: &[] };
         let mut out = ctx.run_ui(egui::RawInput::default(), |_| {
-            viewer.show(&ctx, &cx);
+            viewer.draw(&ctx, &cx);
         });
         out.textures_delta.clear();
         assert!(!viewer.open);

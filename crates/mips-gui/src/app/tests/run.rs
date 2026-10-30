@@ -267,3 +267,36 @@ fn program_arguments_are_passed_on_load_and_reset() {
     h.act(Action::Reset);
     assert_eq!(h.app.shell.loaded_args, Some(vec!["x".to_string()]));
 }
+
+/// `snapshot_gen` (D65) changes only when observable state changes: a step,
+/// a debugger edit, the breakpoint book, a reset or an assembly; a plain
+/// repaint (the pointer moving while paused) never changes it.
+#[test]
+fn snapshot_gen_changes_only_with_observable_state() {
+    fn settle(h: &mut Harness) -> u64 {
+        h.frames(2);
+        let generation = h.app.run_view.snapshot_gen;
+        h.frames(2);
+        assert_eq!(h.app.run_view.snapshot_gen, generation, "stable while nothing changes");
+        generation
+    }
+    let mut h = Harness::with_source(PROGRAM);
+    h.act(Action::Assemble);
+    let mut last = settle(&mut h);
+    h.frame_with(vec![egui::Event::PointerMoved(Pos2::new(400.0, 300.0))], |_| {});
+    h.frame_with(vec![egui::Event::PointerMoved(Pos2::new(420.0, 310.0))], |_| {});
+    assert_eq!(h.app.run_view.snapshot_gen, last, "a repaint never changes it");
+    let addr = h.app.machine.program.as_ref().unwrap().first_address_for_line(SourceLoc::new(0, 3)).unwrap();
+    for what in ["a step", "a debugger edit", "a breakpoint", "a reset", "an assembly"] {
+        match what {
+            "a step" => h.act(Action::Step),
+            "a debugger edit" => h.app.shell.chrome.state_edited = true,
+            "a breakpoint" => h.act(Action::ToggleBreakpoint(addr)),
+            "a reset" => h.act(Action::Reset),
+            _ => h.act(Action::Assemble),
+        }
+        let now = settle(&mut h);
+        assert_ne!(now, last, "{what} changes it");
+        last = now;
+    }
+}

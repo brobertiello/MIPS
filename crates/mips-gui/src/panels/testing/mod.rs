@@ -299,6 +299,9 @@ fn contracts_are_reachable() {
     use crate::breakpoint_list::BreakpointEvent;
     let _ = (BreakpointEvent::SetEnabled(0, true), BreakpointEvent::SetAllEnabled(false));
     let _ = crate::include_viewer::ViewerEvent::Assemble;
+    use crate::include_viewer::{IncludeViewer, ViewerEvent};
+    let _: fn(&mut IncludeViewer, &egui::Context, &mut crate::dialogs::WindowCtx) -> Vec<ViewerEvent> =
+        IncludeViewer::show;
     let _ = crate::statistics::StatisticsWindow::show;
     use crate::range_dialog::{PrefillSource as _, RangeDialog, RangeRequest as _};
     let _ = (RangeDialog::open_with, RangeDialog::show);
