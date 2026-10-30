@@ -1003,6 +1003,7 @@ mod summary_tests {
     fn summary_glyphs_are_drawable() {
         let ctx = egui::Context::default();
         crate::panels::testing::install(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
         let missing = crate::wb::text::missing_glyphs(&ctx, &egui::FontFamily::Monospace, "…");
         assert!(missing.iter().all(|&ch| crate::wb::icons::glyph_icon(ch).is_some()), "{missing:?}");
     }

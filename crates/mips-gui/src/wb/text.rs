@@ -377,16 +377,42 @@ pub fn missing_glyphs(ctx: &Context, family: &FontFamily, text: &str) -> Vec<cha
     let font = FontId::new(14.0, bound_family(ctx, family));
     let mut missing = Vec::new();
     ctx.fonts_mut(|f| {
+        let mut replacement = None;
         for c in text.chars() {
             if c.is_whitespace() || c.is_control() || missing.contains(&c) {
                 continue;
             }
-            if !f.has_glyph(&font, c) {
+            if lacks_glyph(f, &font, c, &mut replacement) {
                 missing.push(c);
             }
         }
     });
     missing
+}
+
+/// The atlas cell of `font`'s replacement glyph, once looked up.
+type Replacement = Option<Option<[[u16; 2]; 2]>>;
+
+/// Whether `font` draws `c` as its replacement glyph. egui 0.36's `has_glyph`
+/// also answers false for every char of the face that holds the replacement
+/// glyph (◻); for Monospace that is Hack, so even "a" and "·" would count.
+fn lacks_glyph(
+    f: &mut eframe::egui::epaint::text::FontsView<'_>,
+    font: &FontId,
+    c: char,
+    replacement: &mut Replacement,
+) -> bool {
+    if f.has_glyph(font, c) {
+        return false;
+    }
+    let uv = glyph_uv(f, font, c);
+    uv == *replacement.get_or_insert_with(|| glyph_uv(f, font, '◻'))
+}
+
+/// The atlas cell (min, max) a lone `c` is drawn from in `font`.
+fn glyph_uv(f: &mut eframe::egui::epaint::text::FontsView<'_>, font: &FontId, c: char) -> Option<[[u16; 2]; 2]> {
+    let galley = f.layout_no_wrap(c.to_string(), font.clone(), Color32::PLACEHOLDER);
+    galley.rows.first().and_then(|row| row.glyphs.first()).map(|glyph| [glyph.uv_rect.min, glyph.uv_rect.max])
 }
 
 /// Room a painted glyph takes in running text and the size of its icon, both
@@ -445,9 +471,8 @@ struct Mark {
 enum CharKind {
     /// In the run's font.
     Plain,
-    /// Missing from the run's font but in egui's proportional fonts (egui's
-    /// monospace font lacks · … — “ ” × and friends): set in the proportional
-    /// family at the same size.
+    /// Missing from the run's font but in egui's proportional fonts: set in
+    /// the proportional family at the same size.
     Fallback,
     /// Painted as an icon.
     Icon(Icon),
@@ -461,12 +486,13 @@ fn char_kinds(ctx: &Context, text: &str, format: &TextFormat) -> Vec<CharKind> {
         text.chars().map(|c| icons::glyph_icon(c).map_or(CharKind::Plain, CharKind::Icon)).collect();
     if check {
         ctx.fonts_mut(|f| {
+            let (mut own, mut other) = (None, None);
             for (kind, c) in kinds.iter_mut().zip(text.chars()) {
                 if *kind == CharKind::Plain
                     && !c.is_ascii()
                     && !c.is_whitespace()
-                    && !f.has_glyph(&format.font_id, c)
-                    && f.has_glyph(&fallback, c)
+                    && lacks_glyph(f, &format.font_id, c, &mut own)
+                    && !lacks_glyph(f, &fallback, c, &mut other)
                 {
                     *kind = CharKind::Fallback;
                 }
@@ -695,6 +721,9 @@ mod tests {
         assert_eq!(missing.iter().filter(|&&c| c == '▸').count(), 1);
         assert!(!missing.contains(&'a') && !missing.contains(&' ') && !missing.contains(&'\n'));
         assert!(!missing.contains(&'·'), "the middle dot is in egui's fonts");
+        // egui's has_glyph says no for every char of Hack (the Monospace face
+        // holding ◻); the chars it really draws are not missing.
+        assert_eq!(missing_glyphs(&ctx, &FontFamily::Monospace, "abc ·"), Vec::<char>::new());
         // A named family that is not bound falls back instead of panicking.
         let named = FontFamily::Name(fonts::SANS_600.into());
         assert!(missing_glyphs(&ctx, &named, "abc").is_empty());

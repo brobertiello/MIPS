@@ -416,6 +416,7 @@ mod tests {
     fn label_glyphs_are_drawable() {
         let ctx = eframe::egui::Context::default();
         crate::panels::testing::install(&ctx);
+        ctx.run_ui(eframe::egui::RawInput::default(), |_| {}).textures_delta.clear();
         let family = eframe::egui::FontFamily::Proportional;
         for text in ["◀ Back", "▶ Run", "❚❚ Pause", "↻ Run again", "Speed 30/s ▾"] {
             for ch in crate::wb::text::missing_glyphs(&ctx, &family, text) {

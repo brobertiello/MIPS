@@ -139,6 +139,7 @@ mod tests {
     fn label_glyphs_are_drawable() {
         let ctx = eframe::egui::Context::default();
         crate::panels::testing::install(&ctx);
+        ctx.run_ui(eframe::egui::RawInput::default(), |_| {}).textures_delta.clear();
         let missing = wb::text::missing_glyphs(&ctx, &eframe::egui::FontFamily::Monospace, "step 0 · nothing");
         assert!(missing.iter().all(|&ch| wb::icons::glyph_icon(ch).is_some()), "{missing:?}");
     }
