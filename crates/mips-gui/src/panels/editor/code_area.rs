@@ -27,7 +27,7 @@ use super::ruler::{self, BarEvent, ScrollMap, Tick};
 use super::start::{self, StartAction};
 use super::{
     Action, Bar, ContextInfo, DiagMark, EditorPanel, LOCKED_HINT, Markers, PanelCtx, PendingScroll, Selection,
-    editor_selection, edits, from_range, gutter_id, help, help_tooltip, ops, text_id, to_range,
+    editor_selection, edits, from_range, gutter_id, help, hover, ops, text_id, to_range,
 };
 use crate::build_report::QuickFix;
 use crate::document::Document;
@@ -145,7 +145,13 @@ struct FrameData {
     blank: bool,
     now: f64,
     typed: bool,
+    /// The code area (the hover card stays inside it).
+    pane: Rect,
 }
+
+/// What the hover card shows: the help, the problems under the pointer and
+/// the span it is anchored to (row, columns).
+type HoverCard<'a> = (help::Help, Vec<&'a DiagMark>, (usize, Range<usize>));
 
 /// What the scrolled body hands back.
 struct BodyOut {
@@ -341,6 +347,7 @@ impl EditorPanel {
             blank,
             now,
             typed,
+            pane: area,
         };
         let scrolled = scroll_area.show(ui, |ui| self.code_body(ui, cx, &frame));
         debug_assert_eq!(scrolled.id, scroll_id, "the reset above must target the code area's ScrollArea");
@@ -451,7 +458,9 @@ impl EditorPanel {
         let pointer_busy = ctx.input(|inp| inp.pointer.any_down());
         let mut hovered_target = None;
         let mut hovered_span: Option<(usize, Range<usize>)> = None;
-        let mut tooltip: Option<(Option<help::Help>, Vec<&DiagMark>)> = None;
+        // The hover card: the help (empty for a problem alone), the problems
+        // under the pointer, and the span it is anchored to (row, columns).
+        let mut tooltip: Option<HoverCard<'_>> = None;
         if let Some((i, Some(col))) = pointer_row_col {
             let line_text = rows[i].text();
             let byte = ops::char_to_byte(&line_text, col);
@@ -466,10 +475,12 @@ impl EditorPanel {
                 && !pointer_busy
             {
                 let cols = ops::byte_to_char(&line_text, bytes.start)..ops::byte_to_char(&line_text, bytes.end);
-                hovered_span = Some((i, cols));
-                tooltip = Some((Some(help::help_for(target)), diags));
+                hovered_span = Some((i, cols.clone()));
+                self.chrome.hover_token = Some(line_text[bytes.clone()].to_string());
+                tooltip = Some((help::help_for_line(target, &line_text), diags, (i, cols)));
             } else if !diags.is_empty() && !pointer_busy {
-                tooltip = Some((None, diags));
+                let span = ops::diagnostic_span(&line_text, diags[0].column);
+                tooltip = Some((help::Help::default(), diags, (i, span)));
             }
             hovered_target = found.map(|(t, _)| t);
         }
@@ -605,9 +616,23 @@ impl EditorPanel {
             }
         }
 
-        // ---- hover help, Ctrl+click to definition, context menu
-        if let Some((help, diags)) = &tooltip {
-            output.response.response.clone().on_hover_ui_at_pointer(|ui| help_tooltip(ui, help.as_ref(), diags, p));
+        // ---- the hover card (after the tooltip delay), Ctrl+click to definition, context menu
+        let key = tooltip.as_ref().map(|(_, _, key)| key.clone());
+        if key != self.chrome.hover_key {
+            self.chrome.hover_key = key;
+            self.chrome.hover_since = f.now;
+        }
+        if let Some((help, diags, (i, cols))) = &tooltip {
+            let delay = f64::from(ui.style().interaction.tooltip_delay);
+            let waited = f.now - self.chrome.hover_since;
+            if waited >= delay {
+                let x0 = col_x(*i, cols.start).max(text_left);
+                let anchor = Rect::from_x_y_ranges(x0..=col_x(*i, cols.end).max(x0 + 1.0), row_y(*i));
+                let pairs: Vec<(Severity, &str)> = diags.iter().map(|d| (d.severity, d.message.as_str())).collect();
+                hover::card(ui, help, &pairs, anchor, f.pane);
+            } else {
+                ctx.request_repaint_after_secs((delay - waited) as f32);
+            }
         }
         if output.response.clicked()
             && ctx.input(|i| i.modifiers.command)

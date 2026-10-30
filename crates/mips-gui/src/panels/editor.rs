@@ -3,11 +3,16 @@
 //! find/replace, go-to-line, auto-indent, soft tabs, comment toggling and
 //! hover help for mnemonics, directives and registers.
 //!
-//! Layout, top to bottom: a toolbar row, the find/replace or go-to-line bar
-//! (when open), banners (stale program, editing locked while running,
-//! transient notices) and the code area (`code_area.rs`: gutter, tints,
-//! overview ruler, long-line markers, error popover). A blank document shows
-//! one editable row and the start chooser below it (`start.rs`).
+//! Layout, top to bottom (`chrome.rs`): the 34 px file tab strip (the
+//! document, its `.include`d files read-only, the save note), the find /
+//! replace or go-to-line bar (when open), notice strips (F1 notices, editing
+//! locked while running, stale program, converted encoding, lossy bytes, an
+//! included file), the code area (`code_area.rs`: gutter, tints, overview
+//! ruler, long-line markers, error popover, hover card) or an included file
+//! (`include_viewer::body`), and the 28 px footer. A blank document shows one
+//! editable row and the start chooser below it (`start.rs`). The Messages
+//! popover (`messages_popover.rs`) opens over the code from
+//! `nav.open_messages_popover`.
 
 pub mod chrome;
 pub mod code_area;
@@ -34,12 +39,12 @@ pub mod ui_tests;
 use super::{Action, EditorSelect, PanelCtx, RefTarget};
 use crate::build_report::{ProblemFix, QuickFix};
 use crate::document::Document;
-use crate::panels::TabBadge;
-use crate::theme::{self, Palette};
+use crate::panels::{Tab, TabBadge};
+use chrome::View;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditState;
-use eframe::egui::{self, Align, Color32, Key, Modifiers, Rect, RichText, Stroke, UiBuilder, pos2, vec2};
-use help::{Help, HelpLine, HelpTarget};
+use eframe::egui::{self, Key, Modifiers, Rect, UiBuilder, Vec2, pos2, vec2};
+use help::HelpTarget;
 use mips_core::{Program, Severity, SourceLoc, Status};
 use ops::Selection;
 use std::collections::{HashMap, HashSet};
@@ -75,6 +80,8 @@ pub enum EditorRequest {
 enum Bar {
     #[default]
     Hidden,
+    /// The find / replace bar; `replace`: Ctrl+H opened it (the Replace
+    /// field takes the focus; the field itself is always shown).
     Find {
         replace: bool,
     },
@@ -88,6 +95,8 @@ struct FindState {
     replacement: String,
     opts: search::SearchOptions,
     matches: Vec<search::Match>,
+    /// Why the query is not a valid regular expression (regex on).
+    error: Option<String>,
     /// What `matches` were computed from: (text, query, options).
     key: Option<(String, String, search::SearchOptions)>,
     /// Index of the highlighted match.
@@ -106,7 +115,16 @@ impl FindState {
         {
             return;
         }
-        self.matches = search::find_all(text, &self.query, self.opts);
+        match search::search(text, &self.query, self.opts) {
+            Ok(matches) => {
+                self.matches = matches;
+                self.error = None;
+            }
+            Err(reason) => {
+                self.matches = Vec::new();
+                self.error = Some(reason);
+            }
+        }
         self.current = search::next_match(&self.matches, self.origin);
         self.key = Some((text.to_string(), self.query.clone(), self.opts));
     }
@@ -280,6 +298,10 @@ pub struct EditorPanel {
     popover: popover::ErrorPopover,
     /// The start chooser of a blank document.
     start: start::StartChooser,
+    /// File tabs, the included file shown, the hover state and other chrome state.
+    chrome: chrome::ChromeState,
+    /// The Messages popover (PLAN D25).
+    messages: messages_popover::MessagesPopover,
 }
 
 /// The undoer's answers for one editor state (document, revision, caret).
@@ -333,6 +355,8 @@ impl EditorPanel {
             code: code_area::CodeAreaState::default(),
             popover: popover::ErrorPopover::default(),
             start: start::StartChooser::default(),
+            chrome: chrome::ChromeState::default(),
+            messages: messages_popover::MessagesPopover::default(),
         }
     }
 
@@ -347,24 +371,60 @@ impl EditorPanel {
         self.cursor
     }
 
-    /// Draw the editor tab: toolbar, find / go-to bar, banners and the code.
+    /// Draw the editor tab: file tabs, find / go-to bar, notices, the code
+    /// (or an included file), the footer and the Messages popover.
     pub fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+        let ctx = ui.ctx().clone();
         let now = ui.input(|i| i.time);
-        self.detect_new_document(ui.ctx(), cx.doc);
-        self.consume_nav(cx, now);
-        self.consume_edit_nav(ui.ctx(), cx, now);
+        self.detect_new_document(&ctx, cx.doc);
+        let tabs = chrome::include_tabs(cx.doc);
+        if self.chrome.view != View::Main && self.shown_include(&tabs).is_none() {
+            // The include went away (re-assembled without it).
+            self.show_main(&ctx);
+        }
+        self.consume_nav(&ctx, cx, &tabs, now);
+        self.consume_edit_nav(&ctx, cx, &tabs, now);
+        if std::mem::take(&mut cx.nav.open_messages_popover) {
+            self.messages.open(&ctx);
+        }
         self.handle_shortcuts(ui, cx, now);
-        self.toolbar(ui, cx);
+
+        let full = ui.available_rect_before_wrap();
+        let s = crate::wb::metrics(ui).s;
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        self.file_tabs(ui, cx, &tabs);
+        let include = self.shown_include(&tabs);
+        let include_text: Option<String> = include.as_ref().map(|tab| match &tab.path {
+            Some(path) => self.chrome.text_of(path, now).clone().unwrap_or_default(),
+            None => String::new(),
+        });
         match self.bar {
             Bar::Hidden => {}
-            Bar::Find { replace } => self.find_bar(ui, cx, replace, now),
-            Bar::GotoLine => self.goto_bar(ui, cx),
+            Bar::Find { replace } => self.find_bar(ui, cx, replace, now, include_text.as_deref()),
+            Bar::GotoLine => {
+                let lines = ops::line_count(include_text.as_deref().unwrap_or(&cx.doc.text));
+                self.goto_bar(ui, cx, lines);
+            }
         }
-        // After the toolbar and bars (which may queue requests) but before the
-        // text is drawn: the editor's selection is still intact here.
-        self.process_requests(ui, cx, now);
-        self.banners(ui, cx, now);
-        self.code_area(ui, cx);
+        // After the bars (which may queue requests) but before the text is
+        // drawn: the editor's selection is still intact here.
+        self.process_requests(ui, cx, now, include_text.as_deref());
+        self.notices(ui, cx, now, include.as_ref());
+
+        let footer_h = (chrome::FOOTER_PX * s).round();
+        let rest = ui.available_rect_before_wrap();
+        let body = Rect::from_min_max(rest.min, pos2(rest.right(), (full.bottom() - footer_h).max(rest.top())));
+        self.chrome.hover_token = None;
+        ui.scope_builder(UiBuilder::new().max_rect(body), |ui| match &include {
+            Some(tab) => self.include_view(ui, cx, tab, now),
+            None => self.code_area(ui, cx),
+        });
+        let footer = Rect::from_min_max(pos2(full.left(), body.bottom()), full.max);
+        self.footer(ui, cx, footer, include.as_ref());
+        ui.advance_cursor_after_rect(Rect::from_min_max(rest.min, full.max));
+        if self.messages.show(&ctx, body, cx.log, &cx.doc.text).is_some() {
+            cx.act(Action::Focus(Tab::Messages));
+        }
         self.doc_id = Some(cx.doc.id);
         self.update_undo_flags(ui.ctx(), cx.doc, now);
         let names: PublishedNames = (cx.doc.id, cx.doc.revision, self.highlighter.names());
@@ -416,6 +476,8 @@ impl EditorPanel {
         self.followed_pc_line = None;
         self.cursor = None;
         self.context = None;
+        self.chrome.new_document();
+        self.messages.close();
     }
 
     // ------------------------------------------------------------ navigation & commands
@@ -432,11 +494,16 @@ impl EditorPanel {
         self.focus_editor = true;
     }
 
-    /// Handle `nav.editor_line` (from the Messages panel, Labels, Text Segment ...).
-    fn consume_nav(&mut self, cx: &mut PanelCtx, now: f64) {
+    /// Handle `nav.editor_line` (from the Messages panel, Labels, Text
+    /// Segment ...): a line of the document, or of an included file, which
+    /// opens that file's include tab at the line (WA §7.1).
+    fn consume_nav(&mut self, ctx: &egui::Context, cx: &mut PanelCtx, tabs: &[chrome::IncludeTab], now: f64) {
         let Some(loc) = cx.nav.editor_line.take() else { return };
         if loc.file == 0 {
+            self.show_main(ctx);
             self.goto_line(&cx.doc.text, (loc.line as usize).saturating_sub(1));
+        } else if let Some(tab) = chrome::tab_for(loc, cx.doc, cx.machine, tabs) {
+            self.open_include(ctx, &tab.name, Some(loc.line));
         } else {
             self.include_notice(cx, loc, now);
         }
@@ -464,10 +531,13 @@ impl EditorPanel {
     /// Handle `nav.editor_select` (go to a line and select a span, e.g. a
     /// problem's token) and `nav.editor_insert` (Insert template: at the
     /// caret, replacing any selection, as one undo step).
-    fn consume_edit_nav(&mut self, ctx: &egui::Context, cx: &mut PanelCtx, now: f64) {
+    fn consume_edit_nav(&mut self, ctx: &egui::Context, cx: &mut PanelCtx, tabs: &[chrome::IncludeTab], now: f64) {
         if let Some(select) = cx.nav.editor_select.take() {
             if select.loc.file == 0 {
+                self.show_main(ctx);
                 self.select_span(&cx.doc.text, &select);
+            } else if let Some(tab) = chrome::tab_for(select.loc, cx.doc, cx.machine, tabs) {
+                self.open_include(ctx, &tab.name, Some(select.loc.line));
             } else {
                 self.include_notice(cx, select.loc, now);
             }
@@ -477,6 +547,8 @@ impl EditorPanel {
             self.set_notice(LOCKED_HINT, now);
             return;
         }
+        // Inserting goes into the document: show it.
+        self.show_main(ctx);
         let sel = self.pending_selection.take().or_else(|| editor_selection(ctx)).unwrap_or_default();
         let (line, col) = ops::line_col(&cx.doc.text, sel.start());
         let op = edits::TextEditOp {
@@ -528,6 +600,9 @@ impl EditorPanel {
         }
         if goto {
             self.request(EditorRequest::GotoLine);
+        }
+        if self.messages.is_open() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.messages.close();
         }
         if self.bar != Bar::Hidden && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.close_bar();
@@ -599,15 +674,25 @@ impl EditorPanel {
         self.focus_bar = true;
     }
 
-    fn process_requests(&mut self, ui: &egui::Ui, cx: &mut PanelCtx, now: f64) {
+    /// Carry out the queued requests; `include` is the text of the included
+    /// file shown, if one is (find works there, read-only).
+    fn process_requests(&mut self, ui: &egui::Ui, cx: &mut PanelCtx, now: f64, include: Option<&str>) {
         if self.requests.is_empty() {
             return;
         }
         let ctx = ui.ctx().clone();
         for req in std::mem::take(&mut self.requests) {
+            if !matches!(req, EditorRequest::Find | EditorRequest::Replace | EditorRequest::GotoLine) {
+                // Edits act on the document: show it.
+                self.show_main(&ctx);
+            }
             match req {
                 EditorRequest::Find | EditorRequest::Replace => {
-                    self.open_find(&cx.doc.text, editor_selection(&ctx), req == EditorRequest::Replace);
+                    let replace = req == EditorRequest::Replace;
+                    match include {
+                        Some(text) => self.open_find(text, None, replace),
+                        None => self.open_find(&cx.doc.text, editor_selection(&ctx), replace),
+                    }
                 }
                 EditorRequest::GotoLine => {
                     self.bar = Bar::GotoLine;
@@ -675,169 +760,6 @@ impl EditorPanel {
         self.focus_editor = true;
     }
 
-    // ------------------------------------------------------------ toolbar, bars, banners
-
-    fn toolbar(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
-        let pal = theme::palette(ui);
-        let editable = !cx.run.running;
-        ui.horizontal(|ui| {
-            if ui.small_button("🔍 Find").on_hover_text("Find text in the source (Ctrl+F)").clicked() {
-                self.request(EditorRequest::Find);
-            }
-            if ui.small_button("Replace").on_hover_text("Find and replace text (Ctrl+H)").clicked() {
-                self.request(EditorRequest::Replace);
-            }
-            if ui.small_button("Go to line").on_hover_text("Jump to a line number (Ctrl+G)").clicked() {
-                self.request(EditorRequest::GotoLine);
-            }
-            ui.separator();
-            let comment = ui
-                .add_enabled(editable, egui::Button::new("# Comment").small())
-                .on_hover_text("Comment out the selected lines with #, or uncomment them (Ctrl+/)")
-                .on_disabled_hover_text(LOCKED_HINT);
-            if comment.clicked() {
-                self.request(EditorRequest::ToggleComment);
-            }
-            let undo = ui
-                .add_enabled(editable, egui::Button::new("⟲ Undo").small())
-                .on_hover_text("Undo the last edit (Ctrl+Z)")
-                .on_disabled_hover_text(LOCKED_HINT);
-            if undo.clicked() {
-                self.request(EditorRequest::Undo);
-            }
-            let redo = ui
-                .add_enabled(editable, egui::Button::new("⟳ Redo").small())
-                .on_hover_text("Redo the last undone edit (Ctrl+Y)")
-                .on_disabled_hover_text(LOCKED_HINT);
-            if redo.clicked() {
-                self.request(EditorRequest::Redo);
-            }
-            ui.separator();
-            ui.checkbox(&mut self.follow_pc, "Follow PC").on_hover_text(
-                "While stepping, scroll to the line of the next instruction to run \
-                 (the highlighted line with the arrow in the margin).",
-            );
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                let lines = ops::line_count(&cx.doc.text);
-                let caret = self.cursor_line_col().map(|(l, c)| format!("Ln {l}, Col {c}   ")).unwrap_or_default();
-                ui.label(RichText::new(format!("{caret}{lines} lines")).monospace().color(pal.muted))
-                    .on_hover_text("Text cursor position and the number of lines in the file. Hover over an instruction, directive or register in the code for a quick explanation; press F1 to open it in the Reference.");
-            });
-        });
-    }
-
-    fn find_bar(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx, replace: bool, now: f64) {
-        let pal = theme::palette(ui);
-        let ctx = ui.ctx().clone();
-        let editable = !cx.run.running;
-        self.find.refresh(&cx.doc.text);
-        let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
-        let shift = ui.input(|i| i.modifiers.shift);
-        let mut navigate: Option<bool> = None;
-        let mut query_changed = false;
-        let (mut do_replace, mut do_replace_all, mut close, mut show_replace) = (false, false, false, false);
-        egui::Grid::new("editor_find_grid").num_columns(2).spacing([6.0, 3.0]).show(ui, |ui| {
-            ui.label("Find");
-            ui.horizontal(|ui| {
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.find.query)
-                        .id(find_id())
-                        .desired_width(200.0)
-                        .hint_text("text to find"),
-                );
-                if std::mem::take(&mut self.focus_bar) {
-                    resp.request_focus();
-                    let mut state = TextEditState::load(&ctx, find_id()).unwrap_or_default();
-                    let len = self.find.query.chars().count();
-                    state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(len))));
-                    state.store(&ctx, find_id());
-                }
-                query_changed |= resp.changed();
-                if resp.lost_focus() && enter_pressed {
-                    navigate = Some(!shift);
-                    resp.request_focus();
-                }
-                if ui.small_button("⏶").on_hover_text("Previous match (Shift+Enter)").clicked() {
-                    navigate = Some(false);
-                }
-                if ui.small_button("⏷").on_hover_text("Next match (Enter)").clicked() {
-                    navigate = Some(true);
-                }
-                query_changed |= ui
-                    .toggle_value(&mut self.find.opts.match_case, "Aa")
-                    .on_hover_text("Match case: only find text with exactly the same upper/lower case")
-                    .changed();
-                query_changed |= ui
-                    .toggle_value(&mut self.find.opts.whole_word, "W")
-                    .on_hover_text("Whole word: skip matches inside longer names (so $t1 does not match $t10)")
-                    .changed();
-                let counter = search::counter_text(&self.find.query, self.find.matches.len(), self.find.current);
-                let color = if self.find.matches.is_empty() { pal.error } else { pal.muted };
-                ui.label(RichText::new(counter).color(color));
-                if !replace && ui.small_button("Replace…").on_hover_text("Show the replace field (Ctrl+H)").clicked()
-                {
-                    show_replace = true;
-                }
-                if ui.small_button("✖").on_hover_text("Close the find bar (Esc)").clicked() {
-                    close = true;
-                }
-            });
-            ui.end_row();
-            if replace {
-                ui.label("Replace");
-                ui.horizontal(|ui| {
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.find.replacement)
-                            .id(replace_id())
-                            .desired_width(200.0)
-                            .hint_text("replacement text"),
-                    );
-                    if resp.lost_focus() && enter_pressed {
-                        do_replace = true;
-                        resp.request_focus();
-                    }
-                    let can = editable && !self.find.matches.is_empty();
-                    let why = if editable { "No matches to replace." } else { LOCKED_HINT };
-                    do_replace |= ui
-                        .add_enabled(can, egui::Button::new("Replace").small())
-                        .on_hover_text("Replace the highlighted match, then move to the next one (Enter in this field)")
-                        .on_disabled_hover_text(why)
-                        .clicked();
-                    do_replace_all |= ui
-                        .add_enabled(can, egui::Button::new("Replace all").small())
-                        .on_hover_text(format!(
-                            "Replace all {} matches at once (a single Undo restores them)",
-                            self.find.matches.len()
-                        ))
-                        .on_disabled_hover_text(why)
-                        .clicked();
-                });
-                ui.end_row();
-            }
-        });
-        if query_changed {
-            self.find.refresh(&cx.doc.text);
-            if let Some(i) = self.find.current {
-                self.reveal_match(i);
-            }
-        }
-        if let Some(forward) = navigate {
-            self.step_match(forward);
-        }
-        if do_replace {
-            self.replace_current(&ctx, cx);
-        }
-        if do_replace_all {
-            self.replace_all(&ctx, cx, now);
-        }
-        if show_replace {
-            self.bar = Bar::Find { replace: true };
-        }
-        if close {
-            self.close_bar();
-        }
-    }
-
     /// Keep the caret of `sel` in view (edits made outside the `TextEdit`
     /// do not trigger its own scroll-to-cursor).
     fn reveal_caret(&mut self, text: &str, sel: Selection) {
@@ -845,8 +767,17 @@ impl EditorPanel {
         self.pending_scroll = Some(PendingScroll { line, cols: Some(col..col + 1), center: false });
     }
 
-    /// Select match `i` in the editor and scroll to it.
+    /// Select match `i` in the editor and scroll to it (in an included
+    /// file: scroll to its line and put the caret there).
     fn reveal_match(&mut self, i: usize) {
+        if let View::Include(name) = &self.chrome.view {
+            if let Some(m) = self.find.matches.get(i) {
+                let line = m.line as u32 + 1;
+                self.chrome.scroll_to = Some(line);
+                self.chrome.scrolls.entry(name.clone()).or_default().caret_line = Some(line);
+            }
+            return;
+        }
         if let Some(m) = self.find.matches.get(i) {
             self.pending_selection = Some(Selection::new(m.chars.start, m.chars.end));
             self.pending_scroll = Some(PendingScroll { line: m.line, cols: Some(m.cols.clone()), center: true });
@@ -870,7 +801,7 @@ impl EditorPanel {
     }
 
     fn replace_current(&mut self, ctx: &egui::Context, cx: &mut PanelCtx) {
-        if cx.run.running {
+        if cx.run.running || self.chrome.view != View::Main {
             return;
         }
         self.find.refresh(&cx.doc.text);
@@ -888,7 +819,7 @@ impl EditorPanel {
     }
 
     fn replace_all(&mut self, ctx: &egui::Context, cx: &mut PanelCtx, now: f64) {
-        if cx.run.running {
+        if cx.run.running || self.chrome.view != View::Main {
             return;
         }
         self.find.refresh(&cx.doc.text);
@@ -905,87 +836,6 @@ impl EditorPanel {
         self.find.refresh(&cx.doc.text);
         let what = if n == 1 { "occurrence" } else { "occurrences" };
         self.set_notice(format!("Replaced {n} {what} of \"{}\". Undo (Ctrl+Z) restores them.", self.find.query), now);
-    }
-
-    fn goto_bar(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
-        let pal = theme::palette(ui);
-        let lines = ops::line_count(&cx.doc.text);
-        let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
-        let (mut go, mut close) = (false, false);
-        ui.horizontal(|ui| {
-            ui.label("Go to line");
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.goto_text)
-                    .id(goto_id())
-                    .desired_width(70.0)
-                    .hint_text(format!("1-{lines}")),
-            );
-            if std::mem::take(&mut self.focus_bar) {
-                resp.request_focus();
-            }
-            if resp.changed() {
-                self.goto_error = None;
-            }
-            go |= resp.lost_focus() && enter_pressed;
-            go |= ui.small_button("Go").on_hover_text("Move the text cursor to that line (Enter)").clicked();
-            match &self.goto_error {
-                Some(err) => ui.label(RichText::new(err).color(pal.error)),
-                None => ui.label(RichText::new(format!("The file has {lines} lines.")).color(pal.muted)),
-            };
-            close |= ui.small_button("✖").on_hover_text("Close (Esc)").clicked();
-        });
-        if go {
-            match ops::parse_line_number(&self.goto_text, lines) {
-                Ok(line) => {
-                    self.goto_line(&cx.doc.text, line - 1);
-                    self.bar = Bar::Hidden;
-                }
-                Err(msg) => {
-                    self.goto_error = Some(msg);
-                    ui.memory_mut(|m| m.request_focus(goto_id()));
-                }
-            }
-        }
-        if close {
-            self.close_bar();
-        }
-    }
-
-    fn banners(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx, now: f64) {
-        let pal = theme::palette(ui);
-        if cx.run.running
-            && banner(
-                ui,
-                pal.info,
-                "🔒",
-                "The program is running, so the source is read-only. Pause (F6) to edit it.",
-                Some(("Pause", "Pause the program (F6)")),
-            )
-        {
-            cx.act(Action::Pause);
-        }
-        if cx.machine.program.is_some()
-            && cx.doc.needs_assemble()
-            && banner(
-                ui,
-                pal.warning,
-                "⚠",
-                "Source changed since last assemble: the simulator is still running the previous version.",
-                Some(("Assemble (F3)", "Assemble the edited source and reload the program (F3)")),
-            )
-        {
-            cx.act(Action::Assemble);
-        }
-        match &self.notice {
-            Some((text, until)) if now < *until => {
-                let text = text.clone();
-                let remaining = *until - now;
-                banner(ui, pal.info, "ℹ", &text, None);
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(remaining.max(0.05)));
-            }
-            Some(_) => self.notice = None,
-            None => {}
-        }
     }
 
     // ------------------------------------------------------------ code area
@@ -1088,65 +938,6 @@ fn match_edit(m: &search::Match, replacement: &str) -> edits::TextEditOp {
     edits::TextEditOp { line, chars: m.cols.clone(), replacement: replacement.to_string() }
 }
 
-/// A coloured notice strip with an icon, text and an optional button.
-/// Returns whether the button was clicked.
-fn banner(ui: &mut egui::Ui, color: Color32, icon: &str, text: &str, button: Option<(&str, &str)>) -> bool {
-    let mut clicked = false;
-    egui::Frame::new()
-        .fill(color.gamma_multiply(0.15))
-        .stroke(Stroke::new(1.0, color.gamma_multiply(0.6)))
-        .corner_radius(egui::CornerRadius::same(4))
-        .inner_margin(egui::Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(icon).color(color));
-                ui.label(text);
-                if let Some((label, tip)) = button {
-                    clicked = ui.small_button(label).on_hover_text(tip).clicked();
-                }
-            });
-        });
-    clicked
-}
-
-fn severity_style(severity: Severity, pal: &Palette) -> (&'static str, &'static str, Color32) {
-    match severity {
-        Severity::Error => ("✖", "Error", pal.error),
-        Severity::Warning => ("⚠", "Warning", pal.warning),
-    }
-}
-
-/// Tooltip for a token in the text: diagnostics under the pointer, then help.
-fn help_tooltip(ui: &mut egui::Ui, help: Option<&Help>, diags: &[&DiagMark], pal: &Palette) {
-    ui.set_max_width(440.0);
-    for d in diags {
-        let (icon, kind, color) = severity_style(d.severity, pal);
-        ui.label(RichText::new(format!("{icon} {kind}: {}", d.message)).color(color));
-    }
-    let Some(help) = help else { return };
-    if !diags.is_empty() {
-        ui.separator();
-    }
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(&help.title).monospace().strong());
-        ui.label(RichText::new(format!("— {}", help.summary)));
-    });
-    for line in &help.lines {
-        match line {
-            HelpLine::Text(s) => {
-                ui.label(s);
-            }
-            HelpLine::Code(s) => {
-                ui.label(RichText::new(s).monospace());
-            }
-            HelpLine::Hint(s) => {
-                ui.label(RichText::new(s).color(pal.muted).small());
-            }
-        }
-    }
-}
-
 /// Editor hooks for the shell (PLAN §3 C18).
 impl EditorPanel {
     /// The tab's badge (title suffix and mark).
@@ -1180,10 +971,19 @@ impl EditorPanel {
         editor_selection(ctx).is_some_and(|sel| !sel.is_empty())
     }
 
-    /// A hint for the Write status bar ("FIND · 3 MATCHES", …). None so far:
-    /// the Write status model (SHELL-HEADER, W-CHROME) decides what it shows.
+    /// The editor's hint for the right of the Write status bar (SS §8.3):
+    /// `ENTER GOES TO LINE {n} · ESC CLOSES` while the go-to bar is open (n =
+    /// the typed line, clamped, else the last line), `HOVER FOR HELP · F1
+    /// OPENS THE REFERENCE` while the pointer is on a token with help.
     pub fn status_hint(&self) -> Option<String> {
-        None
+        if self.bar == Bar::GotoLine {
+            let n = chrome::goto_target(&self.goto_text, self.chrome.goto_lines.max(1));
+            return Some(format!(
+                "ENTER GOES TO LINE {} \u{b7} ESC CLOSES",
+                crate::run_loop::group_thousands(n as u64)
+            ));
+        }
+        self.chrome.hover_token.as_ref().map(|_| "HOVER FOR HELP \u{b7} F1 OPENS THE REFERENCE".to_string())
     }
 }
 
