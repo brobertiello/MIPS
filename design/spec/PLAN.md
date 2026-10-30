@@ -2821,6 +2821,21 @@ here with the final state.
 | R22 | INTEGRATION adds the CORE-A and CORE-B items (`Machine::deepest_call`, `DeepestCall`, `Devices::{KEY_QUEUE_CAP, dropped_keys}`, `MachineConfig::key_queue_cap`, `AsmReport::{symbols, data_items}`) to `contracts_are_reachable`. |
 | R23 | **IBM Plex is bundled** (the user approved it): Plex Sans 400/500/600/700 and Plex Mono 400/500/600 1.1.0 with `OFL.txt` are in `crates/mips-gui/assets/fonts`, so `cfg(mips_plex_fonts)` is on, the weights render, and shots show the real letterforms. Packages from wave 4 on compare glyph shapes and widths with the boards too. Wave 3 worktrees were cut before this; the wave-3 integrator re-runs the gate with the fonts. |
 
+### 9.3 Orchestrator rulings after wave 3
+
+| # | Ruling |
+|---|---|
+| R24 | **Run shots one at a time:** `cargo test -p mips-gui --lib -- --ignored shots_<id> --test-threads=1`. wgpu segfaults when many shot tests run in parallel. |
+| R25 | **Windows open below the header.** Every window's default position lies inside the workspace rect, not over the 56 px header and logo (today Statistics, Breakpoints and the range dialog open at (16,16)). Each window owner (INCLUDE, SETTINGS, DIALOGS-A/B, BREAKPOINTS, STATS-RANGE, EXPORT, REFWIN) checks this in its shots; INTEGRATION checks the rest. |
+| R26 | **The header has about 2 px of slack** at 960 px and 24 pt with Plex (Write; Assemble 4.4, Run 3). A package that changes header strings, header widgets or kit button metrics runs `header::tests` and must keep `header_controls_fit_and_never_overlap` green without shrinking the header again. |
+| R27 | **"CHANGED SINCE {hh:mm}"** in Write's status means the time of the build the source changed since, like the Assemble strip's "source changed since {hh:mm}" and "BUILD FROM {hh:mm}". `dirty_since` is only the fallback. Done by the orchestrator. |
+| R28 | **INTEGRATION** (owner of `app/mod.rs`, `app/run.rs`, `app/files.rs` in wave 9): `asm_state()` says Failed when `doc.last_build` failed even though a build is kept (D18); `follow_included_stop` indexes `machine.program.files`, not the failed build's file list; the status prompt passes "opening {name}" for OpenPath and OpenExample; the drop hint gets the SS §13 restyle; `status_bar::show_legacy`, `transitional_line` and `status_chip` are deleted once unused. |
+| R29 | **Notices.** NOTIFY (wave 5) and INTEGRATION remove the duplicate notices: a stop in Write gives the app/run.rs note plus the after_stop toast, and an automatic assembly failure gives the assemble.rs note plus the after_assemble toast; keep the toast with the action. `toasts::show` reports the hovered card so the timer pauses (`notifier.tick(time, hovered)`). D25 routing of Open Messages in Write goes to `nav.open_messages_popover` once W-CHROME consumes it. |
+| R30 | **R-STORY** ignores the `handler_loop` overlay while the run is rewound (`last_exception` is not rewound). |
+| R31 | **W-EDITOR and W-DOCK** read `doc.problems()` (live checking), not `doc.diagnostics`, for squiggles, gutter marks and the Problems tab. The gutter marks one delay-slot warning per line. |
+| R32 | **POLISH-KIT**: a disabled Primary, Pause or SuccessPrimary button uses the `raised` fill with `disabled_border` (SS §6.2); the Phosphor 120 px vignette is drawn; the ⮩ step-over icon follows the board. |
+| R33 | **Optional contract changes are declined** to avoid churn: no `StatusLead.tooltip`, the LiveChecker stays in `Document`, `BuildReport::build` keeps its signature (callers use `.with_source(text)`). |
+
 ---
 
 ## 10. Review resolution (PLAN-critique.md → revision 2)

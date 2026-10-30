@@ -213,7 +213,8 @@ pub fn status(inputs: &StageInputs) -> StatusLine {
                     Some(t) => format!("ASSEMBLED {}", header::time_label(t, inputs.now).to_uppercase()),
                     None => "ASSEMBLED".to_string(),
                 },
-                BuildState::Stale => match inputs.dirty_since.or(build_time) {
+                // The time of the build the source changed since (PLAN §9.3 R27).
+                BuildState::Stale => match build_time.or(inputs.dirty_since) {
                     Some(t) => format!("CHANGED SINCE {}", header::time_label(t, inputs.now).to_uppercase()),
                     None => "CHANGED SINCE ASSEMBLING".to_string(),
                 },

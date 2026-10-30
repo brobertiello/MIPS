@@ -663,10 +663,10 @@ fn write_and_assemble_lines() {
     assert_eq!(texts(&line), ["EDITING", "FACT.ASM", &format!("ASSEMBLED {}", hhmm(fixtures::built_at()))]);
     assert_eq!(line.right, "F5 RUN · F7 STEP");
 
-    // assembled, then edited
+    // assembled, then edited: changed since the build (R27), not since the first edit.
     let fx = Fixture::new(fixtures::FACT).assembled(&["fact.asm"], 0).stale(2);
     let line = write_stage::status(&fx.inputs());
-    let since = hhmm(fx.dirty_since.unwrap());
+    let since = hhmm(fixtures::built_at());
     assert_eq!(texts(&line), ["EDITING", "FACT.ASM · UNSAVED", &format!("CHANGED SINCE {since}")]);
     assert_eq!(line.right, "F3 RE-ASSEMBLES");
 
