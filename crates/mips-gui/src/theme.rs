@@ -922,6 +922,226 @@ mod tests {
         assert_eq!(PHOSPHOR.scrim_strong, Color32::from_rgba_unmultiplied(5, 8, 5, 179));
     }
 
+    /// Every colour of SS §1.1 (token, code-line state, pipeline and syntax
+    /// tables) and WN §1.1, pinned for Light, Dark and Phosphor.
+    #[test]
+    fn every_token_matches_the_ss_table() {
+        macro_rules! colors {
+            ($($($f:ident).+ : $l:literal $d:literal $p:literal;)*) => {$(
+                assert_eq!(
+                    [LIGHT.$($f).+, DARK.$($f).+, PHOSPHOR.$($f).+],
+                    [hex($l), hex($d), hex($p)],
+                    stringify!($($f).+)
+                );
+            )*};
+        }
+        colors! {
+            canvas: 0xF3F6FA 0x1E1F22 0x050805;
+            grid: 0xDCE5F0 0x25272B 0x050805;
+            panel: 0xFFFFFF 0x2B2D31 0x070B07;
+            raised: 0xEEF2F8 0x35373C 0x0E1A0E;
+            field: 0xE8EEF8 0x383A40 0x13240F;
+            input_bg: 0xFFFFFF 0x1E1F22 0x050805;
+            ink: 0x10233F 0xF2F3F5 0x7CFC9A;
+            body: 0x2C3E58 0xDBDEE1 0x6EE88B;
+            muted: 0x4A5B74 0xB5BAC1 0x5ED27E;
+            faint: 0x5F7088 0x949BA4 0x3FA35A;
+            disabled: 0x9AABC2 0x6D6F78 0x2E6B3D;
+            accent: 0x1F5FD1 0xE8915A 0xC8FFD4;
+            on_accent: 0xFFFFFF 0x1E1F22 0x050805;
+            label: 0xC2410C 0xF0B232 0xE6FFEC;
+            hi_ink: 0x9A3412 0xF0B232 0x050805;
+            hi_bg: 0xFFF1D6 0x3A3226 0x7CFC9A;
+            border: 0x9AABC2 0x4E5058 0x2E6B3D;
+            dashed: 0xB7C4D6 0x3F4147 0x1F4A2A;
+            cell_border: 0xDCE5F0 0x3F4147 0x1F4A2A;
+            error: 0xB91C1C 0xF2777A 0xFF6B6B;
+            error_bg: 0xFDECEC 0x3D2526 0x2A0E0E;
+            error_ink: 0x7F1D1D 0xFBD0D1 0xFF9B9B;
+            ok: 0x15803D 0x6FCF97 0x7CFC9A;
+            ok_bg: 0xECFDF3 0x22332A 0x0E1A0E;
+            ok_ink: 0x14532D 0xBFEFD2 0x7CFC9A;
+            warn: 0xB45309 0xF0B232 0xFFC857;
+            warn_bg: 0xFFF6E5 0x352C1A 0x211A08;
+            warn_ink: 0x7C2D12 0xF7D58A 0xFFD98A;
+            info_line: 0x1F5FD1 0xE8915A 0xC8FFD4;
+            info_bg: 0xE8EEF8 0x35373C 0x0E1A0E;
+            info_ink: 0x10233F 0xF2F3F5 0x7CFC9A;
+            status_fg: 0xE8EEF8 0xDBDEE1 0x050805;
+            status_bg: 0x10233F 0x111214 0x7CFC9A;
+            status_ok: 0x7FD8A0 0x6FCF97 0x050805;
+            status_warn: 0xF0B232 0xF0B232 0x050805;
+            status_error: 0xF87171 0xF2777A 0x050805;
+            status_info: 0x93C5FD 0xE8915A 0x050805;
+            bp: 0xB91C1C 0xF2777A 0xFF6B6B;
+            bp_off: 0x9AABC2 0x6D6F78 0x2E6B3D;
+            focus: 0x1F5FD1 0xF0B232 0xE6FFEC;
+            primary_fg: 0xFFFFFF 0x1E1F22 0x050805;
+            primary_bg: 0x10233F 0xF2F3F5 0x7CFC9A;
+            pause_fg: 0xFFFFFF 0x1E1F22 0x050805;
+            pause_bg: 0xC2410C 0xF0B232 0xFFC857;
+            tab_on_fg: 0xFFFFFF 0x1E1F22 0x050805;
+            tab_on_bg: 0x1F5FD1 0xE8915A 0xC8FFD4;
+            tab_bar: 0x1F5FD1 0xE8915A 0x7CFC9A;
+            btn_bg: 0xFFFFFF 0x383A40 0x050805;
+            btn_hover: 0xEEF2F8 0x404249 0x0E1A0E;
+            btn_border: 0x10233F 0x4E5058 0x7CFC9A;
+            disabled_border: 0xDCE5F0 0x3F4147 0x1F4A2A;
+            key: 0x4A5B74 0xB5BAC1 0x5ED27E;
+            key_off: 0xB7C4D6 0x5C5E66 0x2E6B3D;
+            on_scrim: 0xFFFFFF 0xF2F3F5 0x7CFC9A;
+            cur_bg: 0xFFF1D6 0x3A3226 0x7CFC9A;
+            cur_bar: 0xC2410C 0xF0B232 0xE6FFEC;
+            run_bg: 0xE8EEF8 0x35373C 0x0E1A0E;
+            run_bar: 0x1F5FD1 0xE8915A 0xC8FFD4;
+            bad_bg: 0xFDECEC 0x3D2526 0x2A0E0E;
+            warn_line_bg: 0xFFF6E5 0x352C1A 0x211A08;
+            chg_bg: 0xFFF1D6 0x3A3226 0x7CFC9A;
+            chg_name: 0x9A3412 0xF0B232 0x050805;
+            chg_value: 0x10233F 0xF2F3F5 0x050805;
+            cpu_border: 0x1F5FD1 0xE8915A 0x7CFC9A;
+            cpu_bg: 0xE8EEF8 0x35373C 0x0E1A0E;
+            cpu_fg: 0x10233F 0xF2F3F5 0x7CFC9A;
+            mem_border: 0xC2410C 0xF0B232 0x7CFC9A;
+            mem_bg: 0xFFF1D6 0x3A3226 0x7CFC9A;
+            mem_fg: 0x10233F 0xF2F3F5 0x050805;
+            off_border: 0xDCE5F0 0x3F4147 0x1F4A2A;
+            off_fg: 0x9AABC2 0x6D6F78 0x2E6B3D;
+            screen: 0x10233F 0x111214 0x0E1A0E;
+            screen_fg: 0xE8EEF8 0xDBDEE1 0x7CFC9A;
+            syn.ins: 0x1F5FD1 0xE8915A 0xC8FFD4;
+            syn.pseudo: 0x0E7490 0xF2B48A 0xA8F5BC;
+            syn.dir: 0x7E22CE 0xC8A2E0 0xE6FFEC;
+            syn.reg: 0x10233F 0xF2F3F5 0x7CFC9A;
+            syn.num: 0x15803D 0x8FD19E 0x7CFC9A;
+            syn.string: 0x9A3412 0xE3C08D 0xB8F7C6;
+            syn.com: 0x5F7088 0x949BA4 0x3FA35A;
+            syn.lab: 0xC2410C 0xF0B232 0xE6FFEC;
+            syn.mac: 0xA21CAF 0xE39BD0 0xA8F5BC;
+        }
+        // Strokes (width, colour) and the button border width.
+        let strokes =
+            |p: &Palette| [p.frame, p.rule, p.header_rule, p.control_border, p.chg_stroke].map(|s| (s.width, s.color));
+        assert_eq!(
+            strokes(&LIGHT),
+            [
+                (2.0, hex(0x10233F)),
+                (1.0, hex(0x10233F)),
+                (2.0, hex(0x10233F)),
+                (2.0, hex(0x10233F)),
+                (2.0, hex(0xC2410C))
+            ]
+        );
+        assert_eq!(
+            strokes(&DARK),
+            [
+                (1.0, hex(0x4E5058)),
+                (1.0, hex(0x3F4147)),
+                (1.0, hex(0x3F4147)),
+                (1.5, hex(0xB5BAC1)),
+                (1.0, hex(0xF0B232))
+            ]
+        );
+        assert_eq!(
+            strokes(&PHOSPHOR),
+            [
+                (1.0, hex(0x7CFC9A)),
+                (1.0, hex(0x2E6B3D)),
+                (1.0, hex(0x7CFC9A)),
+                (1.0, hex(0x7CFC9A)),
+                (1.0, hex(0x7CFC9A))
+            ]
+        );
+        assert_eq!([LIGHT.btn_border_w, DARK.btn_border_w, PHOSPHOR.btn_border_w], [2.0, 1.0, 1.0]);
+        assert_eq!([LIGHT.btn_radius, DARK.btn_radius, PHOSPHOR.btn_radius], [0, 6, 0]);
+        // Pipeline chips (bg, fg) in the order IF, ID, EX, MEM, WB, stall, flushed.
+        let chips = |pairs: [(u32, u32); 7]| pairs.map(|(bg, fg)| (hex(bg), hex(fg)));
+        assert_eq!(
+            LIGHT.stage,
+            chips([
+                (0xE8EEF8, 0x10233F),
+                (0xD5E1F5, 0x10233F),
+                (0x1F5FD1, 0xFFFFFF),
+                (0xC2410C, 0xFFFFFF),
+                (0x10233F, 0xFFFFFF),
+                (0xFFF1D6, 0x9A3412),
+                (0xF3F6FA, 0x9AABC2),
+            ])
+        );
+        assert_eq!(
+            DARK.stage,
+            chips([
+                (0x35373C, 0xF2F3F5),
+                (0x4E5058, 0xF2F3F5),
+                (0xE8915A, 0x1E1F22),
+                (0xF0B232, 0x1E1F22),
+                (0xF2F3F5, 0x1E1F22),
+                (0x3A3226, 0xF0B232),
+                (0x25272B, 0x6D6F78),
+            ])
+        );
+        assert_eq!(
+            PHOSPHOR.stage,
+            chips([
+                (0x0E1A0E, 0x7CFC9A),
+                (0x1F4A2A, 0xC8FFD4),
+                (0x7CFC9A, 0x050805),
+                (0xC8FFD4, 0x050805),
+                (0xE6FFEC, 0x050805),
+                (0x211A08, 0xFFC857),
+                (0x050805, 0x2E6B3D),
+            ])
+        );
+        // Instruction bit-field colours.
+        let fields = |rgb: [u32; 8]| rgb.map(hex);
+        assert_eq!(
+            LIGHT.fields,
+            fields([0xB91C1C, 0x1F5FD1, 0x15803D, 0xB45309, 0x7E22CE, 0x0E7490, 0xA21CAF, 0x4A5B74])
+        );
+        assert_eq!(
+            DARK.fields,
+            fields([0xF2777A, 0xE8915A, 0x6FCF97, 0xF0B232, 0xC8A2E0, 0x8FD19E, 0xE39BD0, 0xB5BAC1])
+        );
+        assert_eq!(
+            PHOSPHOR.fields,
+            fields([0xC8FFD4, 0x7CFC9A, 0xE6FFEC, 0xA8F5BC, 0xFFC857, 0xB8F7C6, 0xFF9B9B, 0x5ED27E])
+        );
+        // Shadows (offset, blur, colour) and scrims: CSS alphas rounded to 0–255.
+        let ink = |a: u8| Color32::from_rgba_unmultiplied(16, 35, 63, a);
+        let glow = |a: u8| Color32::from_rgba_unmultiplied(124, 252, 154, a);
+        let depth = |p: &Palette| {
+            [p.shadow, p.shadow_menu, p.shadow_pop, p.shadow_context].map(|s| (s.offset, s.blur, s.spread, s.color))
+        };
+        assert_eq!(
+            depth(&LIGHT),
+            [([8, 8], 0, 0, ink(64)), ([8, 8], 0, 0, ink(46)), ([4, 4], 0, 0, ink(38)), ([6, 6], 0, 0, ink(56))]
+        );
+        let black = Color32::from_black_alpha;
+        assert_eq!(
+            depth(&DARK),
+            [
+                ([0, 8], 24, 0, black(115)),
+                ([0, 8], 16, 0, black(102)),
+                ([0, 4], 12, 0, black(89)),
+                ([0, 8], 16, 0, black(102))
+            ]
+        );
+        assert_eq!(
+            depth(&PHOSPHOR),
+            [
+                ([0, 0], 18, 0, glow(64)),
+                ([0, 0], 14, 0, glow(64)),
+                ([0, 0], 10, 0, glow(51)),
+                ([0, 0], 14, 0, glow(64))
+            ]
+        );
+        let scrims = |p: &Palette| [p.scrim_soft, p.scrim, p.scrim_strong];
+        assert_eq!(scrims(&LIGHT), [ink(51), ink(89), ink(115)]);
+        assert_eq!(scrims(&DARK), [black(77), black(115), black(140)]);
+        let night = |a: u8| Color32::from_rgba_unmultiplied(5, 8, 5, a);
+        assert_eq!(scrims(&PHOSPHOR), [night(115), night(153), night(179)]);
+    }
+
     /// WA §1.1 derived tokens.
     #[test]
     fn derived_tokens_follow_their_rules() {
