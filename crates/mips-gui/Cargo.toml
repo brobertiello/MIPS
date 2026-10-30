@@ -5,6 +5,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+# Sets cfg(mips_plex_fonts) when the IBM Plex TTFs are in assets/fonts (src/fonts.rs).
+build = "build.rs"
 
 [lib]
 name = "mips_gui"
