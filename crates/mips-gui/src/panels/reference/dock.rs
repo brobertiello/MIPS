@@ -57,6 +57,8 @@ pub const EMPTY_LINES: [&str; 2] =
 pub const NOT_MIPS: &str = "That instruction isn\u{2019}t part of MIPS32. Did you mean";
 /// The no-results text when nothing is close (a phrase, or no near mnemonic).
 pub const NOT_FOUND: &str = "Try a mnemonic, a syscall name or a directive.";
+/// The no-results text when the query matches entries under another chip.
+pub const OTHER_CHIP: &str = "It matches entries under other categories. Show them all:";
 /// The link that resumes following the caret (verbatim).
 pub const BACK: &str = "\u{2190} back to cursor";
 /// The link that inserts the syntax at the caret (verbatim).
@@ -221,7 +223,7 @@ impl ReferenceDock {
             let index = self.index.get_or_insert_with(RefIndex::build);
             ScrollArea::vertical().id_salt("reference-dock-body").auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 12.0 * s);
-                body(ui, index, &self.query, shown.as_ref(), &list, cx.doc, &mut events);
+                body(ui, index, (&self.query, self.filter), shown.as_ref(), &list, cx.doc, &mut events);
             });
         });
         for ev in events {
@@ -401,6 +403,12 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
 /// mnemonics and directives, in table order.
 fn known_names() -> impl Iterator<Item = &'static str> {
     Op::all().map(Op::mnemonic).chain(pseudo_mnemonics().iter().copied()).chain(directive_names().iter().copied())
+}
+
+/// Whether `query` has results with every chip although none under `filter`
+/// (the no-results box then offers All instead of did-you-mean).
+pub fn matches_elsewhere(index: &RefIndex, query: &str, filter: Filter) -> bool {
+    filter != Filter::All && !query.trim().is_empty() && !index.filtered(query.trim(), Filter::All, None).is_empty()
 }
 
 /// Up to 3 mnemonics or directives within edit distance 2 of `query`:
@@ -587,7 +595,7 @@ fn chips(ui: &mut Ui, current: Filter, events: &mut Vec<Ev>) {
 fn body(
     ui: &mut Ui,
     index: &RefIndex,
-    query: &str,
+    (query, filter): (&str, Filter),
     shown: Option<&Shown>,
     list: &ListSpec,
     doc: &Document,
@@ -595,7 +603,7 @@ fn body(
 ) {
     let searching = !query.trim().is_empty();
     if searching && list.entries.is_empty() {
-        no_results(ui, query.trim(), events);
+        no_results(ui, query.trim(), matches_elsewhere(index, query, filter), events);
     }
     if let Some(shown) = shown {
         card_eyebrow_row(ui, shown, events);
@@ -995,19 +1003,30 @@ fn see_also_line(ui: &mut Ui, also: &[(String, Ev)], template: Option<String>, e
 }
 
 /// The no-results box: title, text, did-you-mean chips and the foreign note.
-fn no_results(ui: &mut Ui, query: &str, events: &mut Vec<Ev>) {
+/// With `elsewhere` (the query matches under another chip) it offers the All
+/// chip instead.
+fn no_results(ui: &mut Ui, query: &str, elsewhere: bool, events: &mut Vec<Ev>) {
     let p = palette(ui);
     let s = metrics(ui).s;
     let margin = Margin::symmetric((14.0 * s).round() as i8, (12.0 * s).round() as i8);
-    let suggestions = suggestions(query);
+    let suggestions = if elsewhere { Vec::new() } else { suggestions(query) };
     egui::Frame::new().stroke(Stroke::new(1.0, p.border)).inner_margin(margin).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing = vec2(0.0, 6.0 * s);
         let bold = sized(ui, false, Weight::SemiBold, 13.0);
         let title = format!("No results for \u{201c}{query}\u{201d}");
         para(ui, &[(&title, with_font(fmt(ui, TypeRole::Body13, p.ink), bold))]);
-        let text = if suggestions.is_empty() { NOT_FOUND } else { NOT_MIPS };
+        let text = if elsewhere {
+            OTHER_CHIP
+        } else if suggestions.is_empty() {
+            NOT_FOUND
+        } else {
+            NOT_MIPS
+        };
         para(ui, &[(text, fmt(ui, TypeRole::Body13, p.body))]);
+        if elsewhere && chip(ui, Filter::All.label(), ChipKind::Outline).clicked() {
+            events.push(Ev::Filter(Filter::All));
+        }
         if !suggestions.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0 * s, 6.0 * s);

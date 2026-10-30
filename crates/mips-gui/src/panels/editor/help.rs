@@ -936,7 +936,8 @@ mod section_tests {
         assert_eq!(on_line(Op::Break, "break").as_deref(), Some("raise Breakpoint exception (code 0)"));
         let bc1t = on_line(Op::Bc1t, "bc1t done").expect("bc1t");
         assert!(bc1t.contains("done") && bc1t.contains('0'), "{bc1t}");
-        assert_eq!(on_line(Op::Bc1t, "bc1t 2, done"), on_line(Op::Bc1t, "bc1t 2, done"));
+        let cc2 = on_line(Op::Bc1t, "bc1t 2, done").expect("bc1t with a flag");
+        assert!(cc2.contains("done") && cc2.contains('2') && cc2 != bc1t, "{cc2}");
         assert!(on_line(Op::CEqS, "c.eq.s $f0, $f2").is_some());
     }
 

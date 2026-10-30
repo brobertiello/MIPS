@@ -413,6 +413,33 @@ fn a_suggestion_chip_searches_for_it() {
     assert_eq!(dock.query, "lw");
 }
 
+#[test]
+fn a_query_hidden_by_the_chip_offers_all() {
+    let index = RefIndex::build();
+    assert!(index.filtered("sllv", Filter::Directives, None).is_empty());
+    assert!(matches_elsewhere(&index, "sllv", Filter::Directives));
+    assert!(!matches_elsewhere(&index, "sllv", Filter::All));
+    assert!(!matches_elsewhere(&index, "qqqqqqqq", Filter::Directives), "no results anywhere");
+    let ctx = themed(ThemeChoice::Light);
+    let mut tcx = TestCtx { doc: Document::new(String::new(), None), ..TestCtx::new() };
+    let mut dock = ReferenceDock::new();
+    dock.query = "sllv".into();
+    dock.filter = Filter::Directives;
+    let out = frame(&ctx, &mut tcx, &mut dock, (480.0, 778.0), Vec::new());
+    let t = texts(&out);
+    find(&t, "No results for \u{201c}sllv\u{201d}");
+    find(&t, OTHER_CHIP);
+    assert!(!painted(&t, NOT_MIPS), "sllv is MIPS: no did-you-mean");
+    // Two All chips: the chip row's and the box's (the lower one).
+    let all = t.iter().filter(|(s, ..)| s == "All").map(|(_, r, _)| *r).max_by(|a, b| a.top().total_cmp(&b.top()));
+    let all = all.expect("the All chip in the box");
+    for events in click(all.center()) {
+        frame(&ctx, &mut tcx, &mut dock, (480.0, 778.0), events);
+    }
+    assert_eq!(dock.filter, Filter::All);
+    assert_eq!(dock.query, "sllv", "the query stays");
+}
+
 // ------------------------------------------------------------------ actions
 
 #[test]
