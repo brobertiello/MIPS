@@ -11,10 +11,19 @@
 //! so it stays put while scrolling sideways; line tints and search highlights
 //! are painted *behind* the text through a reserved shape slot.
 
+pub mod chrome;
+pub mod code_area;
+pub mod edits;
+pub mod gutter;
 pub mod help;
 pub mod highlight;
+pub mod hover;
+pub mod messages_popover;
 pub mod ops;
+pub mod popover;
+pub mod ruler;
 pub mod search;
+pub mod start;
 #[cfg(test)]
 pub mod test_harness;
 #[cfg(test)]

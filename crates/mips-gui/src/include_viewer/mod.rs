@@ -7,6 +7,8 @@
 //! included file, and when execution stops in one. Opening it never touches
 //! the loaded program, so the debugging session goes on.
 
+pub mod body;
+
 use crate::files;
 use crate::theme::{Palette, palette};
 use eframe::egui::{self, Color32, FontId, Id, RichText, TextFormat, text::LayoutJob};

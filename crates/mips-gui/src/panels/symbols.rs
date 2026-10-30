@@ -10,6 +10,7 @@
 //! a code label shows it in the Text Segment, clicking a data label shows it
 //! in the Memory panel, and double-clicking opens its definition.
 
+pub mod refs;
 pub mod vars;
 pub mod view;
 

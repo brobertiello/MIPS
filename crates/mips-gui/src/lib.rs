@@ -7,33 +7,51 @@
 pub mod app;
 pub mod appearance;
 pub mod args;
+pub mod assemble_stage;
 pub mod breakpoint_list;
+pub mod build_report;
+pub mod clock;
 pub mod commands;
 pub mod dialogs;
 pub mod docking;
 pub mod document;
 pub mod examples;
 pub mod export;
+pub mod export_sheet;
 pub mod files;
+pub mod fonts;
 pub mod format;
+pub mod header;
+pub mod history_bar;
 pub mod icon;
 pub mod include_viewer;
+pub mod lints;
+pub mod live_check;
 pub mod menus;
+pub mod notify;
 pub mod panels;
 pub mod persist;
+pub mod quickfix;
 pub mod range_dialog;
+pub mod reference_window;
 pub mod reports;
+pub mod run_controls;
 pub mod run_loop;
+pub mod run_state;
 pub mod settings;
 pub mod settings_ui;
 pub mod shortcuts;
 pub mod statistics;
 pub mod status_bar;
+pub mod text_diff;
 pub mod theme;
 #[cfg(test)]
 pub mod theme_audit;
+pub mod toasts;
 pub mod toolbar;
+pub mod wb;
 pub mod workbench;
+pub mod write_stage;
 
 /// Open the main window and run the application until it is closed.
 pub fn run() -> eframe::Result {

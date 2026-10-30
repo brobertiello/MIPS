@@ -12,9 +12,12 @@
 //! moves automatically when jumping or paging, so every address is reachable.
 //! All reads use the side-effect-free `Memory::peek_*` accessors.
 
+pub mod binary;
+pub mod edit;
 pub mod grid;
 pub mod model;
 pub mod stack;
+pub mod table;
 
 use super::registers::edit::{EditEvent, InlineEdit};
 use super::registers::values;

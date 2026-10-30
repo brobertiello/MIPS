@@ -7,20 +7,32 @@
 //! must coordinate (assembling, running, file dialogs, focusing another tab).
 
 pub mod bitmap;
+pub mod code_view;
 pub mod console;
+pub mod devices;
 pub mod editor;
+pub mod encoding;
+pub mod example_list;
 pub mod inspector;
 pub mod keyboard;
+pub mod layout_map;
+pub mod live;
 pub mod log;
+pub mod machine;
 pub mod memory;
 pub mod messages;
+pub mod outline;
 pub mod pipeline;
+pub mod problems;
 pub mod reference;
 pub mod registers;
+pub mod report;
+pub mod stack;
 pub mod symbols;
 #[cfg(test)]
 pub mod testing;
 pub mod text_segment;
+pub mod variables;
 
 pub use self::log::*;
 

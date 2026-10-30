@@ -1,0 +1,1 @@
+//! Memory rows in binary.

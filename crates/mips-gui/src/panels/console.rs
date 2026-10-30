@@ -13,6 +13,7 @@
 
 pub mod input;
 pub mod lines;
+pub mod output;
 
 use super::reference::widgets::{copy_button, empty_state};
 use super::{Action, LogKind, PanelCtx};

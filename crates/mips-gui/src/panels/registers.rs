@@ -12,8 +12,15 @@
 //! `RunInfo::prev_cpu`) are highlighted. Double-click a value to edit it while
 //! the program is not running; hover anything for an explanation.
 
+pub mod cp0;
+pub mod cp0_notes;
 pub mod edit;
+pub mod explain;
+pub mod fault;
+pub mod fpu;
+pub mod gpr;
 pub mod model;
+pub mod popover;
 #[cfg(test)]
 pub mod test_support;
 pub mod values;

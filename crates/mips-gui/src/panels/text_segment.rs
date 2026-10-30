@@ -4,6 +4,8 @@
 //! first, then kernel `.ktext`, each under a section header). The table is
 //! virtualised, so only the visible rows are laid out each frame.
 
+pub mod data_model;
+pub mod failure;
 pub mod model;
 #[cfg(test)]
 pub mod test_support;
