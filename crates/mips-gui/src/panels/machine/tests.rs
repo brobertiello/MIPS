@@ -135,6 +135,15 @@ fn below_280_px_the_alert_is_a_chip_and_the_hint_goes() {
 }
 
 #[test]
+fn a_narrow_dock_keeps_the_bus_and_drops_the_hint() {
+    let mut h = harness(at_load(), 380.0, 294.0);
+    let mut panel = MachinePanel::new();
+    let text = draw(&mut h, &mut panel);
+    assert!(text.contains("Bus: address 7fffeff4 (stack)") && text.contains("data 2"), "the bus in full: {text}");
+    assert!(!text.contains(model::HOVER_HINT), "{text}");
+}
+
+#[test]
 fn the_chip_title_is_the_first_clause() {
     assert_eq!(alert_title("Store blocked: 0x7fffeffa is not word-aligned. Nothing was written."), "Store blocked");
     assert_eq!(

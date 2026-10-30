@@ -408,8 +408,10 @@ fn paint_view(
     if let Some(wb) = &model.write_back {
         let regs = model.path.iter().position(|b| matches!(b.part, Part::Regs | Part::Cp0));
         if let (Some(from), Some(to)) = (regs, model.last_active()) {
-            let left = rects[from].center().x;
-            let right = rects[to].center().x.max(left + sc.px(20.0));
+            // `jal` writes $ra from the PC side: the last active box is then left of Regs.
+            let (a, b) = (rects[from].center().x, rects[to].center().x);
+            let left = a.min(b);
+            let right = a.max(b).max(left + sc.px(20.0));
             let top = path_bottom + sc.px(4.0);
             let bottom = top + sc.px(if compact { 12.0 } else { 14.0 });
             let stroke = Stroke::new(sc.px(2.0), p.mem_border);
@@ -462,10 +464,13 @@ fn paint_view(
     // 6. Bus line.
     let bus_y = (seg_top + seg_h + sc.px(gap)).max(bus_top);
     let muted = fmt(ui, TypeRole::Ui, Weight::Regular, p.muted);
-    let hint_w = if compact {
+    // The hint goes when compact, and when the bus text would not fit beside it
+    // (the wider Phosphor mono): the bus says more than the hint.
+    let hint = one_line(ui, &[(model::HOVER_HINT, muted.clone())], inner.width());
+    let bus_full = one_line(ui, &[(model.bus.as_str(), muted.clone())], f32::INFINITY).size().x;
+    let hint_w = if compact || bus_full + sc.px(12.0) + hint.size().x > inner.width() {
         0.0
     } else {
-        let hint = one_line(ui, &[(model::HOVER_HINT, muted.clone())], inner.width());
         let w = hint.size().x;
         hint.paint(painter, pos2(inner.right() - w, bus_y), p.muted);
         w + sc.px(12.0)
