@@ -7,7 +7,7 @@ pub mod run;
 pub mod windows;
 pub mod write_assemble;
 
-use crate::panels::text_segment::test_support::{Harness, loaded_machine, sample_program};
+use crate::panels::testing::paint::{Harness, loaded_machine, sample_program};
 use crate::panels::{LogKind, PanelCtx, bitmap, console, editor, inspector, keyboard, memory, messages, pipeline};
 use crate::panels::{reference, registers, symbols, text_segment};
 use eframe::egui::{self, Color32};

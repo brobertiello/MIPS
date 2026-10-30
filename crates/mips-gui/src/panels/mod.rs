@@ -18,6 +18,8 @@ pub mod pipeline;
 pub mod reference;
 pub mod registers;
 pub mod symbols;
+#[cfg(test)]
+pub mod testing;
 pub mod text_segment;
 
 pub use self::log::*;
