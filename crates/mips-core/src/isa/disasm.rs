@@ -43,9 +43,7 @@ pub fn disassemble(instr: &Instr, pc: u32, opts: &DisasmOptions) -> String {
         ImmKind::Unsigned => unsigned(instr.zimm()),
         _ => signed(instr.simm()),
     };
-    let target = |addr: u32| {
-        opts.symbols.and_then(|s| s(addr)).unwrap_or_else(|| format!("0x{addr:08x}"))
-    };
+    let target = |addr: u32| opts.symbols.and_then(|s| s(addr)).unwrap_or_else(|| format!("0x{addr:08x}"));
 
     match instr.op.syntax() {
         Syntax::None => mn.to_string(),
@@ -75,21 +73,10 @@ pub fn disassemble(instr: &Instr, pc: u32, opts: &DisasmOptions) -> String {
         Syntax::RtImm => format!("{mn} {}, {}", g(instr.rt()), unsigned(instr.zimm())),
         Syntax::RsImm => format!("{mn} {}, {}", g(instr.rs()), signed(instr.simm())),
         Syntax::RtMem => format!("{mn} {}, {}({})", g(instr.rt()), signed(instr.simm()), g(instr.rs())),
-        Syntax::RsRtLabel => format!(
-            "{mn} {}, {}, {}",
-            g(instr.rs()),
-            g(instr.rt()),
-            target(instr.branch_target(pc))
-        ),
+        Syntax::RsRtLabel => format!("{mn} {}, {}, {}", g(instr.rs()), g(instr.rt()), target(instr.branch_target(pc))),
         Syntax::RsLabel => format!("{mn} {}, {}", g(instr.rs()), target(instr.branch_target(pc))),
         Syntax::Label => format!("{mn} {}", target(instr.jump_target(pc))),
-        Syntax::RtRsPosSize => format!(
-            "{mn} {}, {}, {}, {}",
-            g(instr.rt()),
-            g(instr.rs()),
-            instr.pos(),
-            instr.size()
-        ),
+        Syntax::RtRsPosSize => format!("{mn} {}, {}, {}, {}", g(instr.rt()), g(instr.rs()), instr.pos(), instr.size()),
         Syntax::RtCp0 => format!("{mn} {}, ${}", g(instr.rt()), instr.rd()),
         Syntax::RtFs => format!("{mn} {}, {}", g(instr.rt()), f(instr.fs())),
         Syntax::FtMem => format!("{mn} {}, {}({})", f(instr.ft()), signed(instr.simm()), g(instr.rs())),

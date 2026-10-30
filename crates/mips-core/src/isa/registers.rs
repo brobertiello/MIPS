@@ -39,9 +39,8 @@ pub fn gpr_name(i: usize) -> &'static str {
 /// Name of a floating-point register (without `$`), e.g. `f12`.
 pub fn fpr_name(i: usize) -> &'static str {
     const NAMES: [&str; 32] = [
-        "f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15",
-        "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24", "f25", "f26", "f27", "f28", "f29",
-        "f30", "f31",
+        "f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15", "f16",
+        "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24", "f25", "f26", "f27", "f28", "f29", "f30", "f31",
     ];
     NAMES[i & 31]
 }
@@ -59,11 +58,7 @@ pub fn cp0_name(i: usize) -> &'static str {
 
 /// Format a GPR for display: `$t0` when `names` is true, otherwise `$8`.
 pub fn gpr_display(i: usize, names: bool) -> String {
-    if names {
-        format!("${}", gpr_name(i))
-    } else {
-        format!("${}", i & 31)
-    }
+    if names { format!("${}", gpr_name(i)) } else { format!("${}", i & 31) }
 }
 
 /// Parse a general-purpose register: `$t0`, `$8`, `$zero`, `$s8` (alias of
