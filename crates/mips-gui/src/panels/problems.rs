@@ -48,6 +48,9 @@ pub const TIP: [&str; 3] =
 /// The empty state's title and text (verbatim).
 pub const EMPTY_TITLE: &str = "No problems";
 pub const EMPTY_TEXT: &str = "Checked as you type. Errors and warnings will show up here.";
+/// Why a fix that edits the source does nothing while the program runs (the
+/// editor's own lock text).
+pub const LOCKED_HINT: &str = "Editing is locked while the program runs. Pause (F6) first.";
 
 /// How the cards are ordered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,11 +170,13 @@ pub fn location(card: &Card, view: &ProblemView, names: &[String]) -> String {
             g(probs.len() as u64)
         );
     }
-    let same_file = probs.iter().all(|p| p.loc.file == first.loc.file);
-    let lines = probs.iter().filter(|p| !same_file || p.loc.file == first.loc.file).map(|p| p.loc.line);
+    // A group spread over several files gives the lines of the document
+    // (or, without any there, of the first file): line numbers of different
+    // files never share one range.
+    let file = if probs.iter().any(|p| p.loc.file == 0) { 0 } else { first.loc.file };
+    let lines = probs.iter().filter(|p| p.loc.file == file).map(|p| p.loc.line);
     let (a, b) = lines.fold((u32::MAX, 0), |(a, b), l| (a.min(l), b.max(l)));
-    let prefix =
-        if same_file && first.loc.file != 0 { format!("{}:", file_name(names, first.loc.file)) } else { String::new() };
+    let prefix = if file != 0 { format!("{}:", file_name(names, file)) } else { String::new() };
     match (a == b, prefix.is_empty()) {
         (true, true) => format!("line {}", g(a)),
         (true, false) => format!("{prefix}{}", g(a)),
@@ -206,7 +211,7 @@ pub fn fix_line(card: &Card, view: &ProblemView, names: &[String]) -> Option<(St
             Some((format!("Fix all {} at once", g(q.count as u64)), Some(FixAction::Edit(ops))))
         }
         ProblemFix::OpenFile(loc) => {
-            Some((format!("Open {}:{}", file_name(names, loc.file), loc.line), Some(FixAction::Open(*loc))))
+            Some((format!("Open {}:{}", file_name(names, loc.file), g(loc.line)), Some(FixAction::Open(*loc))))
         }
         ProblemFix::Text(t) => Some((t.clone(), None)),
     }
@@ -307,6 +312,11 @@ impl ProblemsPanel {
                 self.filter = None;
             }
         }
+        // A chip filter whose kind has gone (fixed, or a new document) would
+        // hide everything, with its chip no longer clickable: drop it.
+        if self.filter.is_some_and(|f| !view.problems.iter().any(|p| p.severity == f)) {
+            self.filter = None;
+        }
         let s = metrics(ui).s;
         let margin = Margin::symmetric((14.0 * s).round() as i8, (12.0 * s).round() as i8);
         egui::Frame::new().inner_margin(margin).show(ui, |ui| {
@@ -333,12 +343,14 @@ impl ProblemsPanel {
             tip(ui);
         }
         let cards = cards(view, order, self.filter);
+        // Fixes that edit the source wait while the program runs, like the editor.
+        let editable = !cx.run.running;
         let mut clicked: Option<CardClick> = None;
         let mut clicked_card = 0;
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 10.0 * s);
             for (n, card) in cards.iter().take(CARD_CAP).enumerate() {
-                if let Some(c) = self.card(ui, view, card, &names, now) {
+                if let Some(c) = self.card(ui, view, card, &names, now, editable) {
                     clicked = Some(c);
                     clicked_card = n;
                 }
@@ -362,9 +374,10 @@ impl ProblemsPanel {
                 }
                 Err(loc) => cx.act(Action::GotoSource(loc)),
             },
-            Some(CardClick::Fix(FixAction::Edit(ops))) => {
+            Some(CardClick::Fix(FixAction::Edit(ops))) if editable => {
                 let _ = apply_edits(ui.ctx(), cx.doc, &ops);
             }
+            Some(CardClick::Fix(FixAction::Edit(_))) => {}
             Some(CardClick::Fix(FixAction::Open(loc))) => cx.act(Action::GotoSource(loc)),
             Some(CardClick::Toggle) => {
                 let key = card_key(&cards[clicked_card], view);
@@ -428,8 +441,17 @@ impl ProblemsPanel {
         });
     }
 
-    /// One card; returns what was clicked in it.
-    fn card(&self, ui: &mut Ui, view: &ProblemView, card: &Card, names: &[String], now: f64) -> Option<CardClick> {
+    /// One card; returns what was clicked in it. `editable`: a fix that edits
+    /// the source is a link (otherwise plain text with the lock's reason).
+    fn card(
+        &self,
+        ui: &mut Ui,
+        view: &ProblemView,
+        card: &Card,
+        names: &[String],
+        now: f64,
+        editable: bool,
+    ) -> Option<CardClick> {
         let p = palette(ui);
         let s = metrics(ui).s;
         let first = &view.problems[card.members[0]];
@@ -476,7 +498,12 @@ impl ProblemsPanel {
                         }
                         if let Some((text, action)) = fix_line(card, view, names) {
                             let response = text::label_with_glyphs(ui, TypeRole::Ui, &text, p.body);
-                            if let Some(action) = action {
+                            let locked = !editable && matches!(action, Some(FixAction::Edit(_)));
+                            if locked {
+                                let _ = ui
+                                    .interact(response.rect, id.with("fix"), Sense::hover())
+                                    .on_hover_text(LOCKED_HINT);
+                            } else if let Some(action) = action {
                                 let link = ui
                                     .interact(response.rect, id.with("fix"), Sense::click())
                                     .on_hover_cursor(CursorIcon::PointingHand);

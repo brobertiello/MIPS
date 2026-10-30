@@ -435,7 +435,8 @@ struct ItemOut {
 /// The icon and its colour for an item.
 fn item_icon(kind: ItemKind, open: bool, p: &Palette) -> (Icon, Color32, f32) {
     match kind {
-        ItemKind::Data => (Icon::Square, p.label, 0.8),
+        // ▪ is a small square (about 3 px on the boards).
+        ItemKind::Data => (Icon::Square, p.label, 0.5),
         ItemKind::Entry => (Icon::Play, p.label, 1.1),
         ItemKind::Procedure => (Icon::Function, p.label, 1.0),
         ItemKind::Local => (Icon::Dot, p.faint, 0.3),

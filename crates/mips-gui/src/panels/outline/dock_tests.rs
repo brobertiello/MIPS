@@ -258,6 +258,121 @@ fn problem_cards_jump_fix_and_filter() {
 }
 
 #[test]
+fn fixes_wait_while_the_program_runs() {
+    let ctx = themed(ThemeChoice::Light);
+    let mut tcx = TestCtx { doc: checked(BOARD_PROBLEMS), ..TestCtx::new() };
+    tcx.run.running = true;
+    let mut panel = ProblemsPanel::new();
+    let mut time = 0.0;
+    let mut run = |tcx: &mut TestCtx, panel: &mut ProblemsPanel, events: Vec<Event>| {
+        time += 0.1;
+        frame(&ctx, tcx, (480.0, 778.0), events, time, |ui, cx| panel.ui(ui, cx))
+    };
+    let out = run(&mut tcx, &mut panel, Vec::new());
+    let fix = rect_of(&out, "Quick fix: change to fact").center();
+    for events in click_events(fix) {
+        run(&mut tcx, &mut panel, events);
+    }
+    assert_eq!(tcx.doc.text, BOARD_PROBLEMS, "the editor is locked while running");
+    assert_eq!(tcx.doc.revision, 0);
+    // Paused: the same click fixes it.
+    tcx.run.running = false;
+    tcx.actions.clear();
+    let out = run(&mut tcx, &mut panel, Vec::new());
+    let fix = rect_of(&out, "Quick fix: change to fact").center();
+    for events in click_events(fix) {
+        run(&mut tcx, &mut panel, events);
+    }
+    assert!(tcx.doc.text.contains("    jal  fact\n    move $a0, $v0\n    li   $v0, 1"), "fixed:\n{}", tcx.doc.text);
+}
+
+#[test]
+fn a_chip_filter_lets_go_once_its_kind_is_gone() {
+    let ctx = themed(ThemeChoice::Light);
+    let mut tcx = TestCtx { doc: checked(BOARD_PROBLEMS), ..TestCtx::new() };
+    let mut panel = ProblemsPanel::new();
+    let out = frame(&ctx, &mut tcx, (480.0, 778.0), Vec::new(), 0.1, |ui, cx| panel.ui(ui, cx));
+    let chip = rect_of(&out, "1 error").center();
+    for (i, events) in click_events(chip).into_iter().enumerate() {
+        frame(&ctx, &mut tcx, (480.0, 778.0), events, 0.2 + 0.1 * i as f64, |ui, cx| panel.ui(ui, cx));
+    }
+    assert_eq!(panel.filter(), Some(Severity::Error));
+    // The error is fixed: only warnings are left, and they show.
+    tcx.doc = checked(&BOARD_PROBLEMS.replace("jal  fac\n", "jal  fact\n"));
+    assert_eq!(tcx.doc.problems().errors, 0);
+    let out = frame(&ctx, &mut tcx, (480.0, 778.0), Vec::new(), 1.0, |ui, cx| panel.ui(ui, cx));
+    assert_eq!(panel.filter(), None);
+    assert!(texts(&out).iter().any(|(t, ..)| t == "Warning"), "warnings shown again");
+}
+
+#[test]
+fn grouped_cards_list_their_lines_and_the_menu_picks_source_order() {
+    let mut text = String::from(".text\nmain:\n");
+    for _ in 0..60 {
+        text += "    lwz $t1, 4($a0)\n";
+    }
+    let ctx = themed(ThemeChoice::Light);
+    let mut tcx = TestCtx { doc: checked(&text), ..TestCtx::new() };
+    let mut panel = ProblemsPanel::new();
+    let mut time = 0.0;
+    let mut run = |tcx: &mut TestCtx, panel: &mut ProblemsPanel, events: Vec<Event>| {
+        time += 0.1;
+        frame(&ctx, tcx, (480.0, 900.0), events, time, |ui, cx| panel.ui(ui, cx))
+    };
+    let out = run(&mut tcx, &mut panel, Vec::new());
+    find(&texts(&out), "Fix all 60 at once");
+    // The count opens the group: its first 50 lines, and how many more.
+    let count = rect_of(&out, "\u{d7}60").center();
+    for events in click_events(count) {
+        run(&mut tcx, &mut panel, events);
+    }
+    let out = run(&mut tcx, &mut panel, Vec::new());
+    let painted = texts(&out);
+    let listed = painted.iter().filter(|(t, ..)| t.starts_with("line ")).count();
+    assert_eq!(listed, problems::GROUP_LIST_MAX, "50 locations");
+    find(&painted, "+10 more");
+    // A listed line jumps to its problem.
+    let line_40 = rect_of(&out, "line 40").center();
+    for events in click_events(line_40) {
+        run(&mut tcx, &mut panel, events);
+    }
+    let select = tcx.nav.editor_select.take().expect("editor_select");
+    assert_eq!(select.loc, SourceLoc::new(0, 40));
+    // The menu: Source order lists one card per problem, with the normal footer.
+    let out = run(&mut tcx, &mut panel, Vec::new());
+    let menu = rect_of(&out, "grouped by message").center();
+    for events in click_events(menu) {
+        run(&mut tcx, &mut panel, events);
+    }
+    let out = run(&mut tcx, &mut panel, Vec::new());
+    let item = rect_of(&out, "Source order").center();
+    for events in click_events(item) {
+        run(&mut tcx, &mut panel, events);
+    }
+    let out = run(&mut tcx, &mut panel, Vec::new());
+    let painted = texts(&out);
+    find(&painted, "source order");
+    assert!(!painted.iter().any(|(t, ..)| t == "\u{d7}60"), "one card per problem");
+    assert!(painted.iter().filter(|(t, ..)| t == "Error").count() > 10, "a card per problem");
+    audit::assert_readable(&ctx, &out);
+    // Scrolled to the end: the normal footer, not the grouped one.
+    let end = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -100_000.0),
+        modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    };
+    run(&mut tcx, &mut panel, vec![Event::PointerMoved(Pos2::new(240.0, 500.0)), end]);
+    for _ in 0..5 {
+        run(&mut tcx, &mut panel, Vec::new());
+    }
+    let out = run(&mut tcx, &mut panel, Vec::new());
+    let painted = texts(&out);
+    find(&painted, &problems::FOOTER[..30]);
+    assert!(!painted.iter().any(|(t, ..)| t.starts_with("Showing ")), "no grouped footer");
+}
+
+#[test]
 fn problems_focus_flashes_the_card() {
     let ctx = themed(ThemeChoice::Light);
     let p = palette_ctx(&ctx);

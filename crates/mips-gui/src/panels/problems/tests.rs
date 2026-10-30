@@ -119,6 +119,27 @@ fn included_files_name_their_lines() {
     let spread = view(vec![problem(Severity::Warning, 1, 4, "w"), problem(Severity::Warning, 1, 9, "w")]);
     let c = cards(&spread, Order::ByMessage, None);
     assert_eq!(location(&c[0], &spread, &names), "macros.asm:4 \u{2013} 9");
+    // A message reported in the document and in an included file: the range
+    // covers the document's lines only (line numbers of two files never mix).
+    let mixed = view(vec![
+        problem(Severity::Error, 0, 30, "m"),
+        problem(Severity::Error, 0, 12, "m"),
+        problem(Severity::Error, 1, 900, "m"),
+    ]);
+    let c = cards(&mixed, Order::ByMessage, None);
+    assert_eq!(c[0].members.len(), 3);
+    assert_eq!(location(&c[0], &mixed, &names), "lines 12 \u{2013} 30");
+    let only_includes = view(vec![problem(Severity::Error, 1, 1200, "m"), problem(Severity::Error, 2, 7, "m")]);
+    let names3 = vec!["fact.asm".to_string(), "macros.asm".to_string(), "io.asm".to_string()];
+    let c = cards(&only_includes, Order::ByMessage, None);
+    assert_eq!(location(&c[0], &only_includes, &names3), "macros.asm:1,200", "the first problem's file");
+    // Open … names a long file's line with separators.
+    let far = view(vec![Problem {
+        fix: Some(ProblemFix::OpenFile(SourceLoc::new(1, 1200))),
+        ..problem(Severity::Error, 1, 1200, "in macro")
+    }]);
+    let c = cards(&far, Order::Source, None);
+    assert_eq!(fix_line(&c[0], &far, &names).unwrap().0, "Open macros.asm:1,200");
 }
 
 #[test]
