@@ -1,19 +1,41 @@
-//! Run handling (RUN-00): running, pausing, stepping (over, out, back), resetting, run to cursor,
-//! program input, and the machine's events and halts.
+//! Run handling (RUN-00, RUN-09): running, pausing, stepping (over, out, back), resetting, Run again,
+//! run to cursor, seeking in the recorded history, program input, the machine's events and halts, and
+//! the upkeep of the run view ([`RunView`](crate::run_state::RunView)) every Run surface reads.
+//!
+//! Every command sets `run_view.last` (why the machine is where it is). The newest step reached is a
+//! high-water mark: Back and seeks move behind it ("rewound"), Step, Continue and seeks forward replay
+//! the same recorded future, and a load, reset, assembly or debugger edit drops it. This file never
+//! focuses a tab: every reaction to a stop goes through `after_stop` (C21, D66).
 
 use super::{MipsApp, StopEvent};
 use crate::files;
 use crate::panels::{Action, LogEntry, LogKind, RepeatKey};
 use crate::reports;
 use crate::run_loop::{ActiveGoal, StepKind, Tick};
-use crate::run_state::{SnapshotKey, classify};
+use crate::run_state::{
+    self, BACK_REFUSED_FOR, BackRefusal, GoalKind, LastStop, REPLAY_FILE_NOTE, SEEK_STEPS_PER_FRAME, SnapshotKey,
+    SourceSnapshot, classify,
+};
 use crate::status_bar::NoteKind;
+use crate::workbench::Stage;
 use eframe::egui;
 use mips_core::assembler::AsmReport;
 use mips_core::isa::registers::RA;
 use mips_core::{Goal, Halt, MachineEvent, RunOutcome, SourceLoc, Status, StepOutcome};
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Instant;
+
+/// How a [`MipsApp::restart`] went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Restart {
+    /// The program is back at its first instruction.
+    Reset,
+    /// The source was out of date, so it was assembled (and loaded) instead.
+    Assembled,
+    /// Nothing is ready to run: nothing loaded, or the assembly failed.
+    Nothing,
+}
 
 impl MipsApp {
     pub(in crate::app) fn describe_pc(&self, addr: u32) -> String {
@@ -25,10 +47,21 @@ impl MipsApp {
         self.shell.runner.stop();
     }
 
+    /// A run command begins: F8's refusal and a seek in progress end.
+    fn begin_command(&mut self) {
+        self.run_view.back_refused = None;
+        self.shell.runner.track.back_refused_at = None;
+        self.shell.runner.track.seek = None;
+    }
+
     pub(in crate::app) fn start_run(&mut self, ctx: &egui::Context, run_to: Option<u32>) {
+        self.begin_command();
         if self.run.running {
             if run_to.is_some() {
                 self.shell.runner.run_to = run_to;
+                if self.shell.runner.goal.is_none() {
+                    self.run_view.goal = Some(run_state::goal_info(&self.machine, GoalKind::RunTo, run_to));
+                }
             }
             return;
         }
@@ -56,6 +89,7 @@ impl MipsApp {
         }
         self.shell.runner.start(Instant::now());
         self.shell.runner.run_to = run_to;
+        self.run_view.goal = run_to.map(|addr| run_state::goal_info(&self.machine, GoalKind::RunTo, Some(addr)));
         self.run.running = true;
         self.run.prev_cpu = self.machine.cpu;
         self.run.recent_writes.clear();
@@ -70,26 +104,34 @@ impl MipsApp {
         if !self.run.running {
             return;
         }
+        self.begin_command();
         let goal = self.shell.runner.goal;
+        let during = match goal {
+            Some(g) => Some(GoalKind::from(g.kind)),
+            None => self.shell.runner.run_to.map(|_| GoalKind::RunTo),
+        };
         self.stop_running();
         let pc = self.machine.cpu.pc;
         let at = self.describe_pc(pc);
-        let during = match goal.map(|g| g.kind) {
+        let during_text = match goal.map(|g| g.kind) {
             Some(StepKind::Over) => " (the step over did not finish)",
             Some(StepKind::Out) => " (the step out did not finish)",
             None => "",
         };
-        self.log.push(LogKind::Info, format!("Paused before {at}{during}."));
+        self.log.push(LogKind::Info, format!("Paused before {at}{during_text}."));
         self.note(ctx, NoteKind::Info, "Paused");
+        self.run_view.last = LastStop::UserPause { during };
         self.nav.text_addr = Some(pc);
         self.follow_included_stop();
     }
 
     /// Execution stopped: when the PC has moved into an `.include`d file,
-    /// show that file (the editor holds only the main file).
+    /// show that file (the editor holds only the main file). Not while the
+    /// Run stage is shown: its code view already shows every file.
     pub(in crate::app) fn follow_included_stop(&mut self) {
         let file = self.machine.source_loc_at_pc().map(|l| l.file);
-        if let Some(loc) = self.machine.source_loc_at_pc().filter(|l| l.file > 0)
+        if self.workbench.stage != Stage::Run
+            && let Some(loc) = self.machine.source_loc_at_pc().filter(|l| l.file > 0)
             && self.shell.last_stop_file != Some(loc.file)
             && self.shell.source_files.get(loc.file as usize).is_some_and(|f| f.path.is_some())
         {
@@ -100,6 +142,7 @@ impl MipsApp {
 
     /// Step Over (F10) and Step Out (F11).
     pub(in crate::app) fn goal_step(&mut self, ctx: &egui::Context, kind: StepKind) {
+        self.begin_command();
         if self.run.running {
             self.pause(ctx);
             return;
@@ -154,6 +197,8 @@ impl MipsApp {
     /// Run until `goal` is reached (or a breakpoint, input wait or halt intervenes).
     pub(in crate::app) fn start_goal_run(&mut self, ctx: &egui::Context, kind: StepKind, goal: Goal) {
         let pc = self.machine.cpu.pc;
+        self.run_view.goal = Some(run_state::goal_info(&self.machine, kind.into(), None));
+        self.shell.runner.track.goal_callee = run_state::goal_callee(&self.machine, kind.into());
         self.shell.runner.start(Instant::now());
         self.shell.runner.goal =
             Some(ActiveGoal { kind, goal, from: pc, start_count: self.machine.stats.instructions });
@@ -194,11 +239,14 @@ impl MipsApp {
                 self.note(ctx, NoteKind::Info, format!("Returned to the caller ({count})"));
             }
         }
+        let callee = self.shell.runner.track.goal_callee.take();
+        self.run_view.last = LastStop::GoalDone { kind: goal.kind.into(), from: goal.from, count: n, callee };
         self.nav.text_addr = Some(pc);
         self.follow_included_stop();
     }
 
     pub(in crate::app) fn step(&mut self, ctx: &egui::Context) {
+        self.begin_command();
         if self.run.running {
             self.pause(ctx);
             return;
@@ -252,28 +300,41 @@ impl MipsApp {
             }
             StepOutcome::Executed | StepOutcome::ExceptionTaken(_) | StepOutcome::Sleep(_) | StepOutcome::Halted => {
                 self.shell.runner.step_pending = false;
+                self.run_view.last = LastStop::Step;
             }
         }
+        self.track_newest();
         self.drain_events(ctx);
     }
 
     pub(in crate::app) fn step_back(&mut self, ctx: &egui::Context) {
+        self.begin_command();
         self.stop_running();
         if !self.machine.can_step_back() {
-            let msg = if self.machine.history.limit() == 0 {
-                "Step back is off: set a step-back history limit above 0 in Settings."
+            let (refusal, msg) = if self.machine.history.limit() == 0 {
+                (BackRefusal::HistoryOff, "Step back is off: set a step-back history limit above 0 in Settings.")
             } else {
-                "Nothing to undo: no instruction has been executed since the program was loaded or reset."
+                (
+                    BackRefusal::NothingToUndo,
+                    "Nothing to undo: no instruction has been executed since the program was loaded or reset.",
+                )
             };
+            self.run_view.back_refused = Some(refusal);
+            self.shell.runner.track.back_refused_at = Some(Instant::now());
             self.note(ctx, NoteKind::Warning, msg);
             return;
         }
         self.run.prev_cpu = self.machine.cpu;
         self.run.recent_writes.clear();
         self.run.last_burst = 0;
+        // Undoing a debugger edit: replay cannot redo it, so the recorded future ends here.
+        let edit = self.machine.history.last().is_some_and(|r| r.edit);
         if !self.machine.step_back() {
             self.note(ctx, NoteKind::Warning, "Nothing to undo.");
+        } else if edit {
+            self.run_view.drop_future(self.machine.stats.instructions);
         }
+        self.run_view.last = LastStop::StepBack;
         self.shell.runner.step_pending = false;
         self.shell.runner.paused_at_breakpoint = None;
         self.shell.windows.syscall_dialog.reset();
@@ -285,15 +346,24 @@ impl MipsApp {
     }
 
     pub(in crate::app) fn reset(&mut self, ctx: &egui::Context) {
+        self.begin_command();
+        if self.restart(ctx) == Restart::Reset {
+            self.note(ctx, NoteKind::Info, "Reset");
+        }
+    }
+
+    /// Put the program back at its first instruction: assemble it when the
+    /// source is out of date and auto-assemble is on, else reset the machine
+    /// (keeping the console when the setting says so).
+    fn restart(&mut self, ctx: &egui::Context) -> Restart {
         self.stop_running();
         self.check_includes_now();
         if self.doc.needs_assemble() && self.settings.auto_assemble {
-            self.assemble(ctx, false);
-            return;
+            return if self.assemble(ctx, false) { Restart::Assembled } else { Restart::Nothing };
         }
         if self.machine.status == Status::Idle {
             self.note(ctx, NoteKind::Warning, "Nothing to reset: press F3 to assemble the program first.");
-            return;
+            return Restart::Nothing;
         }
         let keep = (!self.settings.clear_console_on_reset).then(|| self.machine.console.text().to_string());
         self.machine.reset();
@@ -304,14 +374,20 @@ impl MipsApp {
         self.on_timeline_reset();
         let start = self.describe_pc(self.machine.cpu.pc);
         self.log.push(LogKind::Info, format!("Program reset. Execution will start at {start}."));
-        self.note(ctx, NoteKind::Info, "Reset");
         self.nav.text_addr = Some(self.machine.cpu.pc);
+        Restart::Reset
     }
 
     /// Run › Run to cursor: run until the first instruction of the cursor line ([`Self::cursor_loc`]).
     pub(in crate::app) fn run_to_cursor(&mut self, ctx: &egui::Context) {
+        self.begin_command();
         let Some(loc) = self.cursor_loc() else {
-            self.note(ctx, NoteKind::Warning, "Click on a line in the editor first.");
+            let text = if self.workbench.stage == Stage::Run {
+                "Select a line in the code view first."
+            } else {
+                "Click on a line in the editor first."
+            };
+            self.note(ctx, NoteKind::Warning, text);
             return;
         };
         if !self.ensure_assembled(ctx) {
@@ -325,6 +401,7 @@ impl MipsApp {
     }
 
     pub(in crate::app) fn submit_input(&mut self, ctx: &egui::Context, text: &str) {
+        self.begin_command();
         match &self.machine.status {
             Status::Idle => {
                 self.note(ctx, NoteKind::Warning, "No program is loaded: assemble (F3) and run (F5) it first.");
@@ -361,8 +438,11 @@ impl MipsApp {
         ctx.request_repaint();
     }
 
-    /// Advance continuous execution for this frame.
+    /// Advance continuous execution (or a seek in progress) for this frame.
     pub(in crate::app) fn tick_run_loop(&mut self, ctx: &egui::Context, now: Instant) {
+        if self.shell.runner.track.seek.is_some() {
+            self.continue_seek(ctx);
+        }
         if !self.run.running {
             return;
         }
@@ -373,6 +453,7 @@ impl MipsApp {
         let tick = self.shell.runner.tick(&mut self.machine, now, self.settings.run_speed, waiting, &mut writes);
         let goal = self.shell.runner.goal;
         let Tick::Ran(burst) = tick else { return };
+        self.track_newest();
         if burst.executed > 0 || !writes.is_empty() {
             self.run.prev_cpu = prev;
             self.run.recent_writes = writes;
@@ -394,6 +475,7 @@ impl MipsApp {
                     self.shell.runner.paused_at_breakpoint = None;
                     self.log.push(LogKind::Info, format!("Reached {at} (run to cursor)."));
                     self.note(ctx, NoteKind::Info, "Reached the cursor line");
+                    self.run_view.last = LastStop::RunTo { addr };
                 } else {
                     let during = match goal.map(|g| g.kind) {
                         Some(StepKind::Over) => ", before the call being stepped over returned",
@@ -403,6 +485,9 @@ impl MipsApp {
                     self.log.push(LogKind::Info, format!("Paused at breakpoint {at}{during}."));
                     self.note(ctx, NoteKind::Info, "Paused at breakpoint");
                     self.shell.breakpoints.record_hit(addr);
+                    let hit = self.shell.breakpoints.hits(addr);
+                    self.run_view.last = LastStop::Breakpoint { addr, hit };
+                    self.run_view.record_hit(self.machine.stats.instructions, addr);
                 }
                 self.follow_included_stop();
                 self.after_stop(ctx, StopEvent::Breakpoint { addr });
@@ -422,11 +507,14 @@ impl MipsApp {
     /// Copy machine events into the message log (and report a halt once).
     /// The same exception at the same PC over and over (e.g. a handler that
     /// returns without skipping the faulting instruction) is one entry with a
-    /// repeat count, so the log, and the work per frame, stay small.
+    /// repeat count, so the log, and the work per frame, stay small; the run
+    /// view counts the repeats (`last_exception`).
     pub(in crate::app) fn drain_events(&mut self, ctx: &egui::Context) {
         for event in self.machine.drain_events() {
             match event {
                 MachineEvent::ExceptionVectored { cause, pc, message } => {
+                    let last = self.run_view.last_exception;
+                    self.run_view.last_exception = Some(run_state::note_exception(last, cause, pc, true));
                     let program = self.machine.program.as_deref();
                     self.log.push_repeating(RepeatKey::Exception(cause, pc), || {
                         let text = reports::exception_message(cause, pc, &message);
@@ -438,8 +526,15 @@ impl MipsApp {
                     self.log
                         .push_repeating(RepeatKey::Note(text.clone()), || LogEntry::new(LogKind::Runtime, text, None));
                 }
-                // Logged by RUN-MODEL once CORE-A emits it (PLAN D49).
-                MachineEvent::DivByZero { .. } => {}
+                // A silent division by zero (D49): one warning at its line,
+                // merged while it repeats. The overlay reads
+                // `Machine::last_div_by_zero`, never this text.
+                MachineEvent::DivByZero { pc } => {
+                    let text = div_by_zero_warning(pc);
+                    let loc = self.machine.program.as_deref().and_then(|p| p.text_at(pc)).map(|e| e.loc);
+                    self.log
+                        .push_repeating(RepeatKey::Note(text.clone()), || LogEntry::new(LogKind::Warning, text, loc));
+                }
             }
         }
         // The engine should always announce a halt; report it from the status if it did not.
@@ -456,12 +551,17 @@ impl MipsApp {
         }
         self.shell.halt_reported = true;
         self.stop_running();
+        self.track_newest();
         let (kind, text) = reports::halt_message(halt);
         match reports::halt_location(halt, self.machine.program.as_deref()) {
             Some(loc) => self.log.push_at(kind, text.clone(), loc),
             None => self.log.push(kind, text.clone()),
         }
         if let Halt::Error(e) = halt {
+            if let Some(cause) = e.cause {
+                let last = self.run_view.last_exception;
+                self.run_view.last_exception = Some(run_state::note_exception(last, cause, e.pc, false));
+            }
             self.after_stop(ctx, StopEvent::RuntimeError);
             self.nav.text_addr = Some(e.pc);
             self.note(ctx, NoteKind::Error, "Runtime error - see Messages");
@@ -495,15 +595,130 @@ impl MipsApp {
         self.shell.was_waiting = waiting;
     }
 
+    /// The machine may have executed: keep the newest step (a high-water
+    /// mark) and whether the newest state is a halt.
+    fn track_newest(&mut self) {
+        let step = self.machine.stats.instructions;
+        self.run_view.note_step(step);
+        if step == self.run_view.newest_step {
+            self.shell.runner.track.halt_at_newest = self.machine.is_halted();
+        }
+    }
+
+    /// Drop the recorded future: the current step becomes the newest one.
+    fn drop_future(&mut self) {
+        self.run_view.drop_future(self.machine.stats.instructions);
+        self.shell.runner.track.halt_at_newest = self.machine.is_halted();
+        self.shell.runner.track.seek = None;
+    }
+
+    /// Undo or replay toward the seek target, at most [`SEEK_STEPS_PER_FRAME`]
+    /// steps per frame (the rest goes on next frame). Replay ignores
+    /// breakpoints and sleeps (D33) and stops at an input wait, at a halt and
+    /// before a file syscall (D32).
+    fn continue_seek(&mut self, ctx: &egui::Context) {
+        let Some(target) = self.shell.runner.track.seek else { return };
+        let mut budget = SEEK_STEPS_PER_FRAME;
+        let mut blocked = false;
+        let mut file_syscall = false;
+        let m = &mut self.machine;
+        while m.stats.instructions > target && budget > 0 {
+            let edit = m.history.last().is_some_and(|r| r.edit);
+            if !m.step_back() {
+                // The oldest recorded step: as far back as it goes.
+                blocked = true;
+                break;
+            }
+            budget -= 1;
+            if edit {
+                // Replay cannot redo a debugger edit: the recorded future ends here.
+                self.run_view.drop_future(m.stats.instructions);
+            }
+        }
+        while m.stats.instructions < target && budget > 0 {
+            if !m.is_runnable() {
+                blocked = true;
+                break;
+            }
+            if run_state::next_is_file_syscall(m) {
+                blocked = true;
+                file_syscall = true;
+                break;
+            }
+            budget -= 1;
+            if matches!(m.step(), StepOutcome::NeedsInput | StepOutcome::Halted | StepOutcome::NotRunnable) {
+                blocked = true;
+                break;
+            }
+        }
+        if !blocked && m.stats.instructions != target {
+            // Not there yet: go on next frame. What the replay ran again was
+            // logged when it first ran, so its events are dropped.
+            m.events.clear();
+            ctx.request_repaint();
+            return;
+        }
+        // The newest state was a halt that executed nothing (dropping off the
+        // end, jumping to a non-instruction): show it again.
+        if m.stats.instructions == self.run_view.newest_step
+            && self.shell.runner.track.halt_at_newest
+            && m.is_runnable()
+            && !m.is_executable(m.cpu.pc)
+        {
+            let before = m.stats.instructions;
+            m.step();
+            if m.stats.instructions > before {
+                m.step_back();
+            }
+        }
+        self.shell.runner.track.seek = None;
+        self.finish_seek(ctx, file_syscall);
+    }
+
+    /// A seek is over: the machine is where the history bar put it.
+    fn finish_seek(&mut self, ctx: &egui::Context, file_syscall: bool) {
+        // What the replay ran again was logged when it first ran.
+        self.machine.events.clear();
+        self.run_view.last = LastStop::Seek;
+        self.shell.runner.step_pending = false;
+        self.shell.runner.paused_at_breakpoint = None;
+        self.shell.windows.syscall_dialog.reset();
+        self.shell.halt_reported = self.machine.is_halted();
+        self.shell.was_waiting = self.machine.pending_request().is_some();
+        self.nav.text_addr = Some(self.machine.cpu.pc);
+        self.follow_included_stop();
+        if file_syscall {
+            self.log.push(LogKind::Info, REPLAY_FILE_NOTE);
+            self.note(ctx, NoteKind::Warning, REPLAY_FILE_NOTE);
+        }
+        ctx.request_repaint();
+    }
+
     // ---- App hooks (PLAN §3 C21) owned by this file.
 
-    /// Classify the run and keep `snapshot_gen` (D65), once per frame. It
-    /// changes only when observable state changes: instructions, history
-    /// length, memory generation, a debugger edit, a load or reset, or the
-    /// breakpoint book. Stub → RUN-MODEL: the rest of the RunView upkeep and the
-    /// live throttle (SNAPSHOT_HZ).
+    /// Keep the run view, once per frame (RC §8): the newest step, F8's
+    /// refusal (until the next command or [`BACK_REFUSED_FOR`]), the goal,
+    /// speed, live flag, sleep and run time, `snapshot_gen` (D65) and the
+    /// situation ([`classify`]). `snapshot_gen` changes only when observable
+    /// state changes (instructions, history length, memory generation, a
+    /// debugger edit, a load or reset, the breakpoint book), and while live
+    /// at most `SNAPSHOT_HZ` times a second.
     pub(in crate::app) fn update_run_view(&mut self, now: Instant) {
-        // stub → RUN-MODEL: the rest of the RunView upkeep and the live throttle.
+        self.track_newest();
+        let refused_at = self.shell.runner.track.back_refused_at;
+        if refused_at.is_none_or(|t| now.saturating_duration_since(t) >= BACK_REFUSED_FOR) {
+            self.run_view.back_refused = None;
+            self.shell.runner.track.back_refused_at = None;
+        }
+        if !self.run.running {
+            self.run_view.goal = None;
+        }
+        let waiting = self.machine.pending_request().is_some();
+        let speed = self.shell.runner.effective_speed(self.settings.run_speed);
+        self.run_view.speed = speed;
+        self.run_view.live = run_state::is_live(self.run.running, waiting, speed);
+        self.run_view.sleep_left = self.shell.runner.sleep_left(now);
+        self.run_view.run_wall = self.shell.runner.run_wall(now);
         let book = &self.shell.breakpoints;
         let key = SnapshotKey {
             instructions: self.machine.stats.instructions,
@@ -513,56 +728,110 @@ impl MipsApp {
             loads: self.shell.loads,
             breakpoints: (book.total(), book.disabled_count(), book.hits.values().map(|&h| u64::from(h)).sum()),
         };
-        if self.shell.snapshot_key != Some(key) {
+        if self.shell.snapshot_key != Some(key)
+            && run_state::snapshot_due(self.run_view.live, self.shell.runner.track.snapshot_at, now)
+        {
             self.shell.snapshot_key = Some(key);
+            self.shell.runner.track.snapshot_at = Some(now);
             self.run_view.snapshot_gen = self.run_view.snapshot_gen.wrapping_add(1);
         }
-        self.run_view.speed = self.shell.runner.effective_speed(self.settings.run_speed);
         self.run_view.situation = classify(&self.machine, &self.run_view, &self.shell.runner, now);
     }
 
-    /// The program was assembled, loaded or reset: drop the recorded future.
+    /// The program was assembled, loaded or reset (or the reassembling
+    /// settings changed): drop the recorded future. A machine back at step 0
+    /// (or with nothing loaded) starts a fresh timeline, so how the last one
+    /// went is forgotten too.
     pub(in crate::app) fn on_timeline_reset(&mut self) {
-        // stub → RUN-MODEL
+        self.drop_future();
+        if self.machine.program.is_none() || self.machine.stats.instructions == 0 {
+            self.run_view.last = LastStop::Loaded;
+            self.run_view.hit_steps.clear();
+            self.run_view.last_exception = None;
+            self.run_view.goal = None;
+            self.run_view.back_refused = None;
+            self.shell.runner.track.back_refused_at = None;
+            self.shell.runner.track.goal_callee = None;
+        }
+        if self.machine.program.is_none() {
+            self.run_view.sources = Arc::default();
+        }
     }
 
-    /// A panel edited machine state (`chrome.state_edited`): drop the recorded future.
+    /// A panel edited machine state (`chrome.state_edited`): drop the recorded
+    /// future, and with it the dialog answers kept for replay (R15).
     pub(in crate::app) fn on_state_edited(&mut self) {
-        // stub → RUN-MODEL: drop the recorded future.
         self.shell.state_edits += 1;
+        self.drop_future();
+        self.machine.clear_dialog_replay();
     }
 
-    /// The source line F9 and Run to cursor act on. Stub → RUN-MODEL: the
-    /// editor's cursor line (in Run, the code view's selection comes first).
+    /// The source line F9 and Run to cursor act on: in the Run stage the code
+    /// view's selected line, else (and in the other stages) the editor's cursor line.
     pub(in crate::app) fn cursor_loc(&self) -> Option<SourceLoc> {
-        // stub → RUN-MODEL
+        if self.workbench.stage == Stage::Run
+            && let Some(loc) = self.panels.code_view.selected_loc()
+        {
+            return Some(loc);
+        }
         self.editor_cursor().map(|(line, _)| SourceLoc::new(0, line))
     }
 
-    /// Run again: Reset, then Run.
+    /// Run again (RC §4, D4): back to the first instruction (assembling an
+    /// out-of-date source first), then Run.
     pub(in crate::app) fn run_again(&mut self, ctx: &egui::Context) {
-        // stub → RUN-MODEL
-        self.reset(ctx);
+        self.begin_command();
+        if self.restart(ctx) == Restart::Nothing || !self.machine.is_runnable() {
+            return;
+        }
+        self.note(ctx, NoteKind::Info, "Running again from the start");
         self.start_run(ctx, None);
     }
 
-    /// Seek to the newest recorded step.
+    /// Seek to the newest recorded step (the end of the recorded future).
     pub(in crate::app) fn jump_to_latest(&mut self, ctx: &egui::Context) {
-        // stub → RUN-MODEL
-        let _ = ctx;
-        self.log.push(LogKind::Info, "Jumping to the latest step is not available yet.");
+        self.track_newest();
+        let newest = self.run_view.newest_step;
+        self.rewind_to(ctx, newest);
     }
 
-    /// Seek to a step of the recorded history.
+    /// Seek to a step of the recorded history (the history bar, RC §5): undo
+    /// steps back to it, or replay the recorded future up to it (no further
+    /// than the newest step). Seeks ignore breakpoints (D33); long seeks go on
+    /// over the next frames.
     pub(in crate::app) fn rewind_to(&mut self, ctx: &egui::Context, step: u64) {
-        // stub → RUN-MODEL
-        let _ = (ctx, step);
-        self.log.push(LogKind::Info, "Rewinding to a step is not available yet.");
+        self.begin_command();
+        self.stop_running();
+        if self.machine.program.is_none() {
+            return;
+        }
+        self.track_newest();
+        self.run.prev_cpu = self.machine.cpu;
+        self.run.recent_writes.clear();
+        self.run.last_burst = 0;
+        self.shell.runner.track.seek = Some(step.min(self.run_view.newest_step));
+        self.continue_seek(ctx);
     }
 
-    /// Keep the source text of every file of the assembled program for the Run views.
+    /// Keep the source text of every file of the assembled program for the
+    /// Run views (RC §3.9): file 0 is the editor's text as assembled, and the
+    /// `.include`d files are read from disk. A failed assembly leaves the
+    /// snapshot of the build that stays loaded.
     pub(in crate::app) fn capture_sources(&mut self, report: &AsmReport) {
-        // stub → RUN-MODEL
-        let _ = report;
+        if report.program.is_none() {
+            return;
+        }
+        let mut sources: Vec<Option<Arc<str>>> = Vec::with_capacity(report.files.len().max(1));
+        sources.push(Some(Arc::from(self.doc.text.as_str())));
+        for file in report.files.iter().skip(1) {
+            let text = file.path.as_deref().and_then(|path| files::read_source(path).ok());
+            sources.push(text.map(|t| Arc::from(t.text)));
+        }
+        self.run_view.sources = Arc::new(SourceSnapshot { files: sources });
     }
+}
+
+/// The Messages warning for a silent division by zero at `pc` (D49).
+pub fn div_by_zero_warning(pc: u32) -> String {
+    format!("div by zero at 0x{pc:08x}: HI and LO unchanged (no exception, as in MARS)")
 }

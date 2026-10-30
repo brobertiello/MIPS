@@ -1,7 +1,12 @@
-//! Run handling tests: run to cursor, input, step over / out, change highlights and program
-//! arguments.
+//! Run handling tests: run to cursor, input, step over / out, change highlights, program
+//! arguments, and the run view (last stops, Run again, rewind and replay, breakpoint ticks,
+//! repeating exceptions, the snapshot clock, the source snapshot).
 
 use super::*;
+use crate::app::run::div_by_zero_warning;
+use crate::run_state::{BackRefusal, GoalKind, LastStop, Phase, REPLAY_FILE_NOTE, SEEK_STEPS_PER_FRAME};
+use crate::workbench::Stage;
+use std::time::Duration;
 
 #[test]
 fn run_to_cursor_stops_at_the_cursor_line() {
@@ -51,14 +56,8 @@ fn loading_resetting_and_unloading_forget_change_highlights() {
     h.act(Action::Assemble);
     fresh(&h);
     step_until_written(&mut h);
-    h.app.doc.text = "this is not assembly\n".into();
-    h.app.doc.mark_edited();
-    h.act(Action::Assemble);
-    assert_eq!(h.app.machine.status, Status::Idle, "unloaded after the failed assembly");
-    fresh(&h);
-    h.app.doc = Document::new(SRC.into(), None);
-    h.act(Action::Assemble);
-    step_until_written(&mut h);
+    // A failed assembly no longer unloads the program (D18 keeps the last good build; the
+    // assembly tests cover it), so unloading is New file.
     h.act(Action::NewFile);
     assert_eq!(h.app.machine.status, Status::Idle);
     fresh(&h);
@@ -298,5 +297,564 @@ fn snapshot_gen_changes_only_with_observable_state() {
         let now = settle(&mut h);
         assert_ne!(now, last, "{what} changes it");
         last = now;
+    }
+}
+
+// ---- The run view (RUN-MODEL): last stops, Run again, seeks, ticks, repeats, snapshots, sources.
+
+/// Runs `h` at maximum speed until it stops (halts, waits or pauses).
+fn run_at_max(h: &mut Harness) {
+    h.app.settings.run_speed = 0;
+    h.act(Action::Run);
+    run_until_stopped(h);
+}
+
+/// The address of the first instruction whose statement starts with `prefix`.
+fn addr_of(h: &Harness, prefix: &str) -> u32 {
+    let program = h.app.machine.program.as_deref().expect("assembled");
+    program.text.iter().find(|e| e.source.starts_with(prefix)).map(|e| e.addr).expect("statement")
+}
+
+/// Reads n, then prints 1 .. n separated by spaces.
+const COUNT: &str = "main:   li   $v0, 5\n        syscall\n        move $t0, $v0\n        li   $t1, 1\n\
+                     loop:   move $a0, $t1\n        li   $v0, 1\n        syscall\n        li   $a0, 32\n        \
+                     li   $v0, 11\n        syscall\n        addi $t1, $t1, 1\n        ble  $t1, $t0, loop\n        \
+                     li   $v0, 10\n        syscall\n";
+
+#[test]
+fn every_command_records_why_the_machine_stopped() {
+    let mut h = Harness::with_source(FACT);
+    h.app.settings.run_speed = 0;
+    h.act(Action::Assemble);
+    assert_eq!(h.app.run_view.last, LastStop::Loaded);
+    h.act(Action::Step);
+    assert_eq!(h.app.run_view.last, LastStop::Step);
+    h.act(Action::StepBack);
+    assert_eq!(h.app.run_view.last, LastStop::StepBack);
+    h.act(Action::Step); // li $a0, 4
+    let call = h.app.machine.cpu.pc;
+    let fact = h.app.machine.program.as_deref().and_then(|p| p.symbol("fact")).map(|s| s.addr);
+    h.act(Action::StepOver);
+    run_until_stopped(&mut h);
+    let LastStop::GoalDone { kind, from, count, callee } = h.app.run_view.last.clone() else {
+        panic!("{:?}", h.app.run_view.last)
+    };
+    assert_eq!((kind, from, callee), (GoalKind::Over, call, fact));
+    assert!(count > 20, "the whole recursion ran: {count}");
+    // A reset starts a fresh timeline; Run to cursor stops on its line.
+    h.act(Action::Reset);
+    assert_eq!(h.app.run_view.last, LastStop::Loaded);
+    let lw = addr_of(&h, "lw $ra");
+    h.act(Action::RunTo(lw));
+    run_until_stopped(&mut h);
+    assert_eq!(h.app.run_view.last, LastStop::RunTo { addr: lw });
+    // A breakpoint stop carries its hit count.
+    let mul = addr_of(&h, "mul");
+    h.act(Action::Reset);
+    h.act(Action::ToggleBreakpoint(mul));
+    run_at_max(&mut h);
+    assert_eq!(h.app.run_view.last, LastStop::Breakpoint { addr: mul, hit: 1 });
+    h.act(Action::Run);
+    run_until_stopped(&mut h);
+    assert_eq!(h.app.run_view.last, LastStop::Breakpoint { addr: mul, hit: 2 });
+    h.act(Action::RewindTo(5));
+    assert_eq!(h.app.run_view.last, LastStop::Seek);
+    h.frame();
+    assert_eq!(h.app.run_view.situation.last, LastStop::Seek, "the situation follows each frame");
+}
+
+#[test]
+fn a_goal_in_progress_is_described_until_it_ends() {
+    // `spin` never returns, so the step over keeps running until paused.
+    const SPIN: &str = "main:   jal  spin\n        li   $v0, 10\n        syscall\nspin:   j    spin\n";
+    let mut h = Harness::with_source(SPIN);
+    h.app.settings.run_speed = 0;
+    h.act(Action::Assemble);
+    h.act(Action::StepOver);
+    h.frames(2);
+    assert!(h.app.run.running);
+    let goal = h.app.run_view.goal.clone().expect("the step over is described");
+    assert_eq!((goal.kind, goal.from_text.as_str(), goal.func.as_deref()), (GoalKind::Over, "jal spin", Some("spin")));
+    assert!(h.app.run_view.live, "goal runs go at Max");
+    assert!(matches!(h.app.run_view.situation.phase, Phase::Running { goal: Some(GoalKind::Over), .. }));
+    h.act(Action::Pause);
+    assert_eq!(h.app.run_view.last, LastStop::UserPause { during: Some(GoalKind::Over) });
+    h.frame();
+    assert_eq!(h.app.run_view.goal, None, "over once paused");
+    assert!(!h.app.run_view.live);
+}
+
+#[test]
+fn run_again_restarts_from_every_halted_state() {
+    const PRINT: &str = "main:   li $a0, 7\n        li $v0, 1\n        syscall\n";
+    let programs = [
+        ("exit 0", format!("{PRINT}        li $v0, 10\n        syscall\n")),
+        ("exit2", format!("{PRINT}        li $a0, 3\n        li $v0, 17\n        syscall\n")),
+        ("dropped off", format!("{PRINT}        nop\n")),
+        ("runtime error", format!("{PRINT}        li $t0, 0x7fffffff\n        addi $t0, $t0, 1\n")),
+    ];
+    for (what, src) in &programs {
+        let mut h = Harness::with_source(src);
+        h.app.settings.clear_console_on_reset = true;
+        run_at_max(&mut h);
+        assert!(h.app.machine.is_halted(), "{what}: halted");
+        let (status, steps) = (h.app.machine.status.clone(), h.app.machine.stats.instructions);
+        assert_eq!(h.app.machine.console.text(), "7", "{what}");
+        h.act(Action::RunAgain);
+        run_until_stopped(&mut h);
+        assert_eq!(h.app.machine.status, status, "{what}: the same end again");
+        assert_eq!(h.app.machine.stats.instructions, steps, "{what}: from the first instruction");
+        assert_eq!(h.app.machine.console.text(), "7", "{what}: the output once, from the new run");
+        assert!(h.app.log.entries.iter().any(|e| e.text.starts_with("Program reset.")), "{what}: reset first");
+    }
+    // An out-of-date source is assembled first, then run.
+    let mut h = Harness::with_source(&programs[0].1);
+    run_at_max(&mut h);
+    h.app.doc.text = programs[0].1.replace("li $a0, 7", "li $a0, 8");
+    h.app.doc.mark_edited();
+    h.act(Action::RunAgain);
+    run_until_stopped(&mut h);
+    assert_eq!(h.app.machine.console.text(), "8", "the edited program ran");
+    // Nothing loaded: nothing to run again.
+    let mut h = Harness::with_source(PROGRAM);
+    h.app.settings.auto_assemble = false;
+    h.act(Action::RunAgain);
+    assert!(!h.app.run.running);
+    assert_eq!(h.app.machine.status, Status::Idle);
+}
+
+#[test]
+fn rewind_and_replay_round_trip() {
+    let mut h = Harness::with_source(COUNT);
+    h.app.settings.run_speed = 0;
+    h.act(Action::Run);
+    h.frames(2);
+    assert_eq!(h.app.machine.pending_request(), Some(&IoRequest::ReadInt));
+    h.act(Action::SubmitInput("5".into()));
+    run_until_stopped(&mut h);
+    assert_eq!(h.app.machine.status, Status::Halted(Halt::Exited { code: 0 }));
+    let (cpu, console, newest) =
+        (h.app.machine.cpu, h.app.machine.console.text().to_string(), h.app.machine.stats.instructions);
+    assert!(console.ends_with("1 2 3 4 5 "), "{console:?}");
+    assert_eq!(h.app.run_view.newest_step, newest);
+    let logged = h.app.log.entries.len();
+    for target in [12, 1, 0] {
+        h.act(Action::RewindTo(target));
+        assert_eq!(h.app.machine.stats.instructions, target, "rewound to step {target}");
+        assert_eq!(h.app.run_view.last, LastStop::Seek);
+        assert!(h.app.machine.console.text().len() < console.len(), "the later output is undone");
+        h.frame();
+        assert_eq!(h.app.run_view.situation.overlays.rewound, Some((target, newest)));
+        // Replaying reads the same input again and ends the same way.
+        h.act(Action::JumpToLatest);
+        assert_eq!(h.app.machine.stats.instructions, newest, "from step {target}");
+        assert_eq!(h.app.machine.cpu, cpu, "registers identical after replaying from step {target}");
+        assert_eq!(h.app.machine.console.text(), console, "output identical after replaying from step {target}");
+        assert_eq!(h.app.machine.status, Status::Halted(Halt::Exited { code: 0 }));
+        h.frame();
+        assert_eq!(h.app.run_view.situation.overlays.rewound, None);
+        assert!(matches!(h.app.run_view.situation.phase, Phase::Finished { code: 0, .. }));
+    }
+    assert_eq!(h.app.log.entries.len(), logged, "a replay logs nothing again (not even the halt)");
+}
+
+#[test]
+fn a_replay_reproduces_a_halt_that_executed_nothing() {
+    let mut h = Harness::with_source("main:   li $t0, 1\n        li $t1, 2\n");
+    run_at_max(&mut h);
+    assert!(matches!(h.app.machine.status, Status::Halted(Halt::DroppedOff { .. })));
+    h.act(Action::RewindTo(1));
+    assert_eq!(h.app.machine.status, Status::Ready);
+    h.act(Action::JumpToLatest);
+    assert!(matches!(h.app.machine.status, Status::Halted(Halt::DroppedOff { .. })), "dropped off again");
+    assert_eq!(h.app.machine.stats.instructions, 2);
+}
+
+#[test]
+fn seeks_ignore_breakpoints_but_continue_stops_at_them() {
+    let mut h = Harness::with_source(FACT);
+    run_at_max(&mut h);
+    let newest = h.app.machine.stats.instructions;
+    let mul = addr_of(&h, "mul");
+    h.act(Action::ToggleBreakpoint(mul));
+    h.act(Action::RewindTo(3));
+    h.act(Action::JumpToLatest);
+    assert_eq!(h.app.machine.stats.instructions, newest, "the seek went past the breakpoint");
+    assert!(h.app.machine.is_halted());
+    h.act(Action::RewindTo(3));
+    h.act(Action::Run);
+    run_until_stopped(&mut h);
+    assert_eq!(h.app.machine.cpu.pc, mul, "Continue stops at the breakpoint");
+    assert_eq!(h.app.run_view.last, LastStop::Breakpoint { addr: mul, hit: 1 });
+    assert_eq!(h.app.run_view.newest_step, newest, "the recorded future is still there");
+}
+
+#[test]
+fn a_long_seek_goes_on_over_several_frames() {
+    // Every pass divides by zero (a silent event per pass, logged as one merged warning).
+    const LONG: &str = "main:   li   $t0, 20000\n        li   $t2, 0\nloop:   div  $t0, $t2\n        \
+                        addi $t0, $t0, -1\n        bgtz $t0, loop\n        li   $v0, 10\n        syscall\n";
+    let mut h = Harness::with_source(LONG);
+    h.app.settings.machine.history_limit = 100_000;
+    run_at_max(&mut h);
+    let newest = h.app.machine.stats.instructions;
+    assert!(newest > SEEK_STEPS_PER_FRAME, "{newest} steps");
+    assert_eq!(h.app.machine.history.len() as u64, newest, "the history keeps every step");
+    let logged = h.app.log.entries.len();
+    h.act(Action::RewindTo(0));
+    assert!(h.app.machine.stats.instructions > 0, "one frame undoes at most {SEEK_STEPS_PER_FRAME} steps");
+    h.frames(3);
+    assert_eq!(h.app.machine.stats.instructions, 0);
+    assert_eq!(h.app.run_view.last, LastStop::Seek);
+    h.act(Action::JumpToLatest);
+    assert!(h.app.machine.stats.instructions < newest, "still replaying");
+    assert!(h.app.machine.events.is_empty(), "the replayed divisions are not logged again");
+    h.frames(3);
+    assert_eq!(h.app.machine.stats.instructions, newest);
+    assert!(h.app.machine.is_halted());
+    assert_eq!(h.app.log.entries.len(), logged, "the seeks logged nothing");
+    // Another command ends a seek in progress: the step runs where the seek had got to.
+    h.app.actions.push(Action::RewindTo(0));
+    h.app.actions.push(Action::Step);
+    h.frame();
+    let at = h.app.machine.stats.instructions;
+    assert_eq!(at, newest - SEEK_STEPS_PER_FRAME + 1);
+    h.frames(2);
+    assert_eq!(h.app.machine.stats.instructions, at, "the seek is over");
+}
+
+#[test]
+fn replay_stops_before_a_file_syscall() {
+    const OPEN: &str = "        .data\nname:   .asciiz \"mips-gui-replay-test-missing.txt\"\n        .text\n\
+                        main:   li   $t0, 1\n        la   $a0, name\n        li   $a1, 0\n        li   $a2, 0\n        \
+                        li   $v0, 13\n        syscall\n        li   $t0, 2\n        li   $v0, 10\n        syscall\n";
+    let mut h = Harness::with_source(OPEN);
+    run_at_max(&mut h);
+    assert_eq!(h.app.machine.status, Status::Halted(Halt::Exited { code: 0 }));
+    let newest = h.app.machine.stats.instructions;
+    h.act(Action::RewindTo(1));
+    h.act(Action::JumpToLatest);
+    let syscall = h.app.machine.current_instruction().map(|i| i.op);
+    assert_eq!(syscall, Some(mips_core::Op::Syscall), "stopped before the open");
+    assert_eq!(h.app.machine.cpu.reg(2), 13);
+    assert!(h.app.machine.stats.instructions < newest);
+    assert!(h.status_note().is_some_and(|n| n.text == REPLAY_FILE_NOTE), "{:?}", h.status_note());
+    // Step runs it; then the seek can go on to the end.
+    h.act(Action::Step);
+    h.act(Action::JumpToLatest);
+    assert_eq!(h.app.machine.stats.instructions, newest);
+    assert_eq!(h.app.machine.status, Status::Halted(Halt::Exited { code: 0 }));
+}
+
+#[test]
+fn breakpoint_stops_leave_ticks_in_the_history() {
+    let mut h = Harness::with_source(FACT);
+    h.act(Action::Assemble);
+    let mul = addr_of(&h, "mul");
+    h.act(Action::ToggleBreakpoint(mul));
+    run_at_max(&mut h);
+    let first = h.app.machine.stats.instructions;
+    h.act(Action::Run);
+    run_until_stopped(&mut h);
+    let second = h.app.machine.stats.instructions;
+    assert_eq!(h.app.run_view.hit_steps, vec![(first, mul), (second, mul)]);
+    // Run to cursor targets are no breakpoint hits.
+    let lw = addr_of(&h, "lw $ra");
+    h.act(Action::RunTo(lw));
+    run_until_stopped(&mut h);
+    assert_eq!(h.app.run_view.last, LastStop::RunTo { addr: lw });
+    assert_eq!(h.app.run_view.hit_steps.len(), 2);
+    // Back and seeks keep the ticks of the recorded future.
+    h.act(Action::RewindTo(first - 1));
+    assert_eq!(h.app.run_view.hit_steps.len(), 2);
+    // A reset forgets them.
+    h.act(Action::Reset);
+    assert!(h.app.run_view.hit_steps.is_empty());
+}
+
+#[test]
+fn a_debugger_edit_drops_the_recorded_future() {
+    let mut h = Harness::with_source(FACT);
+    h.act(Action::Assemble);
+    for _ in 0..6 {
+        h.act(Action::Step);
+    }
+    h.act(Action::StepBack);
+    h.act(Action::StepBack);
+    h.frame();
+    assert_eq!(h.app.run_view.situation.overlays.rewound, Some((4, 6)));
+    // A panel edits a register (as the register editor does).
+    h.app.machine.edit_registers(&[(mips_core::RegTarget::Gpr(8), 99)]);
+    h.app.shell.chrome.state_edited = true;
+    h.frames(2);
+    assert_eq!(h.app.run_view.newest_step, 4, "the future after the edit is gone");
+    assert_eq!(h.app.run_view.situation.overlays.rewound, None);
+    h.act(Action::JumpToLatest);
+    assert_eq!(h.app.machine.stats.instructions, 4, "nothing to replay");
+    assert_eq!(h.app.machine.cpu.reg(8), 99, "the edit stays");
+    // Stepping on, then seeking back past the edit: replay cannot redo it, so the future ends there.
+    h.act(Action::Step);
+    h.act(Action::Step);
+    assert_eq!(h.app.run_view.newest_step, 6);
+    h.act(Action::RewindTo(2));
+    assert_eq!(h.app.machine.stats.instructions, 2);
+    assert_eq!(h.app.run_view.newest_step, 4, "the recorded future ends at the undone edit");
+    assert_ne!(h.app.machine.cpu.reg(8), 99, "the edit is undone");
+}
+
+#[test]
+fn a_repeating_exception_is_counted_in_the_run_view() {
+    const LOOP: &str = "        .text\nmain:   li $t0, 0x7fffffff\nloop:   addi $t1, $t0, 1\n        j loop\n        \
+                        .ktext 0x80000180\n        eret\n";
+    let mut h = Harness::with_source(LOOP);
+    h.app.settings.run_speed = 0;
+    h.act(Action::Run);
+    h.frames(3);
+    h.act(Action::Pause);
+    let entry = h.app.log.entries.iter().find(|e| e.kind == LogKind::Runtime).expect("logged once");
+    let info = h.app.run_view.last_exception.expect("the run view counts the exceptions");
+    assert_eq!((info.cause, info.handled), (mips_core::ExceptionCause::Overflow, true));
+    assert_eq!(info.repeats, entry.repeat, "the same count as the log");
+    h.frame();
+    let sit = &h.app.run_view.situation;
+    assert_eq!(sit.last, LastStop::UserPause { during: None });
+    assert_eq!(sit.overlays.handler_loop, Some(info.repeats));
+    assert!(info.repeats >= crate::run_state::HANDLER_LOOP_MIN);
+    // A stop without a handler is noted too (not handled).
+    let mut h = Harness::with_source("main:   li $t0, 0x7fffffff\n        addi $t0, $t0, 1\n");
+    run_at_max(&mut h);
+    let info = h.app.run_view.last_exception.expect("noted");
+    assert_eq!((info.cause, info.repeats, info.handled), (mips_core::ExceptionCause::Overflow, 1, false));
+}
+
+#[test]
+fn div_by_zero_event_logs_one_merged_warning() {
+    const DIV: &str = "main:   li   $t1, 0\n        li   $t2, 3\nloop:   div  $t0, $t1\n        \
+                       addi $t2, $t2, -1\n        bgtz $t2, loop\n        li   $v0, 10\n        syscall\n";
+    let mut h = Harness::with_source(DIV);
+    run_at_max(&mut h);
+    let div = addr_of(&h, "div");
+    let text = div_by_zero_warning(div);
+    assert_eq!(text, format!("div by zero at 0x{div:08x}: HI and LO unchanged (no exception, as in MARS)"));
+    let warnings: Vec<&LogEntry> = h.app.log.entries.iter().filter(|e| e.text == text).collect();
+    assert_eq!(warnings.len(), 1, "one entry for the repeated division");
+    assert_eq!((warnings[0].kind, warnings[0].repeat), (LogKind::Warning, 3));
+    assert_eq!(warnings[0].loc, Some(SourceLoc::new(0, 3)));
+    assert_eq!(h.app.machine.status, Status::Halted(Halt::Exited { code: 0 }), "no exception");
+}
+
+#[test]
+fn back_refusals_show_until_the_next_command_or_ten_seconds() {
+    let mut h = Harness::with_source(PROGRAM);
+    h.act(Action::Assemble);
+    h.act(Action::StepBack);
+    assert_eq!(h.app.run_view.back_refused, Some(BackRefusal::NothingToUndo));
+    h.frame();
+    assert_eq!(h.app.run_view.situation.overlays.back_refused, Some(BackRefusal::NothingToUndo));
+    h.act(Action::Step);
+    assert_eq!(h.app.run_view.back_refused, None, "the next command clears it");
+    h.act(Action::Reset);
+    h.act(Action::StepBack);
+    assert!(h.app.run_view.back_refused.is_some());
+    h.app.update_run_view(Instant::now() + Duration::from_secs(11));
+    assert_eq!(h.app.run_view.back_refused, None, "gone after ten seconds");
+    // History off.
+    let mut config = h.app.machine.config.clone();
+    config.history_limit = 0;
+    h.app.machine.set_config(config);
+    h.act(Action::Step);
+    h.act(Action::StepBack);
+    assert_eq!(h.app.run_view.back_refused, Some(BackRefusal::HistoryOff));
+    h.frame();
+    let overlays = &h.app.run_view.situation.overlays;
+    assert!(overlays.history_off && overlays.back_refused == Some(BackRefusal::HistoryOff), "{overlays:?}");
+}
+
+#[test]
+fn f9_and_run_to_cursor_use_the_code_view_selection_in_run() {
+    let mut h = Harness::with_source(PROGRAM);
+    h.app.settings.run_speed = 0;
+    h.act(Action::Assemble);
+    h.put_cursor_on_line(3);
+    h.app.workbench.switch(Stage::Run);
+    h.frame();
+    assert_eq!(h.app.cursor_loc(), Some(SourceLoc::new(0, 3)), "no selection: the editor's cursor");
+    h.app.panels.code_view.select_loc(Some(SourceLoc::new(0, 5)));
+    h.frame();
+    assert_eq!(h.app.cursor_loc(), Some(SourceLoc::new(0, 5)), "the code view's line in Run");
+    h.app.workbench.switch(Stage::Write);
+    assert_eq!(h.app.cursor_loc(), Some(SourceLoc::new(0, 3)), "the editor's line elsewhere");
+    h.app.workbench.switch(Stage::Run);
+    let line5 = SourceLoc::new(0, 5);
+    let target = h.app.machine.program.as_ref().and_then(|p| p.first_address_for_line(line5)).unwrap();
+    h.app.shell.commands.push(Command::RunToCursor);
+    h.frames(4);
+    assert_eq!(h.app.machine.cpu.pc, target, "Run to cursor went to the selected line");
+    assert_eq!(h.app.run_view.last, LastStop::RunTo { addr: target });
+    // (F9 itself: `f9_toggles_the_code_view_selection_in_run`, after the app/breakpoints.rs fixup.)
+}
+
+/// F9 in the Run stage toggles the breakpoint on the code view's selected line. It needs
+/// `toggle_breakpoint_here` (app/breakpoints.rs, not a RUN-MODEL file) to try `cursor_loc()`'s
+/// code-view selection in Run first: the cross-owner fixup listed in RUN-MODEL's report.
+#[test]
+#[ignore = "needs the app/breakpoints.rs fixup listed in the RUN-MODEL report (wave 3)"]
+fn f9_toggles_the_code_view_selection_in_run() {
+    let mut h = Harness::with_source(PROGRAM);
+    h.act(Action::Assemble);
+    h.app.workbench.switch(Stage::Run);
+    h.app.panels.code_view.select_loc(Some(SourceLoc::new(0, 5)));
+    h.frame();
+    let line5 = SourceLoc::new(0, 5);
+    let target = h.app.machine.program.as_ref().and_then(|p| p.first_address_for_line(line5)).unwrap();
+    h.app.shell.commands.push(Command::ToggleBreakpointHere);
+    h.frame();
+    assert!(h.app.machine.breakpoints.contains(&target), "{:?}", h.app.machine.breakpoints);
+    assert_eq!(h.app.machine.breakpoints.len(), 1, "not the PC's line");
+}
+
+#[test]
+fn snapshot_gen_is_stable_while_paused() {
+    let mut h = Harness::with_source(FACT);
+    h.act(Action::Assemble);
+    h.act(Action::Step);
+    h.frames(2);
+    let generation = h.app.run_view.snapshot_gen;
+    for i in 0..30u8 {
+        let pos = Pos2::new(300.0 + f32::from(i) * 7.0, 200.0 + f32::from(i) * 3.0);
+        h.frame_with(vec![egui::Event::PointerMoved(pos)], |_| {});
+    }
+    h.app.update_run_view(Instant::now() + Duration::from_secs(5));
+    assert_eq!(h.app.run_view.snapshot_gen, generation, "repaints and time alone never change it");
+    assert!(!h.app.run_view.live);
+}
+
+#[test]
+fn snapshot_gen_is_throttled_while_live() {
+    const SPIN: &str = "main:   addi $t0, $t0, 1\n        j main\n";
+    let mut h = Harness::with_source(SPIN);
+    h.app.settings.run_speed = 0;
+    h.act(Action::Run);
+    h.frame();
+    assert!(h.app.run.running && h.app.run_view.live, "a run at Max is live");
+    // Drive the clock by hand (rule 13: no wall-clock timing), changing the state between updates.
+    let t0 = Instant::now() + Duration::from_secs(60);
+    let step_and_update = |h: &mut Harness, ms: u64| {
+        h.app.machine.step();
+        h.app.update_run_view(t0 + Duration::from_millis(ms));
+        h.app.run_view.snapshot_gen
+    };
+    let g0 = step_and_update(&mut h, 0);
+    assert_eq!(step_and_update(&mut h, 100), g0, "not within a quarter second");
+    assert_eq!(step_and_update(&mut h, 200), g0);
+    let g1 = step_and_update(&mut h, 260);
+    assert_ne!(g1, g0, "four times a second");
+    // Paused: every change at once.
+    h.act(Action::Pause);
+    let g2 = step_and_update(&mut h, 270);
+    assert!(!h.app.run_view.live);
+    assert_ne!(g2, g1, "no throttle while paused");
+}
+
+#[test]
+fn sources_are_captured_and_included_stops_stay_in_the_run_stage() {
+    let dir = std::env::temp_dir().join(format!("mips-gui-run-sources-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lib = "        .text\nhelper: li $t1, 2\n        jr $ra\n";
+    std::fs::write(dir.join("helper.asm"), lib).unwrap();
+    let main = dir.join("main.asm");
+    let src =
+        "        .text\nmain:   jal helper\n        li $v0, 10\n        syscall\n        .include \"helper.asm\"\n";
+    std::fs::write(&main, src).unwrap();
+    let mut h = Harness::new();
+    h.app.shell.windows.show_welcome = false;
+    h.app.doc = Document::new(src.into(), Some(main));
+    h.act(Action::Assemble);
+    let sources = h.app.run_view.sources.clone();
+    assert_eq!(sources.files.len(), 2);
+    assert_eq!(sources.files[0].as_deref(), Some(src), "the main file as assembled");
+    assert_eq!(sources.files[1].as_deref(), Some(lib), "the included file, read from disk");
+    // In the Run stage, a stop in the included file is left to the code view.
+    h.app.workbench.switch(Stage::Run);
+    h.frame();
+    h.act(Action::Step);
+    assert_eq!(h.app.machine.source_loc_at_pc().map(|l| l.file), Some(1));
+    assert!(!h.app.shell.windows.include_viewer.open, "no Included file window over the Run stage");
+    // Elsewhere the window shows the included file.
+    h.app.workbench.switch(Stage::Write);
+    h.app.shell.last_stop_file = None;
+    h.app.follow_included_stop();
+    assert!(h.app.shell.windows.include_viewer.open);
+    // A new document has no sources.
+    h.act(Action::NewFile);
+    assert!(h.app.run_view.sources.files.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn run_view_strings_are_drawable() {
+    let ctx = egui::Context::default();
+    crate::panels::testing::install(&ctx);
+    ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+    for text in [REPLAY_FILE_NOTE, "Stepping over the call at 0x00400000…", "Running again from the start"] {
+        let missing = crate::wb::text::missing_glyphs(&ctx, &egui::FontFamily::Proportional, text);
+        assert!(missing.is_empty(), "{missing:?} in {text:?}");
+    }
+}
+
+/// The Run stage in states the run model produces (PLAN §0 rule 14), to compare with
+/// `design/screens/3-states/WbRunRewound.png` and `WbRunBreakpoint.png`. RUN-MODEL draws no
+/// surface of its own: these check that seeks and breakpoint stops leave the Run stage showing
+/// the state the model reports (step, PC, console, registers).
+mod shots {
+    use super::*;
+    use crate::settings::ThemeChoice;
+    use crate::shots::{Shot, out_dir};
+
+    /// The factorial example assembled and stepped `steps` times, in the Run stage.
+    fn factorial(theme: ThemeChoice, steps: usize) -> Shot {
+        let mut shot = Shot::new(1440.0, 900.0);
+        shot.app(|app| app.settings.set_theme_choice(theme))
+            .example("factorial.asm")
+            .key(egui::Key::F3, egui::Modifiers::NONE);
+        for _ in 0..steps {
+            shot.key(egui::Key::F7, egui::Modifiers::NONE);
+        }
+        shot.app(|app| app.workbench.switch(Stage::Run));
+        shot
+    }
+
+    #[test]
+    #[ignore = "renders with wgpu; run with `cargo test -p mips-gui -- --ignored shots_`"]
+    fn shots_run_model_rewound() {
+        for (theme, name) in [(ThemeChoice::Light, "light"), (ThemeChoice::Dark, "dark")] {
+            let mut shot = factorial(theme, 52);
+            shot.app(|app| app.actions.push(Action::RewindTo(40)));
+            shot.app(|app| {
+                assert_eq!(app.machine.stats.instructions, 40);
+                assert_eq!(app.run_view.situation.overlays.rewound, Some((40, 52)));
+                assert_eq!(app.run_view.situation.last, LastStop::Seek);
+            });
+            shot.save(out_dir("run_model").join(format!("rewound_40_of_52_{name}.png")));
+        }
+    }
+
+    #[test]
+    #[ignore = "renders with wgpu; run with `cargo test -p mips-gui -- --ignored shots_`"]
+    fn shots_run_model_breakpoint() {
+        let mut shot = factorial(ThemeChoice::Light, 0);
+        shot.app(|app| {
+            let program = app.machine.program.clone().expect("assembled");
+            let entry = program.symbol("fact").map(|s| s.addr).expect("fact");
+            app.actions.push(Action::ToggleBreakpoint(entry));
+            app.settings.run_speed = 0;
+            app.actions.push(Action::Run);
+        });
+        shot.app(|app| {
+            assert!(matches!(app.run_view.last, LastStop::Breakpoint { hit: 1, .. }), "{:?}", app.run_view.last);
+            assert_eq!(app.run_view.hit_steps.len(), 1);
+            app.workbench.switch(Stage::Run);
+        });
+        shot.save(out_dir("run_model").join("breakpoint_light.png"));
     }
 }
