@@ -1,8 +1,12 @@
 //! The status bar at the bottom of the window, and the colour-coded status
 //! chip shared with the toolbar.
 
+use crate::header::StageInputs;
 use crate::run_loop::group_thousands;
 use crate::theme::{Palette, palette};
+use crate::wb::Icon;
+use crate::workbench::Stage;
+use crate::{assemble_stage, write_stage};
 use eframe::egui::{self, Color32, RichText};
 use mips_core::isa::{DisasmOptions, disassemble};
 use mips_core::layout::TEXT_BASE;
@@ -249,11 +253,12 @@ pub fn pc_instruction(machine: &Machine, reg_names: bool) -> Option<PcInstructio
 pub const EXECUTED_TOOLTIP: &str = "Instructions executed since the program was loaded or reset. Click for the \
                                     instruction mix (View › Statistics).";
 
-/// Draw the status bar contents. The file name and cursor position sit on
-/// the right; the left side (status, PC, counters, note) is truncated when
+/// Draw today's status bar contents (used until SHELL switches the frame loop
+/// to [`show`]; INTEGRATION deletes it). The file name and cursor position sit
+/// on the right; the left side (status, PC, counters, note) is truncated when
 /// the window is too narrow, so the two never overlap. Returns true when the
 /// instruction count was clicked (open the Statistics window).
-pub fn show(ui: &mut egui::Ui, info: &StatusBarInfo) -> bool {
+pub fn show_legacy(ui: &mut egui::Ui, info: &StatusBarInfo) -> bool {
     let p = palette(ui);
     let mut open_statistics = false;
     egui::Sides::new().shrink_left().truncate().show(
@@ -305,6 +310,174 @@ pub fn show(ui: &mut egui::Ui, info: &StatusBarInfo) -> bool {
         },
     );
     open_statistics
+}
+
+// ---- The workbench status bar (PLAN §3 C13). SHELL-STATUS implements the
+// Run-state table and the rendering; the transitional line below maps today's
+// status chip, PC and step count (stub → SHELL-STATUS).
+
+/// The colour role of the status bar's lead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusRole {
+    Fg,
+    Ok,
+    Warn,
+    Error,
+    Info,
+}
+
+/// A clickable status item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusClick {
+    /// STEP n: open Statistics.
+    Statistics,
+    /// PC: focus the Machine tab.
+    Machine,
+}
+
+/// The status bar's first item: a painted icon and the state in its role colour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatusLead {
+    pub icon: Icon,
+    pub text: String,
+    pub role: StatusRole,
+}
+
+/// One status item.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatusItem {
+    pub text: String,
+    pub tooltip: Option<String>,
+    pub click: Option<StatusClick>,
+}
+
+/// Everything the status bar shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatusLine {
+    pub lead: Option<StatusLead>,
+    pub items: Vec<StatusItem>,
+    /// The right side: a live note or the stage's right text.
+    pub right: String,
+    pub right_tooltip: Option<String>,
+    pub right_is_note: bool,
+}
+
+/// The status line of a stage: Write and Assemble come from their stage
+/// models, Run from the run situation (SS §8.2).
+pub fn line_for(stage: Stage, inputs: &StageInputs) -> StatusLine {
+    match stage {
+        Stage::Write => write_stage::status(inputs),
+        Stage::Assemble => assemble_stage::status(inputs),
+        // stub → SHELL-STATUS: the SS §8.2 table.
+        Stage::Run => transitional_line(inputs),
+    }
+}
+
+/// Today's status data as a status line: the status chip, PC, step count and
+/// the note or file name. Stub → SHELL-STATUS (and SHELL-HEADER for Write and
+/// Assemble), which replace it with the designed tables.
+pub fn transitional_line(inputs: &StageInputs) -> StatusLine {
+    // stub → SHELL-STATUS
+    let kind = inputs.ui.status;
+    let role = match kind {
+        StatusKind::Idle => StatusRole::Fg,
+        StatusKind::Ready | StatusKind::Paused => StatusRole::Info,
+        StatusKind::Running | StatusKind::Sleeping | StatusKind::Finished(_) | StatusKind::FinishedDroppedOff => {
+            StatusRole::Ok
+        }
+        StatusKind::WaitingForInput | StatusKind::PausedAtBreakpoint => StatusRole::Warn,
+        StatusKind::Error => StatusRole::Error,
+    };
+    let lead = StatusLead { icon: Icon::Dot, text: status_caps(&kind.label()), role };
+    let mut items = Vec::new();
+    if inputs.machine.status != Status::Idle {
+        items.push(StatusItem {
+            text: format!("PC 0x{:08x}", inputs.machine.cpu.pc),
+            tooltip: Some("Program counter: the address of the next instruction to execute.".to_string()),
+            click: Some(StatusClick::Machine),
+        });
+        items.push(StatusItem {
+            text: format!("STEP {}", group_thousands(inputs.machine.stats.instructions)),
+            tooltip: Some(EXECUTED_TOOLTIP.to_string()),
+            click: Some(StatusClick::Statistics),
+        });
+    }
+    let (right, right_is_note) = match inputs.note {
+        Some(note) => (note.text.clone(), true),
+        None => (inputs.file_label.clone(), false),
+    };
+    StatusLine { lead: Some(lead), items, right, right_tooltip: None, right_is_note }
+}
+
+/// Draw a status line; returns the item clicked.
+pub fn show(ui: &mut egui::Ui, line: &StatusLine) -> Option<StatusClick> {
+    // stub → SHELL-STATUS: the designed bar (34·s, status tokens, caps, icon).
+    let p = palette(ui);
+    let mut clicked = None;
+    egui::Sides::new().shrink_left().truncate().show(
+        ui,
+        |ui| {
+            if let Some(lead) = &line.lead {
+                let color = match lead.role {
+                    StatusRole::Fg => p.status_fg,
+                    StatusRole::Ok => p.status_ok,
+                    StatusRole::Warn => p.status_warn,
+                    StatusRole::Error => p.status_error,
+                    StatusRole::Info => p.status_info,
+                };
+                ui.label(RichText::new(&lead.text).monospace().color(color));
+            }
+            for item in &line.items {
+                ui.separator();
+                let mut label = egui::Label::new(RichText::new(&item.text).monospace());
+                if item.click.is_some() {
+                    label = label.sense(egui::Sense::click());
+                }
+                let mut response = ui.add(label);
+                if let Some(tip) = &item.tooltip {
+                    response = response.on_hover_text(tip);
+                }
+                if response.clicked() {
+                    clicked = item.click;
+                }
+            }
+        },
+        |ui| {
+            let response = ui.label(&line.right);
+            if let Some(tip) = &line.right_tooltip {
+                response.on_hover_text(tip);
+            }
+        },
+    );
+    clicked
+}
+
+/// Exception mnemonics that keep their case in the caps status text.
+const MNEMONICS: [&str; 12] = ["Int", "AdEL", "AdES", "IBE", "DBE", "Sys", "Bp", "RI", "CpU", "Ov", "Tr", "FPE"];
+
+/// The status bar's caps: every word in capitals except exception mnemonics
+/// (`Int AdEL AdES IBE DBE Sys Bp RI CpU Ov Tr FPE`).
+pub fn status_caps(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        if MNEMONICS.contains(&word.as_str()) {
+            out.push_str(word);
+        } else {
+            out.push_str(&word.to_uppercase());
+        }
+        word.clear();
+    };
+    for ch in text.chars() {
+        if ch.is_alphanumeric() {
+            word.push(ch);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(ch);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
 }
 
 #[cfg(test)]
@@ -395,6 +568,13 @@ mod tests {
         }
         assert_eq!(PcInstruction::EndOfProgram.text(), "(end of program)");
         assert_eq!(PcInstruction::NoInstruction.text(), "(no instruction)");
+    }
+
+    #[test]
+    fn status_caps_keeps_mnemonics() {
+        assert_eq!(status_caps("Paused at breakpoint"), "PAUSED AT BREAKPOINT");
+        assert_eq!(status_caps("stopped: AdEL at 0x0040_0010 (Ov, Tr)"), "STOPPED: AdEL AT 0X0040_0010 (Ov, Tr)");
+        assert_eq!(status_caps(""), "");
     }
 
     #[test]

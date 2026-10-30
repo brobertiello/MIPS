@@ -1,14 +1,15 @@
 //! Run handling (RUN-00): running, pausing, stepping (over, out, back), resetting, run to cursor,
 //! program input, and the machine's events and halts.
 
-use super::MipsApp;
-use crate::docking;
+use super::{MipsApp, StopEvent};
 use crate::files;
-use crate::panels::{Action, LogEntry, LogKind, RepeatKey, Tab, console};
+use crate::panels::{Action, LogEntry, LogKind, RepeatKey};
 use crate::reports;
 use crate::run_loop::{ActiveGoal, StepKind, Tick};
+use crate::run_state::{SnapshotKey, classify};
 use crate::status_bar::NoteKind;
 use eframe::egui;
+use mips_core::assembler::AsmReport;
 use mips_core::isa::registers::RA;
 use mips_core::{Goal, Halt, MachineEvent, RunOutcome, SourceLoc, Status, StepOutcome};
 use std::collections::HashSet;
@@ -124,7 +125,7 @@ impl MipsApp {
             }
             Status::WaitingForInput(req) => {
                 if req.is_console() {
-                    self.focus_console_input(ctx);
+                    self.after_stop(ctx, StopEvent::InputWait);
                     self.note(ctx, NoteKind::Warning, reports::input_wait_note(&req));
                 }
                 match kind {
@@ -220,7 +221,7 @@ impl MipsApp {
             }
             Status::WaitingForInput(req) => {
                 if req.is_console() {
-                    self.focus_console_input(ctx);
+                    self.after_stop(ctx, StopEvent::InputWait);
                     self.note(ctx, NoteKind::Warning, reports::input_wait_note(&req));
                 }
                 self.shell.runner.step_pending = true;
@@ -300,25 +301,26 @@ impl MipsApp {
             self.machine.console.print(&text);
         }
         self.after_load();
+        self.on_timeline_reset();
         let start = self.describe_pc(self.machine.cpu.pc);
         self.log.push(LogKind::Info, format!("Program reset. Execution will start at {start}."));
         self.note(ctx, NoteKind::Info, "Reset");
         self.nav.text_addr = Some(self.machine.cpu.pc);
     }
 
-    /// Run › Run to cursor: run until the first instruction of the editor's cursor line.
+    /// Run › Run to cursor: run until the first instruction of the cursor line ([`Self::cursor_loc`]).
     pub(in crate::app) fn run_to_cursor(&mut self, ctx: &egui::Context) {
-        let Some((line, _)) = self.editor_cursor() else {
+        let Some(loc) = self.cursor_loc() else {
             self.note(ctx, NoteKind::Warning, "Click on a line in the editor first.");
             return;
         };
         if !self.ensure_assembled(ctx) {
             return;
         }
-        let addr = self.machine.program.as_ref().and_then(|p| p.first_address_for_line(SourceLoc::new(0, line)));
+        let addr = self.machine.program.as_ref().and_then(|p| p.first_address_for_line(loc));
         match addr {
             Some(addr) => self.actions.push(Action::RunTo(addr)),
-            None => self.note(ctx, NoteKind::Warning, format!("Line {line} has no instruction to run to.")),
+            None => self.note(ctx, NoteKind::Warning, format!("Line {} has no instruction to run to.", loc.line)),
         }
     }
 
@@ -400,9 +402,10 @@ impl MipsApp {
                     };
                     self.log.push(LogKind::Info, format!("Paused at breakpoint {at}{during}."));
                     self.note(ctx, NoteKind::Info, "Paused at breakpoint");
+                    self.shell.breakpoints.record_hit(addr);
                 }
                 self.follow_included_stop();
-                docking::focus(&mut self.dock, Tab::TextSegment);
+                self.after_stop(ctx, StopEvent::Breakpoint { addr });
                 self.nav.text_addr = Some(addr);
             }
             RunOutcome::Halted => {
@@ -459,19 +462,14 @@ impl MipsApp {
             None => self.log.push(kind, text.clone()),
         }
         if let Halt::Error(e) = halt {
-            docking::focus(&mut self.dock, Tab::Messages);
+            self.after_stop(ctx, StopEvent::RuntimeError);
             self.nav.text_addr = Some(e.pc);
             self.note(ctx, NoteKind::Error, "Runtime error - see Messages");
         } else {
+            self.after_stop(ctx, StopEvent::Halted);
             let note_kind = if kind == LogKind::Warning { NoteKind::Warning } else { NoteKind::Success };
             self.note(ctx, note_kind, text);
         }
-    }
-
-    /// Bring the Console to the front and put the keyboard focus in its input line.
-    pub(in crate::app) fn focus_console_input(&mut self, ctx: &egui::Context) {
-        docking::focus(&mut self.dock, Tab::Console);
-        ctx.memory_mut(|m| m.request_focus(console::ConsolePanel::input_id()));
     }
 
     /// The program just blocked on input (a step or run returned `NeedsInput`):
@@ -480,7 +478,7 @@ impl MipsApp {
     pub(in crate::app) fn announce_input_wait(&mut self, ctx: &egui::Context) {
         let Some(req) = self.machine.pending_request().cloned() else { return };
         if req.is_console() {
-            self.focus_console_input(ctx);
+            self.after_stop(ctx, StopEvent::InputWait);
             if !self.shell.was_waiting {
                 self.note(ctx, NoteKind::Warning, reports::input_wait_note(&req));
             }
@@ -495,5 +493,76 @@ impl MipsApp {
             self.announce_input_wait(ctx);
         }
         self.shell.was_waiting = waiting;
+    }
+
+    // ---- App hooks (PLAN §3 C21) owned by this file.
+
+    /// Classify the run and keep `snapshot_gen` (D65), once per frame. It
+    /// changes only when observable state changes: instructions, history
+    /// length, memory generation, a debugger edit, a load or reset, or the
+    /// breakpoint book. Stub → RUN-MODEL: the rest of the RunView upkeep and the
+    /// live throttle (SNAPSHOT_HZ).
+    pub(in crate::app) fn update_run_view(&mut self, now: Instant) {
+        // stub → RUN-MODEL: the rest of the RunView upkeep and the live throttle.
+        let book = &self.shell.breakpoints;
+        let key = SnapshotKey {
+            instructions: self.machine.stats.instructions,
+            history_len: self.machine.history.len(),
+            mem_generation: self.machine.mem.generation(),
+            edits: self.shell.state_edits,
+            loads: self.shell.loads,
+            breakpoints: (book.total(), book.disabled_count(), book.hits.values().map(|&h| u64::from(h)).sum()),
+        };
+        if self.shell.snapshot_key != Some(key) {
+            self.shell.snapshot_key = Some(key);
+            self.run_view.snapshot_gen = self.run_view.snapshot_gen.wrapping_add(1);
+        }
+        self.run_view.speed = self.shell.runner.effective_speed(self.settings.run_speed);
+        self.run_view.situation = classify(&self.machine, &self.run_view, &self.shell.runner, now);
+    }
+
+    /// The program was assembled, loaded or reset: drop the recorded future.
+    pub(in crate::app) fn on_timeline_reset(&mut self) {
+        // stub → RUN-MODEL
+    }
+
+    /// A panel edited machine state (`chrome.state_edited`): drop the recorded future.
+    pub(in crate::app) fn on_state_edited(&mut self) {
+        // stub → RUN-MODEL: drop the recorded future.
+        self.shell.state_edits += 1;
+    }
+
+    /// The source line F9 and Run to cursor act on. Stub → RUN-MODEL: the
+    /// editor's cursor line (in Run, the code view's selection comes first).
+    pub(in crate::app) fn cursor_loc(&self) -> Option<SourceLoc> {
+        // stub → RUN-MODEL
+        self.editor_cursor().map(|(line, _)| SourceLoc::new(0, line))
+    }
+
+    /// Run again: Reset, then Run.
+    pub(in crate::app) fn run_again(&mut self, ctx: &egui::Context) {
+        // stub → RUN-MODEL
+        self.reset(ctx);
+        self.start_run(ctx, None);
+    }
+
+    /// Seek to the newest recorded step.
+    pub(in crate::app) fn jump_to_latest(&mut self, ctx: &egui::Context) {
+        // stub → RUN-MODEL
+        let _ = ctx;
+        self.log.push(LogKind::Info, "Jumping to the latest step is not available yet.");
+    }
+
+    /// Seek to a step of the recorded history.
+    pub(in crate::app) fn rewind_to(&mut self, ctx: &egui::Context, step: u64) {
+        // stub → RUN-MODEL
+        let _ = (ctx, step);
+        self.log.push(LogKind::Info, "Rewinding to a step is not available yet.");
+    }
+
+    /// Keep the source text of every file of the assembled program for the Run views.
+    pub(in crate::app) fn capture_sources(&mut self, report: &AsmReport) {
+        // stub → RUN-MODEL
+        let _ = report;
     }
 }

@@ -12,6 +12,7 @@ pub mod geometry;
 use super::PanelCtx;
 use super::reference::markdown::inline_job;
 use super::reference::widgets::code_block;
+use crate::panels::TabBadge;
 use crate::settings::BitmapSettings;
 use crate::theme::{Palette, palette};
 use eframe::egui::{self, Color32, ColorImage, RichText, Sense, TextureHandle, TextureOptions, Ui};
@@ -355,6 +356,20 @@ fn help(ui: &mut Ui, geo: &Geometry) {
     let tip = "Tip: reserve the pixels first in .data, e.g. `display: .space 4096` for 32 × 32 units, \
                so nothing else is stored there. Hover over a unit to see its address and value.";
     ui.label(inline_job(ui, tip, egui::TextStyle::Small));
+}
+
+/// Dock hooks (PLAN §3 C18): defaults until the owning package fills them.
+impl BitmapPanel {
+    /// The tab's badge (title suffix and mark).
+    pub fn badge(&self, cx: &PanelCtx) -> Option<TabBadge> {
+        let _ = cx;
+        None
+    }
+
+    /// Items drawn in the tab bar to the right of the tabs.
+    pub fn tab_bar_accessory(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+        let _ = (ui, cx);
+    }
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 
 use crate::run_loop::group_thousands;
 use mips_core::{ExceptionCause, SourceLoc};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogKind {
@@ -13,6 +14,25 @@ pub enum LogKind {
     Runtime,
 }
 
+/// Local time of day of a log entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogTime {
+    pub h: u8,
+    pub m: u8,
+    pub s: u8,
+}
+
+/// What produced a log entry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LogSource {
+    #[default]
+    General,
+    Assemble,
+    Run,
+    File,
+    Edit,
+}
+
 #[derive(Clone, Debug)]
 pub struct LogEntry {
     pub kind: LogKind,
@@ -21,12 +41,29 @@ pub struct LogEntry {
     pub loc: Option<SourceLoc>,
     /// How many times in a row this message occurred (1 = once); shown as "x N".
     pub repeat: u64,
+    /// When it was logged (local time), once known.
+    pub time: Option<LogTime>,
+    /// What produced it.
+    pub source: LogSource,
+    /// A short label shown before the text, if any.
+    pub label: Option<&'static str>,
+    /// The file it concerns, if any.
+    pub file: Option<Arc<str>>,
 }
 
 impl LogEntry {
     /// An entry that occurred once.
     pub fn new(kind: LogKind, text: impl Into<String>, loc: Option<SourceLoc>) -> Self {
-        Self { kind, text: text.into(), loc, repeat: 1 }
+        Self {
+            kind,
+            text: text.into(),
+            loc,
+            repeat: 1,
+            time: None,
+            source: LogSource::General,
+            label: None,
+            file: None,
+        }
     }
 }
 
@@ -71,6 +108,12 @@ impl MessageLog {
 
     pub fn push_at(&mut self, kind: LogKind, text: impl Into<String>, loc: SourceLoc) {
         self.add(LogEntry::new(kind, text, Some(loc)), None);
+    }
+
+    /// Log an entry with its source (Assemble, Run, File, Edit).
+    pub fn push_from(&mut self, source: LogSource, kind: LogKind, text: impl Into<String>) {
+        let entry = LogEntry { source, ..LogEntry::new(kind, text, None) };
+        self.add(entry, None);
     }
 
     /// Log a runtime event, or, when the last entry was logged for the same
@@ -163,6 +206,17 @@ mod tests {
         log.push_repeating(key, make);
         assert_eq!(log.entries.len(), 1, "a clear forgets the last event");
         assert_eq!(log.entries[0].repeat, 1);
+    }
+
+    #[test]
+    fn push_from_records_the_source() {
+        let mut log = MessageLog::default();
+        log.push(LogKind::Info, "plain");
+        log.push_from(LogSource::File, LogKind::Success, "Saved a.asm.");
+        assert_eq!(log.entries[0].source, LogSource::General);
+        assert_eq!(log.entries[1].source, LogSource::File);
+        assert_eq!(log.entries[1].text, "Saved a.asm.");
+        assert!(log.entries[1].time.is_none() && log.entries[1].label.is_none() && log.entries[1].file.is_none());
     }
 
     #[test]

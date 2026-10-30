@@ -3,22 +3,16 @@
 //! panels' drawing code is exercised for panics and its input handling can
 //! be checked.
 
+use super::TestCtx;
 use crate::document::Document;
-use crate::panels::{Action, MessageLog, Nav, PanelCtx, RunInfo};
-use crate::settings::Settings;
+use crate::panels::PanelCtx;
 use eframe::egui;
-use mips_core::{Machine, MachineConfig};
 
 /// Everything a panel needs, owned, plus an egui context.
 pub struct Harness {
     pub ctx: egui::Context,
-    pub machine: Machine,
-    pub doc: Document,
-    pub settings: Settings,
-    pub log: MessageLog,
-    pub run: RunInfo,
-    pub nav: Nav,
-    pub actions: Vec<Action>,
+    /// The state the panel context borrows (`h.machine`, `h.nav`, … through `Deref`).
+    pub t: TestCtx,
     pub screen: egui::Vec2,
     /// Every text painted in the last frame (only visible text is painted).
     pub texts: Vec<String>,
@@ -34,15 +28,11 @@ impl Default for Harness {
 impl Harness {
     /// Default state: an idle machine, default settings, a 1000×700 screen.
     pub fn new() -> Self {
+        let ctx = egui::Context::default();
+        super::install(&ctx);
         Self {
-            ctx: egui::Context::default(),
-            machine: Machine::new(MachineConfig::default()),
-            doc: Document::new(String::new(), None),
-            settings: Settings::default(),
-            log: MessageLog::default(),
-            run: RunInfo::default(),
-            nav: Nav::default(),
-            actions: Vec::new(),
+            ctx,
+            t: TestCtx { doc: Document::new(String::new(), None), ..TestCtx::new() },
             screen: egui::vec2(1000.0, 700.0),
             texts: Vec::new(),
             frame: 0,
@@ -59,16 +49,9 @@ impl Harness {
             events,
             ..Default::default()
         };
+        let t = &mut self.t;
         let mut output = self.ctx.run_ui(input, |ui| {
-            let mut cx = PanelCtx {
-                machine: &mut self.machine,
-                doc: &mut self.doc,
-                settings: &mut self.settings,
-                log: &mut self.log,
-                run: &self.run,
-                nav: &mut self.nav,
-                actions: &mut self.actions,
-            };
+            let mut cx = t.cx();
             draw(ui, &mut cx);
         });
         self.texts.clear();
@@ -88,6 +71,20 @@ impl Harness {
         for _ in 0..n {
             self.frame(Vec::new(), &mut draw);
         }
+    }
+}
+
+impl std::ops::Deref for Harness {
+    type Target = TestCtx;
+
+    fn deref(&self) -> &TestCtx {
+        &self.t
+    }
+}
+
+impl std::ops::DerefMut for Harness {
+    fn deref_mut(&mut self) -> &mut TestCtx {
+        &mut self.t
     }
 }
 

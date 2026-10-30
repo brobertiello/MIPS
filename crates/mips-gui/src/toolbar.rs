@@ -166,7 +166,7 @@ pub fn toolbar(ui: &mut egui::Ui, st: &UiState, out: &mut Vec<Command>) {
         // otherwise simply next in line (never overlapping the controls).
         let settings_button = |ui: &mut egui::Ui, out: &mut Vec<Command>| {
             if ui.add(Button::new(icons::SETTINGS).frame(false)).on_hover_text("Settings").clicked() {
-                out.push(Command::OpenWindow(crate::commands::ShellWindow::Settings));
+                out.push(Command::OpenWindow(crate::commands::ShellWindow::Settings(None)));
             }
         };
         if ui.available_width() >= RIGHT_GROUP_WIDTH {

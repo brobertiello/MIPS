@@ -4,10 +4,11 @@
 
 use crate::export::ExportKind;
 use crate::panels::editor::EditorRequest;
-use crate::panels::{Action, Tab};
-use crate::settings::ThemeChoice;
+use crate::panels::{Action, RefTarget, Tab};
+use crate::settings::{SettingsPage, ThemeChoice};
 use crate::shortcuts;
 use crate::status_bar::StatusKind;
+use crate::workbench::{DockGroup, Stage};
 use eframe::egui::KeyboardShortcut;
 
 /// Something the user asked the shell to do.
@@ -42,15 +43,22 @@ pub enum Command {
     SetSpeed(u32),
     /// Flip one of the quick settings.
     Toggle(SettingToggle),
+    /// View ▸ Console / Machine dock / Registers dock: hide or show a dock group.
+    ToggleGroup(DockGroup),
 }
 
 /// The shell's non-dock windows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ShellWindow {
-    Settings,
+    /// Settings, optionally on a page.
+    Settings(Option<SettingsPage>),
     About,
     Shortcuts,
     Welcome,
+    Breakpoints,
+    Statistics,
+    /// The Reference window, optionally at a target.
+    Reference(Option<RefTarget>),
 }
 
 /// Editing commands handled by the editor panel.
@@ -58,6 +66,9 @@ pub enum ShellWindow {
 pub enum EditorCommand {
     Undo,
     Redo,
+    Cut,
+    Copy,
+    Paste,
     Find,
     Replace,
     GotoLine,
@@ -65,9 +76,12 @@ pub enum EditorCommand {
 }
 
 impl EditorCommand {
-    pub const ALL: [EditorCommand; 6] = [
+    pub const ALL: [EditorCommand; 9] = [
         EditorCommand::Undo,
         EditorCommand::Redo,
+        EditorCommand::Cut,
+        EditorCommand::Copy,
+        EditorCommand::Paste,
         EditorCommand::Find,
         EditorCommand::Replace,
         EditorCommand::GotoLine,
@@ -79,6 +93,9 @@ impl EditorCommand {
         match self {
             EditorCommand::Undo => shortcuts::UNDO,
             EditorCommand::Redo => shortcuts::REDO,
+            EditorCommand::Cut => shortcuts::CUT,
+            EditorCommand::Copy => shortcuts::COPY,
+            EditorCommand::Paste => shortcuts::PASTE,
             EditorCommand::Find => shortcuts::FIND,
             EditorCommand::Replace => shortcuts::REPLACE,
             EditorCommand::GotoLine => shortcuts::GOTO_LINE,
@@ -91,8 +108,11 @@ impl EditorCommand {
         match self {
             EditorCommand::Undo => "Undo",
             EditorCommand::Redo => "Redo",
-            EditorCommand::Find => "Find…",
-            EditorCommand::Replace => "Replace…",
+            EditorCommand::Cut => "Cut",
+            EditorCommand::Copy => "Copy",
+            EditorCommand::Paste => "Paste",
+            EditorCommand::Find => "Find",
+            EditorCommand::Replace => "Replace",
             EditorCommand::GotoLine => "Go to line…",
             EditorCommand::ToggleComment => "Toggle comment",
         }
@@ -103,6 +123,9 @@ impl EditorCommand {
         match self {
             EditorCommand::Undo => "Undo the last edit in the editor.",
             EditorCommand::Redo => "Redo the last edit you undid in the editor.",
+            EditorCommand::Cut => "Cut the selected text in the editor.",
+            EditorCommand::Copy => "Copy the selected text in the editor.",
+            EditorCommand::Paste => "Paste into the editor.",
             EditorCommand::Find => "Find text in the source (opens the editor's find bar).",
             EditorCommand::Replace => "Find and replace text in the source.",
             EditorCommand::GotoLine => "Jump to a line number in the editor.",
@@ -117,6 +140,9 @@ impl EditorCommand {
         match self {
             EditorCommand::Undo => EditorRequest::Undo,
             EditorCommand::Redo => EditorRequest::Redo,
+            EditorCommand::Cut => EditorRequest::Cut,
+            EditorCommand::Copy => EditorRequest::Copy,
+            EditorCommand::Paste => EditorRequest::Paste,
             EditorCommand::Find => EditorRequest::Find,
             EditorCommand::Replace => EditorRequest::Replace,
             EditorCommand::GotoLine => EditorRequest::GotoLine,
@@ -143,6 +169,24 @@ pub enum SettingToggle {
     SelfModifying,
     RegNames,
     HighlightChanges,
+}
+
+/// The state of the last assembly, for the header and menus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AsmState {
+    NotAssembled,
+    Ok {
+        warnings: usize,
+    },
+    Failed {
+        errors: usize,
+        warnings: usize,
+        missing_include: bool,
+    },
+    /// Assembled, but the source changed since.
+    Stale {
+        edits: usize,
+    },
 }
 
 /// What the menus and toolbar need to know to enable their items.
@@ -174,6 +218,22 @@ pub struct UiState {
     pub status: StatusKind,
     /// The editor's cursor line is known (for Run to cursor).
     pub cursor_known: bool,
+    /// The stage shown.
+    pub stage: Stage,
+    /// The document is blank.
+    pub doc_empty: bool,
+    /// The editor can undo an edit.
+    pub edit_can_undo: bool,
+    /// The editor can redo an edit.
+    pub edit_can_redo: bool,
+    /// The editor has a text selection.
+    pub edit_has_selection: bool,
+    /// The last assembly.
+    pub asm: AsmState,
+    /// Steps Back can undo.
+    pub history_len: usize,
+    /// The step-back history limit.
+    pub history_limit: usize,
 }
 
 impl Default for UiState {
@@ -192,6 +252,14 @@ impl Default for UiState {
             speed: 0,
             status: StatusKind::Idle,
             cursor_known: false,
+            stage: Stage::Write,
+            doc_empty: true,
+            edit_can_undo: false,
+            edit_can_redo: false,
+            edit_has_selection: false,
+            asm: AsmState::NotAssembled,
+            history_len: 0,
+            history_limit: 0,
         }
     }
 }
@@ -334,6 +402,9 @@ mod tests {
         let expected = [
             (EditorCommand::Undo, EditorRequest::Undo),
             (EditorCommand::Redo, EditorRequest::Redo),
+            (EditorCommand::Cut, EditorRequest::Cut),
+            (EditorCommand::Copy, EditorRequest::Copy),
+            (EditorCommand::Paste, EditorRequest::Paste),
             (EditorCommand::Find, EditorRequest::Find),
             (EditorCommand::Replace, EditorRequest::Replace),
             (EditorCommand::GotoLine, EditorRequest::GotoLine),
@@ -347,5 +418,6 @@ mod tests {
             assert!(!c.label().is_empty());
             assert!(!c.tooltip().is_empty());
         }
+        assert_eq!((EditorCommand::Find.label(), EditorCommand::Replace.label()), ("Find", "Replace"));
     }
 }

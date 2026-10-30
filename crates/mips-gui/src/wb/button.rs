@@ -115,7 +115,8 @@ impl<'a> WbButton<'a> {
         // stub → KIT: measured with the button roles.
         let font = egui::TextStyle::Button.resolve(ui.style());
         let text = self.text();
-        let width = ui.ctx().fonts_mut(|f| f.layout_no_wrap(text, font, egui::Color32::PLACEHOLDER).size().x);
+        let color = ui.visuals().text_color();
+        let width = ui.ctx().fonts_mut(|f| f.layout_no_wrap(text, font, color).size().x);
         let width = width + 2.0 * ui.spacing().button_padding.x;
         self.min_width.map_or(width, |min| width.max(min))
     }

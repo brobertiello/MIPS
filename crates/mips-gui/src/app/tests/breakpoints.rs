@@ -16,7 +16,7 @@ fn f9_toggles_the_editor_line_or_the_pc() {
     h.frame_with(vec![key(egui::Key::F9, egui::Modifiers::NONE)], |_| {});
     assert!(h.app.machine.breakpoints.is_empty());
     // With the Text Segment in front, F9 toggles the current instruction.
-    docking::focus(&mut h.app.dock, Tab::TextSegment);
+    h.app.workbench.focus(Tab::TextSegment);
     h.frame();
     h.frame_with(vec![key(egui::Key::F9, egui::Modifiers::NONE)], |_| {});
     let pc = h.app.machine.cpu.pc;
@@ -113,7 +113,7 @@ fn breakpoints_stay_on_their_lines_through_failed_assemblies_and_restarts() {
     assert!(h.app.log.entries.iter().any(|e| e.text.starts_with("1 breakpoint set again")));
     // The Breakpoints window lists it.
     h.act(Action::ShowBreakpoints);
-    assert!(h.app.shell.windows.show_breakpoints);
+    assert!(h.app.shell.windows.breakpoints.open);
     // Saved with the session and restored after a restart.
     let mut storage = MemStorage::default();
     eframe::App::save(&mut h.app, &mut storage);
@@ -166,4 +166,35 @@ impl eframe::Storage for MemStorage {
         self.0.remove(key);
     }
     fn flush(&mut self) {}
+}
+
+/// Breakpoint stops are counted in the breakpoint book (D12): not rewound by
+/// Back, cleared by Reset and by assembling.
+#[test]
+fn breakpoint_hits_are_counted_until_reset_or_assemble() {
+    let src = "        .text\nmain:   li $t0, 3\nloop:   addi $t0, $t0, -1\n        bnez $t0, loop\n        li $v0, 10\n        syscall\n";
+    let mut h = Harness::with_source(src);
+    h.app.settings.run_speed = 0;
+    h.act(Action::Assemble);
+    let addr = h.app.machine.program.as_ref().unwrap().first_address_for_line(SourceLoc::new(0, 3)).unwrap();
+    h.act(Action::ToggleBreakpoint(addr));
+    let hits = |h: &Harness| h.app.shell.breakpoints.hits(addr);
+    assert_eq!(hits(&h), 0);
+    h.act(Action::Run);
+    h.frames(2);
+    assert_eq!(h.app.machine.cpu.pc, addr, "stopped at the breakpoint");
+    assert_eq!(hits(&h), 1);
+    h.act(Action::Run);
+    h.frames(2);
+    assert_eq!(hits(&h), 2);
+    h.act(Action::StepBack);
+    assert_eq!(hits(&h), 2, "Back does not rewind the count");
+    h.act(Action::Reset);
+    assert_eq!(hits(&h), 0, "Reset clears it");
+    h.act(Action::Run);
+    h.frames(2);
+    assert_eq!(hits(&h), 1);
+    h.act(Action::Assemble);
+    assert_eq!(hits(&h), 0, "assembling clears it");
+    assert_eq!(h.app.shell.breakpoints.total(), 1, "the breakpoint itself stays");
 }

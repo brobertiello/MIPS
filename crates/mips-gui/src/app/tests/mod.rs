@@ -5,14 +5,15 @@ use super::*;
 use crate::breakpoint_list::SavedBreakpoint;
 use crate::commands::{Command, EditorCommand, FontChange, SettingToggle};
 use crate::dialogs::{PendingOp, PromptChoice, SyscallDialog};
-use crate::docking;
 use crate::document::Document;
 use crate::examples::{EXAMPLES, default_program};
 use crate::export::ExportKind;
 use crate::files::LineEnding;
-use crate::panels::{Action, LogEntry, LogKind, PanelCtx, Panels, RefTarget, Tab, console, editor};
+use crate::notify::Notifier;
+use crate::panels::testing::TestCtx;
+use crate::panels::{Action, LogEntry, LogKind, Panels, RefTarget, Tab, console, editor};
 use crate::persist::{self, KEY_SESSION, Session};
-use crate::status_bar;
+use crate::status_bar::{self, Note};
 use crate::workbench::Viewer;
 use eframe::egui::{self, Pos2, Rect, Vec2};
 use egui_dock::TabViewer;
@@ -98,6 +99,11 @@ impl Harness {
     fn act(&mut self, action: Action) {
         self.app.actions.push(action);
         self.frame();
+    }
+
+    /// The status note shown now.
+    fn status_note(&self) -> Option<Note> {
+        self.app.shell.notifier.status_note(self.time)
     }
 
     /// Put the editor's text cursor on a line (as clicking a message does).

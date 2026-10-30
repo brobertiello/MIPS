@@ -4,10 +4,38 @@
 use super::*;
 use crate::files;
 
+/// The transitional contract surfaces draw without panicking: the Reference
+/// window, the export sheet, every new tab (placeholders) and the stages.
+#[test]
+fn contract_windows_tabs_and_stages_render() {
+    let mut h = Harness::with_source(PROGRAM);
+    h.app.shell.commands.push(Command::OpenWindow(crate::commands::ShellWindow::Reference(None)));
+    h.app.actions.push(Action::OpenSettingsAt(crate::settings::SettingsFocus::Theme));
+    h.frames(3);
+    assert!(h.app.shell.windows.reference_window.open);
+    assert!(h.app.shell.windows.settings_ui.open);
+    assert_eq!(h.app.shell.windows.settings_ui.page, Some(crate::settings::SettingsPage::Display));
+    // A sheet without a format closes again (the stub has nothing to export).
+    h.app.actions.push(Action::OpenExportSheet(None));
+    h.frames(2);
+    assert!(!h.app.shell.windows.export_sheet.open);
+    for &tab in &Tab::ALL[12..] {
+        h.app.actions.push(Action::Focus(tab));
+        h.frames(2);
+        assert!(h.app.workbench.is_active(tab), "{tab:?}");
+    }
+    for stage in crate::workbench::Stage::ALL {
+        h.act(Action::SwitchStage(stage));
+        assert_eq!(h.app.workbench.stage, stage);
+        h.frame();
+        assert_eq!(h.app.shell.frame_ui.stage, stage, "the next frame's UiState");
+    }
+}
+
 #[test]
 fn every_window_renders() {
     let mut h = Harness::new();
-    h.app.shell.windows.show_settings = true;
+    h.app.shell.windows.settings_ui.open = true;
     h.app.shell.windows.show_about = true;
     h.app.shell.windows.show_shortcuts = true;
     h.app.shell.windows.show_welcome = true;
@@ -15,10 +43,12 @@ fn every_window_renders() {
     h.app.actions.push(Action::ShowBreakpoints);
     h.app.shell.windows.range_dialog.open_with(None, None);
     h.frames(3);
-    assert!(h.app.shell.windows.show_settings && h.app.shell.windows.show_about && h.app.shell.windows.show_shortcuts);
     assert!(
-        h.app.shell.windows.show_statistics
-            && h.app.shell.windows.show_breakpoints
+        h.app.shell.windows.settings_ui.open && h.app.shell.windows.show_about && h.app.shell.windows.show_shortcuts
+    );
+    assert!(
+        h.app.shell.windows.statistics.open
+            && h.app.shell.windows.breakpoints.open
             && h.app.shell.windows.range_dialog.open
     );
     // The syscall dialog renders every kind of request.
@@ -32,7 +62,7 @@ fn every_window_renders() {
         let mut dialog = SyscallDialog::default();
         let ctx = h.ctx.clone();
         let mut out = ctx.run_ui(egui::RawInput::default(), |_| {
-            assert_eq!(dialog.show(&ctx, &req), None);
+            assert_eq!(dialog.show_request(&ctx, &req), None);
         });
         out.textures_delta.clear();
     }
@@ -138,4 +168,23 @@ fn exit_without_changes_closes_immediately() {
     let second = h.frame();
     let sent = |out: &FrameOut| out.commands.contains(&egui::ViewportCommand::Close);
     assert!(sent(&first) || sent(&second));
+}
+
+/// The transitional surfaces CONTRACTS adds, rendered for a look: the
+/// Reference window over today's layout with the Code placeholder in front,
+/// and the View menu's Stage rows.
+#[test]
+#[ignore = "renders with wgpu; run with `cargo test -p mips-gui -- --ignored shots_`"]
+fn shots_contracts_transitional() {
+    use crate::shots::{Shot, out_dir};
+    let mut shot = Shot::new(1440.0, 900.0);
+    shot.example("factorial.asm").key(egui::Key::F3, egui::Modifiers::NONE);
+    shot.app(|app| {
+        app.actions.push(Action::Focus(Tab::Code));
+        app.actions.push(Action::OpenReferenceWindow(None));
+    });
+    shot.frames(3).save(out_dir("contracts").join("reference_window_and_placeholder.png"));
+    shot.app(|app| app.shell.windows.reference_window.open = false);
+    shot.click(egui::pos2(132.0, 11.0)).frames(2).hover(egui::pos2(160.0, 36.0)).frames(2);
+    shot.save(out_dir("contracts").join("view_menu_stage_rows.png"));
 }

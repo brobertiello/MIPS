@@ -49,6 +49,14 @@ pub fn speed_label(speed: u32) -> String {
     }
 }
 
+/// Short label for the header's Speed button: `"30/s"`, `"1,000/s"` or `"Max"`.
+pub fn speed_short(speed: u32) -> String {
+    match speed {
+        0 => "Max".to_string(),
+        n => format!("{}/s", group_thousands(u64::from(n))),
+    }
+}
+
 /// `1234567` → `"1,234,567"`.
 pub fn group_thousands(n: u64) -> String {
     let digits = n.to_string();
@@ -336,6 +344,11 @@ impl RunLoop {
         *self = Self::default();
     }
 
+    /// Whether continuous execution is active (between `start` and `stop`).
+    pub fn is_running(&self) -> bool {
+        self.last_tick.is_some()
+    }
+
     /// Whether a `sleep` syscall is still being waited out.
     pub fn is_sleeping(&self, now: Instant) -> bool {
         self.sleep_until.is_some_and(|t| now < t)
@@ -543,6 +556,9 @@ mod tests {
         assert_eq!(speed_label(0), "Max");
         assert_eq!(speed_label(1), "1 instr/s");
         assert_eq!(speed_label(10_000), "10,000 instr/s");
+        assert_eq!(speed_short(0), "Max");
+        assert_eq!(speed_short(30), "30/s");
+        assert_eq!(speed_short(1_000), "1,000/s");
         assert_eq!(group_thousands(0), "0");
         assert_eq!(group_thousands(999), "999");
         assert_eq!(group_thousands(1_000), "1,000");

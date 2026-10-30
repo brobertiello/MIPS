@@ -1,9 +1,10 @@
-//! File › Export: the export flow and saving an export.
+//! File › Export: the export flow, the export sheet's events and saving an export.
 
 use super::MipsApp;
 use crate::export::{self, ExportData, ExportKind, ListingOptions, MachineView};
+use crate::export_sheet::ExportSheetEvent;
 use crate::files;
-use crate::panels::LogKind;
+use crate::panels::{Action, LogKind};
 use crate::range_dialog::RangeRequest;
 use crate::reports;
 use crate::status_bar::NoteKind;
@@ -24,7 +25,30 @@ pub struct ExportTarget {
 }
 
 impl MipsApp {
-    pub(in crate::app) fn export(&mut self, ctx: &egui::Context, frame: &eframe::Frame, kind: ExportKind) {
+    /// What the user did in the export sheet (`app/windows.rs` forwards it here).
+    pub(in crate::app) fn handle_export_event(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &eframe::Frame,
+        ev: ExportSheetEvent,
+    ) {
+        match ev {
+            ExportSheetEvent::Save { kind, file_name } => self.export_as(ctx, frame, kind, Some(file_name)),
+            ExportSheetEvent::ChooseRange => self.export_as(ctx, frame, ExportKind::MemoryRange, None),
+            ExportSheetEvent::Assemble => self.actions.push(Action::Assemble),
+            ExportSheetEvent::Cancel => {}
+        }
+    }
+
+    /// Export `kind`, suggesting `file_name` (or the default) in the save dialog;
+    /// a memory range asks for the range first.
+    pub(in crate::app) fn export_as(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &eframe::Frame,
+        kind: ExportKind,
+        file_name: Option<String>,
+    ) {
         if kind == ExportKind::MemoryRange {
             if self.machine.program.is_none() {
                 self.note(ctx, NoteKind::Warning, "Nothing to export yet: assemble (F3) and run the program first.");
@@ -40,7 +64,7 @@ impl MipsApp {
             what: if kind.uses_machine_state() { format!("{what} (as it is now)") } else { what },
             filter: kind.filter_name(),
             extension: kind.extension(),
-            file_name: kind.default_file_name(&files::stem(&self.display_name())),
+            file_name: file_name.unwrap_or_else(|| kind.default_file_name(&files::stem(&self.display_name()))),
         };
         self.save_export(ctx, frame, target, data);
     }

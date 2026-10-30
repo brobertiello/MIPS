@@ -2,21 +2,15 @@
 //! piece of state a [`PanelCtx`] borrows and runs whole frames with
 //! synthetic input events.
 
+use super::TestCtx;
 use crate::document::Document;
-use crate::panels::{Action, MessageLog, Nav, PanelCtx, RunInfo};
-use crate::settings::Settings;
+use crate::panels::PanelCtx;
 use eframe::egui::{self, Key, Modifiers, Pos2, Rect, vec2};
-use mips_core::{Machine, MachineConfig};
 
 pub struct Harness {
     pub ctx: egui::Context,
-    pub machine: Machine,
-    pub doc: Document,
-    pub settings: Settings,
-    pub log: MessageLog,
-    pub run: RunInfo,
-    pub nav: Nav,
-    pub actions: Vec<Action>,
+    /// The state the panel context borrows (`h.machine`, `h.nav`, … through `Deref`).
+    pub t: TestCtx,
     /// Modifier keys held during the next frames.
     pub modifiers: Modifiers,
     time: f64,
@@ -24,18 +18,10 @@ pub struct Harness {
 
 impl Harness {
     pub fn new(text: &str) -> Self {
-        Self {
-            ctx: egui::Context::default(),
-            machine: Machine::new(MachineConfig::default()),
-            doc: Document::new(text.to_string(), None),
-            settings: Settings::default(),
-            log: MessageLog::default(),
-            run: RunInfo::default(),
-            nav: Nav::default(),
-            actions: Vec::new(),
-            modifiers: Modifiers::NONE,
-            time: 0.0,
-        }
+        let ctx = egui::Context::default();
+        super::install(&ctx);
+        let t = TestCtx { doc: Document::new(text.to_string(), None), ..TestCtx::new() };
+        Self { ctx, t, modifiers: Modifiers::NONE, time: 0.0 }
     }
 
     /// Run one frame (1000×700 points) with `events`, drawing with `draw`.
@@ -49,20 +35,26 @@ impl Harness {
             events: all_events,
             ..Default::default()
         };
-        let Self { ctx, machine, doc, settings, log, run, nav, actions, .. } = self;
+        let Self { ctx, t, .. } = self;
         let mut output = ctx.run_ui(input, |ui| {
-            let mut cx = PanelCtx {
-                machine: &mut *machine,
-                doc: &mut *doc,
-                settings: &mut *settings,
-                log: &mut *log,
-                run: &*run,
-                nav: &mut *nav,
-                actions: &mut *actions,
-            };
+            let mut cx = t.cx();
             draw(ui, &mut cx);
         });
         output.textures_delta.clear();
+    }
+}
+
+impl std::ops::Deref for Harness {
+    type Target = TestCtx;
+
+    fn deref(&self) -> &TestCtx {
+        &self.t
+    }
+}
+
+impl std::ops::DerefMut for Harness {
+    fn deref_mut(&mut self) -> &mut TestCtx {
+        &mut self.t
     }
 }
 

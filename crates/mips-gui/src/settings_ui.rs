@@ -2,9 +2,10 @@
 //! notices what changed at the end of the frame and applies it.
 
 use crate::appearance::{MAX_FONT_SIZE, MIN_FONT_SIZE};
+use crate::dialogs::WindowCtx;
 use crate::format::NumFormat;
 use crate::run_loop::{SPEED_PRESETS, speed_label};
-use crate::settings::{Settings, ThemeChoice};
+use crate::settings::{Settings, SettingsFocus, SettingsPage, ThemeChoice};
 use eframe::egui::{self, Id, RichText};
 
 /// Theme choices with labels.
@@ -89,6 +90,12 @@ fn mem_format_combo(ui: &mut egui::Ui, value: &mut NumFormat) {
 /// What the settings window remembers between frames.
 #[derive(Clone, Debug, Default)]
 pub struct SettingsUi {
+    /// The window is shown.
+    pub open: bool,
+    /// The page to show (SETTINGS lays the window out in pages).
+    pub page: Option<SettingsPage>,
+    /// The option to scroll to and highlight.
+    pub focus: Option<SettingsFocus>,
     /// The program-arguments line as typed (with the user's own quoting).
     args_text: String,
     /// The arguments `args_text` was last split into (or built from).
@@ -96,6 +103,24 @@ pub struct SettingsUi {
 }
 
 impl SettingsUi {
+    /// Open the window, optionally on a page and at an option.
+    pub fn open(&mut self, page: Option<SettingsPage>, focus: Option<SettingsFocus>) {
+        self.open = true;
+        self.page = page.or(focus.map(SettingsFocus::page));
+        self.focus = focus;
+    }
+
+    /// Draw the window while open. Stub → SETTINGS: today's single-page window.
+    pub fn show(&mut self, ctx: &egui::Context, wcx: &mut WindowCtx) {
+        // stub → SETTINGS
+        if !self.open {
+            return;
+        }
+        let mut open = true;
+        settings_window(ctx, &mut open, wcx.settings, self, wcx.loaded);
+        self.open = open;
+    }
+
     /// Keep the typed line when it still describes `args`; otherwise (the
     /// arguments were changed elsewhere, e.g. by Restore defaults) show `args`.
     fn sync_args(&mut self, args: &[String]) {

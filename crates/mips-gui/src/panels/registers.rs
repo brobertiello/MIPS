@@ -28,6 +28,7 @@ pub mod values;
 use super::memory::model::describe_pointer;
 use super::{Action, LogKind, PanelCtx, RefTarget};
 use crate::format::{self, NumFormat};
+use crate::panels::{Tab, TabBadge};
 use crate::theme::{self, Palette};
 use edit::{EditEvent, InlineEdit, show_inline_editor};
 use eframe::egui::{self, Color32, RichText, Sense};
@@ -941,6 +942,41 @@ fn int_tooltip(
             RichText::new(format!("Changed in the last step / run (was {} = {}).", format::hex32(prev), prev as i32))
                 .color(view.pal.changed),
         );
+    }
+}
+
+/// Dock hooks (PLAN §3 C18): the Registers, FPU and CP0 tabs.
+impl RegistersPanel {
+    /// The badge of the Registers, FPU or CP0 tab.
+    pub fn badge(&self, tab: Tab, cx: &PanelCtx) -> Option<TabBadge> {
+        // stub → HOOKS (B-CP0 fills CP0's)
+        let _ = (tab, cx);
+        None
+    }
+
+    /// Items drawn in the tab bar to the right of the tabs.
+    pub fn tab_bar_accessory(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+        let _ = (ui, cx);
+    }
+
+    /// The Registers tab. Stub → HOOKS: today's panel with its Integer / Float / CP0 switch.
+    pub fn gpr_ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+        // stub → HOOKS
+        self.ui(ui, cx);
+    }
+
+    /// The FPU tab.
+    pub fn fpu_ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+        // stub → HOOKS
+        let _ = cx;
+        crate::panels::placeholder(ui, Tab::Fpu);
+    }
+
+    /// The CP0 tab.
+    pub fn cp0_ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+        // stub → HOOKS
+        let _ = cx;
+        crate::panels::placeholder(ui, Tab::Cp0);
     }
 }
 

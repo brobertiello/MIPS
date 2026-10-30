@@ -1,7 +1,7 @@
-//! The menu bar: File, Edit, Run, View, Settings and Help.
+//! The menu bar: File, Edit, Run, View, Settings and Help, the app menu that
+//! holds them under the header's logo, and the Export menu.
 
 use crate::commands::{Command, EditorCommand, FontChange, SettingToggle, ShellWindow, UiState};
-use crate::docking;
 use crate::examples::{EXAMPLES, Example};
 use crate::export::ExportKind;
 use crate::files::display_name;
@@ -10,8 +10,8 @@ use crate::run_loop::{SPEED_PRESETS, speed_label};
 use crate::settings::Settings;
 use crate::settings_ui::THEMES;
 use crate::shortcuts;
-use eframe::egui::{self, Button, KeyboardShortcut};
-use egui_dock::DockState;
+use crate::workbench::{Stage, Workbench};
+use eframe::egui::{self, Button, KeyboardShortcut, Response};
 
 /// Menu item labels that other parts of the UI refer to by name (tooltips
 /// such as "Run › Clear All Breakpoints removes them"), so they never drift apart.
@@ -27,7 +27,9 @@ pub const STATISTICS_LABEL: &str = "Statistics…";
 pub struct MenuCtx<'a> {
     pub state: &'a UiState,
     pub settings: &'a Settings,
-    pub dock: &'a DockState<Tab>,
+    pub workbench: &'a Workbench,
+    /// Breakpoints set (enabled and disabled).
+    pub breakpoints: usize,
 }
 
 /// Examples grouped by category, in order of first appearance: `(category, indices)`.
@@ -57,6 +59,19 @@ pub fn tab_description(tab: Tab) -> &'static str {
         Tab::Pipeline => "How the executed instructions flow through a 5-stage pipeline.",
         Tab::Bitmap => "A memory-mapped bitmap display: each word is one coloured unit.",
         Tab::Keyboard => "The memory-mapped keyboard and display device (MMIO).",
+        Tab::Outline => "The program's sections, procedures and labels, as an outline.",
+        Tab::Problems => "Errors, warnings and hints found while you write.",
+        Tab::Examples => "Example programs to open and learn from.",
+        Tab::Report => "The result of the last assembly: errors, warnings and what was built.",
+        Tab::MemoryLayout => "Where the program's code and data sit in memory.",
+        Tab::Encoding => "How the selected instruction is encoded: its fields and bits.",
+        Tab::Code => "The program as it runs, with the current line and what each line did.",
+        Tab::Machine => "The data path of the instruction at the PC: what it reads, computes and writes.",
+        Tab::Devices => "The memory-mapped bitmap display and keyboard, side by side.",
+        Tab::Fpu => "The floating-point registers (coprocessor 1).",
+        Tab::Cp0 => "The coprocessor 0 registers: exception status, cause and EPC.",
+        Tab::Stack => "The call frames and the words of the stack.",
+        Tab::Variables => "The program's variables with their current values.",
     }
 }
 
@@ -78,6 +93,51 @@ pub fn menu_bar(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
         settings_menu(ui, m, out);
         help_menu(ui, out);
     });
+}
+
+/// The app menu, opened by the header's logo button. Stub → MENU: today's
+/// six menus as submenus.
+pub fn app_menu(ui: &mut egui::Ui, logo: &Response, cx: &MenuCtx, out: &mut Vec<Command>) {
+    // stub → MENU
+    let _ = ui;
+    egui::Popup::menu(logo).show(|ui| {
+        file_menu(ui, cx, out);
+        edit_menu(ui, out);
+        run_menu(ui, cx, out);
+        view_menu(ui, cx, out);
+        settings_menu(ui, cx, out);
+        help_menu(ui, out);
+    });
+}
+
+/// The Export menu, opened by the Assemble header's "Export dump…". Stub → MENU: the export rows.
+pub fn export_menu(ui: &mut egui::Ui, anchor: &Response, cx: &MenuCtx, out: &mut Vec<Command>) {
+    // stub → MENU
+    let _ = ui;
+    egui::Popup::menu(anchor).show(|ui| export_rows(ui, cx, out));
+}
+
+/// File › Export's rows.
+fn export_rows(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
+    for (i, group) in ExportKind::MENU_GROUPS.iter().enumerate() {
+        if i > 0 {
+            ui.separator();
+        }
+        for &kind in *group {
+            let (enabled, why) = if kind.uses_machine_state() {
+                (m.state.can_export_state(), "Assemble the program (F3) first; this exports its current state.")
+            } else {
+                (m.state.can_export(), "Write a program first.")
+            };
+            let resp = ui
+                .add_enabled(enabled, Button::new(kind.menu_label()))
+                .on_hover_text(kind.tooltip())
+                .on_disabled_hover_text(why);
+            if resp.clicked() {
+                out.push(Command::Export(kind));
+            }
+        }
+    }
 }
 
 fn file_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
@@ -129,27 +189,7 @@ fn file_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
         if item(ui, true, "Save As…", Some(&shortcuts::SAVE_AS)).clicked() {
             out.push(Command::Act(Action::SaveAs));
         }
-        ui.menu_button("Export", |ui| {
-            for (i, group) in ExportKind::MENU_GROUPS.iter().enumerate() {
-                if i > 0 {
-                    ui.separator();
-                }
-                for &kind in *group {
-                    let (enabled, why) = if kind.uses_machine_state() {
-                        (m.state.can_export_state(), "Assemble the program (F3) first; this exports its current state.")
-                    } else {
-                        (m.state.can_export(), "Write a program first.")
-                    };
-                    let resp = ui
-                        .add_enabled(enabled, Button::new(kind.menu_label()))
-                        .on_hover_text(kind.tooltip())
-                        .on_disabled_hover_text(why);
-                    if resp.clicked() {
-                        out.push(Command::Export(kind));
-                    }
-                }
-            }
-        });
+        ui.menu_button("Export", |ui| export_rows(ui, m, out));
         ui.separator();
         if ui.button("Exit").clicked() {
             out.push(Command::Exit);
@@ -159,8 +199,12 @@ fn file_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
 
 fn edit_menu(ui: &mut egui::Ui, out: &mut Vec<Command>) {
     ui.menu_button("Edit", |ui| {
-        for (i, cmd) in EditorCommand::ALL.into_iter().enumerate() {
-            if i == 2 || i == 5 {
+        // Cut, Copy and Paste join the menu with the editor hooks (SHELL, D58).
+        let shown = EditorCommand::ALL
+            .into_iter()
+            .filter(|c| !matches!(c, EditorCommand::Cut | EditorCommand::Copy | EditorCommand::Paste));
+        for cmd in shown {
+            if matches!(cmd, EditorCommand::Find | EditorCommand::ToggleComment) {
                 ui.separator();
             }
             if item(ui, true, cmd.label(), Some(&cmd.shortcut())).on_hover_text(cmd.tooltip()).clicked() {
@@ -265,6 +309,14 @@ fn run_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
 
 fn view_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
     ui.menu_button("View", |ui| {
+        // Transitional (CONTRACTS → SHELL drops it once the header's stage tabs exist).
+        ui.menu_button("Stage", |ui| {
+            for stage in Stage::ALL {
+                if ui.radio(m.workbench.stage == stage, stage.label()).clicked() {
+                    out.push(Command::Act(Action::SwitchStage(stage)));
+                }
+            }
+        });
         ui.menu_button("Go to panel", |ui| {
             for tab in Tab::ALL {
                 if ui.button(tab.title()).on_hover_text(tab_description(tab)).clicked() {
@@ -274,7 +326,7 @@ fn view_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
         });
         ui.separator();
         for tab in Tab::ALL {
-            let mut open = docking::is_open(m.dock, tab);
+            let mut open = m.workbench.is_open(tab);
             if ui
                 .checkbox(&mut open, tab.title())
                 .on_hover_text(format!("{} (show or hide this panel)", tab_description(tab)))
@@ -363,7 +415,7 @@ fn settings_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
         }
         ui.separator();
         if ui.button("All settings…").clicked() {
-            out.push(Command::OpenWindow(ShellWindow::Settings));
+            out.push(Command::OpenWindow(ShellWindow::Settings(None)));
         }
     });
 }

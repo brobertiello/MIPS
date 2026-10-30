@@ -12,7 +12,7 @@ use crate::theme::palette;
 use eframe::egui::{self, Id, RichText};
 use mips_core::program::{Program, SourceLoc};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// A breakpoint on a source line: word `word` of the statement on line
@@ -97,6 +97,60 @@ impl BreakpointStore {
     }
 }
 
+/// Every breakpoint of the document: the single source the shell, the
+/// panels and the Breakpoints window read (WN §9, PLAN D12).
+///
+/// `lines` is the source-line image of `machine.breakpoints`, kept in step
+/// while a program is loaded (and kept while none is, so the breakpoints come
+/// back on the same lines); `addrs` is `machine.breakpoints` when `lines` was
+/// last brought up to date. Disabled breakpoints (BREAKPOINTS, wave 8) are
+/// listed apart. `hits` counts the stops at each address since the last load,
+/// assembly or Reset; Back does not rewind it.
+#[derive(Clone, Debug, Default)]
+pub struct BreakpointBook {
+    pub lines: Vec<SavedBreakpoint>,
+    pub addrs: BTreeSet<u32>,
+    pub disabled: Vec<SavedBreakpoint>,
+    pub disabled_addrs: BTreeSet<u32>,
+    pub hits: HashMap<u32, u32>,
+}
+
+impl BreakpointBook {
+    /// Every breakpoint, enabled and disabled.
+    pub fn total(&self) -> usize {
+        self.lines.len().max(self.addrs.len()) + self.disabled.len()
+    }
+
+    pub fn is_disabled(&self, addr: u32) -> bool {
+        self.disabled_addrs.contains(&addr)
+    }
+
+    /// How often execution stopped at `addr` since the last load, assembly or Reset.
+    pub fn hits(&self, addr: u32) -> u32 {
+        self.hits.get(&addr).copied().unwrap_or(0)
+    }
+
+    pub fn disabled_count(&self) -> usize {
+        self.disabled.len()
+    }
+
+    /// The first disabled breakpoint of the main file.
+    pub fn first_disabled_line(&self) -> Option<SourceLoc> {
+        self.disabled.iter().filter(|b| b.file.is_none()).map(|b| b.line).min().map(|line| SourceLoc::new(0, line))
+    }
+
+    /// Count a stop at the breakpoint at `addr`.
+    pub fn record_hit(&mut self, addr: u32) {
+        let n = self.hits.entry(addr).or_insert(0);
+        *n = n.saturating_add(1);
+    }
+
+    /// Forget the hit counts (load, assembly, Reset).
+    pub fn clear_hits(&mut self) {
+        self.hits.clear();
+    }
+}
+
 /// One row of the Breakpoints window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BreakpointRow {
@@ -166,6 +220,31 @@ pub enum BreakpointEvent {
         addr: u32,
         loc: Option<SourceLoc>,
     },
+    /// Enable or disable one breakpoint.
+    SetEnabled(u32, bool),
+    /// Enable or disable every breakpoint.
+    SetAllEnabled(bool),
+}
+
+/// The Run › Breakpoints… window's state.
+#[derive(Clone, Debug, Default)]
+pub struct BreakpointsWindow {
+    /// The window is shown.
+    pub open: bool,
+}
+
+impl BreakpointsWindow {
+    /// Draw the window while open; returns what the user did. Stub →
+    /// BREAKPOINTS: today's window over the machine's breakpoints.
+    pub fn show(&mut self, ctx: &egui::Context, wcx: &mut crate::dialogs::WindowCtx) -> Vec<BreakpointEvent> {
+        // stub → BREAKPOINTS
+        if !self.open {
+            return Vec::new();
+        }
+        let program = wcx.machine.program.as_deref();
+        let pending = if program.is_none() { wcx.breakpoints.lines.len() } else { 0 };
+        breakpoints_window(ctx, &mut self.open, program, &wcx.machine.breakpoints, pending)
+    }
 }
 
 /// The Run › Breakpoints… window. `pending` is the number of breakpoints
@@ -272,6 +351,26 @@ mod tests {
 
     fn program(src: &str) -> Program {
         mips_core::assemble(src, &AsmOptions::default()).expect("assembles")
+    }
+
+    #[test]
+    fn the_book_counts_hits_and_breakpoints() {
+        let mut book = BreakpointBook::default();
+        assert_eq!((book.total(), book.hits(0x0040_0000)), (0, 0));
+        book.lines.push(SavedBreakpoint { file: None, line: 3, word: 0 });
+        book.addrs.insert(0x0040_0008);
+        book.disabled.push(SavedBreakpoint { file: None, line: 9, word: 0 });
+        book.disabled.push(SavedBreakpoint { file: Some("lib.asm".into()), line: 2, word: 0 });
+        book.disabled_addrs.insert(0x0040_0020);
+        assert_eq!(book.total(), 3);
+        assert_eq!(book.disabled_count(), 2);
+        assert!(book.is_disabled(0x0040_0020) && !book.is_disabled(0x0040_0008));
+        assert_eq!(book.first_disabled_line(), Some(SourceLoc::new(0, 9)));
+        book.record_hit(0x0040_0008);
+        book.record_hit(0x0040_0008);
+        assert_eq!(book.hits(0x0040_0008), 2);
+        book.clear_hits();
+        assert_eq!(book.hits(0x0040_0008), 0);
     }
 
     #[test]

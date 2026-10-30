@@ -1,17 +1,16 @@
 //! Assembling: the editor's source and the options it is assembled with, the stale-source
 //! warnings, and watching `.include`d files for changes on disk.
 
-use super::MipsApp;
+use super::{AssembleOutcome, MipsApp};
 use crate::breakpoint_list;
-use crate::docking;
 use crate::files;
 use crate::menus;
-use crate::panels::{LogKind, Tab};
+use crate::panels::LogKind;
 use crate::reports;
 use crate::status_bar::NoteKind;
 use eframe::egui;
 use mips_core::assembler::assemble_report;
-use mips_core::{AsmOptions, Status};
+use mips_core::{AsmOptions, SourceLoc, Status};
 use std::sync::Arc;
 
 /// How often (seconds) the `.include`d files are checked for changes on disk.
@@ -29,7 +28,8 @@ impl MipsApp {
     }
 
     /// Assemble the editor's source and load it. `explicit` is true for the
-    /// Assemble command (F3), false when assembling automatically.
+    /// Assemble command (F3), false when assembling automatically. Calls
+    /// `on_timeline_reset` and `after_assemble` (C21); it never focuses a tab.
     pub(in crate::app) fn assemble(&mut self, ctx: &egui::Context, explicit: bool) -> bool {
         self.stop_running();
         self.sync_breakpoint_lines();
@@ -41,6 +41,7 @@ impl MipsApp {
         let base_dir = self.doc.dir();
         let opts = self.asm_options();
         let report = assemble_report(&self.doc.text, &opts);
+        self.capture_sources(&report);
         // The report names every source file, including `.include`d ones, even on failure.
         let mut names: Vec<String> = report.files.iter().map(|f| f.name.clone()).collect();
         if names.is_empty() {
@@ -51,7 +52,7 @@ impl MipsApp {
         self.shell.windows.include_viewer.reload();
         // Editing an included file on disk makes this assembly out of date too.
         self.doc.record_includes(report.files.iter().skip(1).filter_map(|f| f.path.clone()));
-        match report.program {
+        let outcome = match report.program {
             Some(program) => {
                 let summary = reports::assemble_success(&program, &name);
                 let warnings = program.diagnostics.clone();
@@ -64,10 +65,10 @@ impl MipsApp {
                 let fresh = self.machine.program.is_none();
                 let program = Arc::new(program);
                 self.machine.load(Arc::clone(&program));
-                self.machine.breakpoints = breakpoint_list::to_addresses(&program, &self.shell.bp_lines);
+                self.machine.breakpoints = breakpoint_list::to_addresses(&program, &self.shell.breakpoints.lines);
                 let restored = self.machine.breakpoints.len();
-                self.shell.bp_addrs = self.machine.breakpoints.clone();
-                self.shell.bp_lines = breakpoint_list::to_lines(&program, &self.machine.breakpoints);
+                self.shell.breakpoints.addrs = self.machine.breakpoints.clone();
+                self.shell.breakpoints.lines = breakpoint_list::to_lines(&program, &self.machine.breakpoints);
                 self.after_load();
                 self.doc.assembled_revision = Some(self.doc.revision);
                 self.log.push(LogKind::Success, summary);
@@ -84,13 +85,11 @@ impl MipsApp {
                 for d in &warnings {
                     self.log.push_at(LogKind::Warning, reports::format_diagnostic(d, &names), d.loc);
                 }
+                let warning_count = warnings.len();
                 self.doc.diagnostics = warnings;
-                if explicit && self.settings.show_text_after_assemble {
-                    docking::focus(&mut self.dock, Tab::TextSegment);
-                }
                 self.nav.text_addr = Some(self.machine.cpu.pc);
                 self.note(ctx, NoteKind::Success, "Assembled successfully");
-                true
+                AssembleOutcome { explicit, ok: true, errors: 0, warnings: warning_count, missing_include: false }
             }
             None => {
                 let diags = report.diagnostics;
@@ -108,13 +107,30 @@ impl MipsApp {
                 if let Some(first) = diags.iter().find(|d| d.is_error() && d.loc.file == 0) {
                     self.nav.editor_line = Some(first.loc);
                 }
+                let missing_include = diags.iter().any(|d| d.message.starts_with("cannot read included file"));
+                let warnings = diags.len() - errors;
                 self.doc.diagnostics = diags;
-                docking::focus(&mut self.dock, Tab::Messages);
                 let s = if errors == 1 { "" } else { "s" };
                 self.note(ctx, NoteKind::Error, format!("Assembly failed: {errors} error{s} (see Messages)"));
-                false
+                AssembleOutcome { explicit, ok: false, errors, warnings, missing_include }
             }
-        }
+        };
+        self.on_timeline_reset();
+        self.after_assemble(ctx, outcome);
+        outcome.ok
+    }
+
+    /// Check the source while it is typed (WA §2.3), once per frame.
+    pub(in crate::app) fn tick_live_check(&mut self, ctx: &egui::Context) {
+        // stub → WA-MODEL
+        let _ = ctx;
+    }
+
+    /// Locate a missing `.include`d file and rewrite the directive (WA §7.3).
+    pub(in crate::app) fn locate_include(&mut self, ctx: &egui::Context, loc: SourceLoc) {
+        // stub → WA-MODEL
+        let _ = (ctx, loc);
+        self.log.push(LogKind::Info, "Locating an included file is not available yet.");
     }
 
     /// Look for `.include`d files changed on disk since the last assemble;

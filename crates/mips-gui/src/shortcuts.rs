@@ -1,6 +1,7 @@
 //! Keyboard shortcuts handled by the application shell, plus the full list
 //! shown in Help ▸ Keyboard shortcuts (including the editor's own keys).
 
+use crate::commands::EditorCommand;
 use eframe::egui::{Context, Event, InputState, Key, KeyboardShortcut, ModifierNames, Modifiers};
 
 const CTRL: Modifiers = Modifiers::COMMAND;
@@ -23,10 +24,23 @@ pub const SAVE_AS: KeyboardShortcut = KeyboardShortcut::new(CTRL_SHIFT, Key::S);
 // Handled by the editor panel (listed for the menus and the help window).
 pub const UNDO: KeyboardShortcut = KeyboardShortcut::new(CTRL, Key::Z);
 pub const REDO: KeyboardShortcut = KeyboardShortcut::new(CTRL, Key::Y);
+pub const CUT: KeyboardShortcut = KeyboardShortcut::new(CTRL, Key::X);
+pub const COPY: KeyboardShortcut = KeyboardShortcut::new(CTRL, Key::C);
+pub const PASTE: KeyboardShortcut = KeyboardShortcut::new(CTRL, Key::V);
 pub const FIND: KeyboardShortcut = KeyboardShortcut::new(CTRL, Key::F);
 pub const REPLACE: KeyboardShortcut = KeyboardShortcut::new(CTRL, Key::H);
 pub const GOTO_LINE: KeyboardShortcut = KeyboardShortcut::new(CTRL, Key::G);
 pub const TOGGLE_COMMENT: KeyboardShortcut = KeyboardShortcut::new(CTRL, Key::Slash);
+
+/// Editor shortcuts the shell sends to the editor when the stage is not Write
+/// (PLAN D62; SHELL wires them). They are not in [`SHELL`]: in Write the editor
+/// handles them itself.
+pub const EDITOR_KEYS: [(KeyboardShortcut, EditorCommand); 4] = [
+    (FIND, EditorCommand::Find),
+    (REPLACE, EditorCommand::Replace),
+    (GOTO_LINE, EditorCommand::GotoLine),
+    (TOGGLE_COMMENT, EditorCommand::ToggleComment),
+];
 
 /// A command bound to a shell shortcut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

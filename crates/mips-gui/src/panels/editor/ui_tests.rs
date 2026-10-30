@@ -3,8 +3,7 @@
 
 use super::test_harness::{Harness, click, key};
 use super::*;
-use crate::panels::{MessageLog, Nav};
-use crate::settings::Settings;
+use crate::panels::testing::TestCtx;
 use mips_core::program::{SourceFile, TextEntry};
 use mips_core::{Diagnostic, Machine, Status};
 
@@ -245,15 +244,8 @@ fn markers_follow_the_machine_and_diagnostics() {
     for _ in 0..3 {
         draw(&mut h, &mut panel, vec![]);
     }
-    let cx = PanelCtx {
-        machine: &mut Machine::new(Default::default()),
-        doc: &mut Document::default(),
-        settings: &mut Settings::default(),
-        log: &mut MessageLog::default(),
-        run: &h.run,
-        nav: &mut Nav::default(),
-        actions: &mut Vec::new(),
-    };
+    let mut idle_state = TestCtx::new();
+    let cx = idle_state.cx();
     // An idle machine has no markers.
     let idle = panel.collect_markers(&cx);
     assert!(idle.pc_line.is_none() && idle.breakpoints.is_empty() && idle.code_lines.is_none());
@@ -265,15 +257,8 @@ fn markers_follow_the_machine_and_diagnostics() {
     machine.breakpoints.insert(0x0040_0000);
     let mut doc = Document::new(SRC.into(), None);
     doc.diagnostics = h.doc.diagnostics.clone();
-    let cx = PanelCtx {
-        machine: &mut machine,
-        doc: &mut doc,
-        settings: &mut Settings::default(),
-        log: &mut MessageLog::default(),
-        run: &h.run,
-        nav: &mut Nav::default(),
-        actions: &mut Vec::new(),
-    };
+    let mut state = TestCtx { machine, doc, ..TestCtx::new() };
+    let cx = state.cx();
     let m = panel.collect_markers(&cx);
     assert_eq!(m.pc_line, Some(3));
     assert_eq!(m.breakpoints, HashSet::from([2]));

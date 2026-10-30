@@ -72,6 +72,19 @@ pub fn resolve_range(start: &str, end: &str, program: Option<&Program>, cpu: &Cp
     Ok((s, e))
 }
 
+/// Where the window's range was filled in from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrefillSource {
+    /// The rows the Memory tab shows.
+    MemoryTab,
+    /// The program's first data area.
+    ProgramData,
+    /// The start of `.data`.
+    Default,
+    /// What was chosen last time.
+    Kept,
+}
+
 /// The Memory range window.
 #[derive(Debug)]
 pub struct RangeDialog {
@@ -89,31 +102,40 @@ impl Default for RangeDialog {
 
 impl RangeDialog {
     /// Open the window, filled in with the rows the Memory panel shows
-    /// (`view`), or else the program's first data area.
-    pub fn open_with(&mut self, view: Option<(u32, u32)>, program: Option<&Program>) {
+    /// (`view`), or else the program's first data area; returns where the
+    /// range came from.
+    pub fn open_with(&mut self, view: Option<(u32, u32)>, program: Option<&Program>) -> PrefillSource {
         self.open = true;
         if let Some((s, e)) = view.filter(|(s, e)| e > s) {
             self.start = format!("0x{s:08x}");
             self.end = format!("0x{e:08x}");
-            return;
+            return PrefillSource::MemoryTab;
         }
         if !self.start.is_empty() {
-            return; // keep what was chosen last time
+            return PrefillSource::Kept; // keep what was chosen last time
         }
         match program.and_then(|p| p.data_ranges().first().copied().map(|r| (p, r))) {
             Some((p, (s, e))) => {
                 self.start = p.label_at(s).map_or_else(|| format!("0x{s:08x}"), str::to_string);
                 self.end = format!("+{}", (e - s).clamp(16, 4096));
+                PrefillSource::ProgramData
             }
             None => {
                 self.start = format!("0x{DATA_BASE:08x}");
                 self.end = "+256".to_string();
+                PrefillSource::Default
             }
         }
     }
 
+    /// Draw the window while open; returns the request when the user presses Export.
+    pub fn show(&mut self, ctx: &egui::Context, wcx: &mut crate::dialogs::WindowCtx) -> Option<RangeRequest> {
+        let program = wcx.machine.program.clone();
+        self.draw(ctx, program.as_deref(), &wcx.machine.cpu, wcx.machine.sys.heap_ptr)
+    }
+
     /// Draw the window; returns the request when the user presses Export.
-    pub fn show(
+    pub fn draw(
         &mut self,
         ctx: &egui::Context,
         program: Option<&Program>,
@@ -275,7 +297,7 @@ mod tests {
         let mut d = RangeDialog::default();
         d.open_with(None, Some(&p));
         let mut out = ctx.run_ui(egui::RawInput::default(), |_| {
-            assert_eq!(d.show(&ctx, Some(&p), &cpu, HEAP_BASE), None);
+            assert_eq!(d.draw(&ctx, Some(&p), &cpu, HEAP_BASE), None);
         });
         out.textures_delta.clear();
         assert!(d.open);

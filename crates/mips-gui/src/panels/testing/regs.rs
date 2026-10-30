@@ -2,9 +2,8 @@
 //! a small hand-built program loaded into a machine, and helpers to run
 //! frames with synthetic pointer / keyboard input.
 
-use crate::document::Document;
-use crate::panels::{Action, MessageLog, Nav, PanelCtx, RunInfo};
-use crate::settings::Settings;
+use super::TestCtx;
+use crate::panels::{PanelCtx, RunInfo};
 use eframe::egui;
 use mips_core::layout::{DATA_BASE, SP_INIT, TEXT_BASE};
 use mips_core::program::{DataChunk, DataItem, DataKind, SourceLoc, Symbol, TextEntry};
@@ -17,13 +16,8 @@ pub const SCREEN: egui::Vec2 = egui::vec2(1000.0, 720.0);
 /// Everything a panel needs, owned, plus an egui context.
 pub struct Harness {
     pub ctx: egui::Context,
-    pub machine: Machine,
-    pub doc: Document,
-    pub settings: Settings,
-    pub log: MessageLog,
-    pub run: RunInfo,
-    pub nav: Nav,
-    pub actions: Vec<Action>,
+    /// The state the panel context borrows (`h.machine`, `h.nav`, … through `Deref`).
+    pub t: TestCtx,
     /// Every text painted in the last frame.
     pub texts: Vec<String>,
     time: f64,
@@ -102,22 +96,12 @@ impl Harness {
         run.recent_writes.extend([DATA_BASE, DATA_BASE + 1, SP_INIT - 8]);
         machine.last_writes = vec![DATA_BASE + 9];
         let ctx = egui::Context::default();
+        super::install(&ctx);
         ctx.global_style_mut(|s| {
             s.interaction.tooltip_delay = 0.0;
             s.interaction.show_tooltips_only_when_still = false;
         });
-        Self {
-            ctx,
-            machine,
-            doc: Document::default(),
-            settings: Settings::default(),
-            log: MessageLog::default(),
-            run,
-            nav: Nav::default(),
-            actions: Vec::new(),
-            texts: Vec::new(),
-            time: 0.0,
-        }
+        Self { ctx, t: TestCtx { machine, run, ..TestCtx::new() }, texts: Vec::new(), time: 0.0 }
     }
 
     /// Run one frame with `events`, drawing with `draw`.
@@ -129,17 +113,9 @@ impl Harness {
             events,
             ..Default::default()
         };
-        let Self { ctx, machine, doc, settings, log, run, nav, actions, .. } = self;
+        let Self { ctx, t, .. } = self;
         let mut output = ctx.run_ui(input, |ui| {
-            let mut cx = PanelCtx {
-                machine: &mut *machine,
-                doc: &mut *doc,
-                settings: &mut *settings,
-                log: &mut *log,
-                run: &*run,
-                nav: &mut *nav,
-                actions: &mut *actions,
-            };
+            let mut cx = t.cx();
             draw(ui, &mut cx);
         });
         self.texts.clear();
@@ -169,6 +145,20 @@ impl Harness {
             y += 9.0;
         }
         self.frame(vec![egui::Event::PointerGone], &mut draw);
+    }
+}
+
+impl std::ops::Deref for Harness {
+    type Target = TestCtx;
+
+    fn deref(&self) -> &TestCtx {
+        &self.t
+    }
+}
+
+impl std::ops::DerefMut for Harness {
+    fn deref_mut(&mut self) -> &mut TestCtx {
+        &mut self.t
     }
 }
 

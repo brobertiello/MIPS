@@ -213,6 +213,8 @@ pub struct ViewerCtx<'a> {
 pub enum ViewerEvent {
     /// Clicked the gutter of a line.
     ToggleBreakpoint(SourceLoc),
+    /// Assemble again (the file changed on disk).
+    Assemble,
 }
 
 /// The "Included file" window.

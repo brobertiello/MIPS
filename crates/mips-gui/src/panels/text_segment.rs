@@ -13,6 +13,7 @@ pub mod test_support;
 use self::model::{GotoTarget, Row, RowModel, Section, SourceKind};
 use super::{Action, PanelCtx, RefTarget, Tab};
 use crate::format::{bin32, hex32};
+use crate::panels::TabBadge;
 use crate::theme::{self, Palette};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
@@ -853,6 +854,20 @@ fn source_tooltip(ui: &mut egui::Ui, entry: &TextEntry, loc: &str, kind: SourceK
         ui.label("A data directive that placed this word directly into the text segment.");
     }
     ui.weak("Double-click the row to open this line in the editor.");
+}
+
+/// Dock hooks (PLAN §3 C18): defaults until the owning package fills them.
+impl TextSegmentPanel {
+    /// The tab's badge (title suffix and mark).
+    pub fn badge(&self, cx: &PanelCtx) -> Option<TabBadge> {
+        let _ = cx;
+        None
+    }
+
+    /// Items drawn in the tab bar to the right of the tabs.
+    pub fn tab_bar_accessory(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+        let _ = (ui, cx);
+    }
 }
 
 #[cfg(test)]

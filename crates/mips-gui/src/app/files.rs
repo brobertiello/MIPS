@@ -3,7 +3,6 @@
 
 use super::MipsApp;
 use crate::dialogs::{PendingOp, PromptChoice};
-use crate::docking;
 use crate::document::{Document, UNTITLED};
 use crate::examples::{EXAMPLES, default_program};
 use crate::files::{self, LineEnding};
@@ -26,23 +25,20 @@ impl MipsApp {
             return;
         };
         self.shell.line_ending = s.line_ending;
-        // Breakpoints come back on their lines after the first assemble.
-        let restored_bps = s.breakpoints.clone();
-        let session_file = s.file.clone();
-        if let Some(text) = s.text {
+        if let Some(text) = s.text.clone() {
             let name = s
                 .file
                 .as_deref()
                 .map(files::display_name)
                 .or_else(|| s.example_name.clone())
                 .unwrap_or_else(|| UNTITLED.to_string());
-            self.doc = Document::new(text, s.file);
+            self.doc = Document::new(text, s.file.clone());
             self.doc.dirty = s.dirty;
-            self.shell.example_name = s.example_name;
+            self.shell.example_name = s.example_name.clone();
             if s.dirty {
                 self.log.push(LogKind::Info, format!("Restored your unsaved changes to {name} from the last session."));
             }
-        } else if let Some(path) = s.file {
+        } else if let Some(path) = s.file.clone() {
             match files::read_source(&path) {
                 Ok(src) => {
                     let name = files::display_name(&path);
@@ -65,15 +61,8 @@ impl MipsApp {
         } else {
             self.load_default_program();
         }
-        // (Not when the file could not be reopened and the default program came instead.)
-        self.shell.bp_lines = if self.doc.path != session_file {
-            Vec::new()
-        } else if !restored_bps.is_empty() {
-            restored_bps
-        } else {
-            self.doc.path.as_deref().map(|p| self.shell.bp_store.get(p)).unwrap_or_default()
-        };
-        self.shell.bp_addrs.clear();
+        // Breakpoints come back on their lines after the first assemble.
+        self.breakpoints_from_session(&s);
     }
 
     pub(in crate::app) fn load_default_program(&mut self) {
@@ -101,13 +90,14 @@ impl MipsApp {
         self.shell.windows.include_viewer.open = false;
         self.shell.windows.include_viewer.reload();
         self.machine.breakpoints.clear();
-        self.shell.bp_addrs.clear();
-        self.shell.bp_lines = self.doc.path.as_deref().map(|p| self.shell.bp_store.get(p)).unwrap_or_default();
+        self.shell.breakpoints.addrs.clear();
+        self.shell.breakpoints.lines = self.doc.path.as_deref().map(|p| self.shell.bp_store.get(p)).unwrap_or_default();
         if self.machine.status != Status::Idle {
             self.machine.unload();
         }
         self.after_load();
-        docking::focus(&mut self.dock, Tab::Editor);
+        self.on_timeline_reset();
+        self.workbench.focus(Tab::Editor);
     }
 
     pub(in crate::app) fn new_document(&mut self, ctx: &egui::Context) {
@@ -238,7 +228,7 @@ impl MipsApp {
                     format!("Could not save {}: {}.", path.display(), files::describe_io_error(&e)),
                 );
                 self.note(ctx, NoteKind::Error, "Save failed - see Messages");
-                docking::focus(&mut self.dock, Tab::Messages);
+                self.workbench.focus(Tab::Messages);
                 false
             }
         }
@@ -291,6 +281,9 @@ impl MipsApp {
             (self.machine.status != Status::Idle).then(|| self.machine.config.program_args.clone());
         // Events from the previous program are no longer relevant.
         self.machine.events.clear();
+        // Breakpoint hits count since the last load, assembly or Reset (D12).
+        self.shell.breakpoints.clear_hits();
+        self.shell.loads += 1;
     }
 
     pub(in crate::app) fn handle_close_request(&mut self, ctx: &egui::Context) {

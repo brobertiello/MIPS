@@ -17,12 +17,12 @@ fn run_to_cursor_stops_at_the_cursor_line() {
     assert_eq!(h.app.machine.status, Status::Ready);
     assert!(h.app.machine.breakpoints.is_empty(), "the temporary breakpoint is gone");
     // A line without an instruction is explained instead.
-    h.app.shell.note = None;
+    h.app.shell.notifier = Notifier::default();
     h.put_cursor_on_line(4);
     h.app.shell.commands.push(Command::RunToCursor);
     h.frame();
     assert!(!h.app.run.running);
-    assert!(h.app.shell.note.as_ref().is_some_and(|n| n.text.contains("Line 4 has no instruction")));
+    assert!(h.status_note().is_some_and(|n| n.text.contains("Line 4 has no instruction")));
 }
 
 #[test]
@@ -102,25 +102,25 @@ fn console_reads_focus_the_console_input() {
     // Stepping into the read.
     let mut h = Harness::with_source(SRC);
     h.act(Action::Assemble);
-    docking::focus(&mut h.app.dock, Tab::Messages);
+    h.app.workbench.focus(Tab::Messages);
     h.frame();
     h.act(Action::Step);
-    assert!(!docking::is_active(&h.app.dock, Tab::Console));
+    assert!(!h.app.workbench.is_active(Tab::Console));
     h.act(Action::Step);
     assert_eq!(h.app.machine.pending_request(), Some(&IoRequest::ReadInt));
-    assert!(docking::is_active(&h.app.dock, Tab::Console));
+    assert!(h.app.workbench.is_active(Tab::Console));
     assert_eq!(h.ctx.memory(|m| m.focused()), Some(input_id), "focus requested by the shell");
     h.frame();
     assert_eq!(h.ctx.memory(|m| m.focused()), Some(input_id));
-    assert!(h.app.shell.note.as_ref().is_some_and(|n| n.text.contains("enter an integer")));
+    assert!(h.status_note().is_some_and(|n| n.text.contains("enter an integer")));
     // Running into the read.
     let mut h = Harness::with_source(SRC);
     h.app.settings.run_speed = 0;
-    docking::focus(&mut h.app.dock, Tab::Pipeline);
+    h.app.workbench.focus(Tab::Pipeline);
     h.act(Action::Run);
     h.frames(2);
     assert_eq!(h.app.machine.pending_request(), Some(&IoRequest::ReadInt));
-    assert!(docking::is_active(&h.app.dock, Tab::Console));
+    assert!(h.app.workbench.is_active(Tab::Console));
     assert_eq!(h.ctx.memory(|m| m.focused()), Some(input_id));
 }
 
@@ -134,7 +134,7 @@ fn an_exception_loop_logs_one_counted_entry_and_stays_fast() {
     let mut h = Harness::with_source(SRC);
     h.app.settings.run_speed = 0;
     h.act(Action::Assemble);
-    docking::focus(&mut h.app.dock, Tab::Messages);
+    h.app.workbench.focus(Tab::Messages);
     h.act(Action::Run);
     let start = Instant::now();
     let mut slowest = std::time::Duration::ZERO;
@@ -216,7 +216,7 @@ fn step_out_returns_from_the_current_activation() {
     assert_eq!(h.app.machine.cpu.reg(2), 6, "3! returned into fact(4)");
     assert_eq!(h.app.machine.current_instruction().map(|i| i.op), Some(mips_core::Op::Lw));
     assert!(h.app.log.entries.iter().any(|e| e.text.starts_with("Stepped out: the function returned")));
-    assert!(h.app.shell.note.as_ref().is_some_and(|n| n.text.starts_with("Returned to the caller")));
+    assert!(h.status_note().is_some_and(|n| n.text.starts_with("Returned to the caller")));
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn breakpoints_and_input_waits_interrupt_step_over() {
     h.act(Action::StepOver);
     h.frames(3);
     assert!(h.app.run.running && h.app.machine.pending_request().is_some(), "waiting inside the call");
-    assert!(docking::is_active(&h.app.dock, Tab::Console));
+    assert!(h.app.workbench.is_active(Tab::Console));
     h.act(Action::SubmitInput("7".into()));
     run_until_stopped(&mut h);
     assert_eq!(h.app.machine.cpu.pc, 0x0040_0004, "after the jal");

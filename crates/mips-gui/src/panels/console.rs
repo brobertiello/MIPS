@@ -18,6 +18,7 @@ pub mod output;
 use super::reference::widgets::{copy_button, empty_state};
 use super::{Action, LogKind, PanelCtx};
 use crate::files;
+use crate::panels::TabBadge;
 use crate::run_loop::group_thousands;
 use crate::theme::{Palette, palette};
 use eframe::egui::{self, Key, RichText, TextStyle, TextWrapMode, Ui};
@@ -579,6 +580,37 @@ fn open_dialog(cx: &PanelCtx) -> Option<PathBuf> {
         dialog = dialog.set_directory(dir);
     }
     dialog.pick_file()
+}
+
+/// Dock hooks (PLAN §3 C18): defaults until the owning package fills them.
+impl ConsolePanel {
+    /// The tab's badge (title suffix and mark).
+    pub fn badge(&self, cx: &PanelCtx) -> Option<TabBadge> {
+        let _ = cx;
+        None
+    }
+
+    /// Items drawn in the tab bar to the right of the tabs.
+    pub fn tab_bar_accessory(&mut self, ui: &mut Ui, cx: &mut PanelCtx) {
+        let _ = (ui, cx);
+    }
+}
+
+/// What the Compact console drawer shows when closed (RB §9.7).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConsoleSummary {
+    pub last_line: String,
+    pub input_note: String,
+    pub waiting: bool,
+}
+
+impl ConsolePanel {
+    /// The drawer summary. Stub → HOOKS: empty.
+    pub fn summary(&self, cx: &PanelCtx) -> ConsoleSummary {
+        // stub → HOOKS
+        let _ = cx;
+        ConsoleSummary::default()
+    }
 }
 
 #[cfg(test)]

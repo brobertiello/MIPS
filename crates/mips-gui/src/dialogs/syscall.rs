@@ -103,9 +103,15 @@ impl SyscallDialog {
         *self = Self::default();
     }
 
-    /// Show the modal for a pending dialog request; returns the user's answer
-    /// once they give one.
-    pub fn show(&mut self, ctx: &egui::Context, req: &IoRequest) -> Option<DialogResponse> {
+    /// Show the modal for the machine's pending dialog request (syscalls
+    /// 50–59), if any; returns the user's answer once they give one.
+    pub fn show(&mut self, ctx: &egui::Context, wcx: &mut super::WindowCtx) -> Option<DialogResponse> {
+        let req = wcx.machine.pending_request().filter(|r| !r.is_console()).cloned()?;
+        self.show_request(ctx, &req)
+    }
+
+    /// Show the modal for a dialog request; returns the user's answer once they give one.
+    pub fn show_request(&mut self, ctx: &egui::Context, req: &IoRequest) -> Option<DialogResponse> {
         if req.is_console() {
             return None;
         }

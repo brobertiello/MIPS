@@ -2,6 +2,7 @@
 
 use super::ReferenceBrowser;
 use crate::panels::PanelCtx;
+use crate::panels::TabBadge;
 use eframe::egui::Ui;
 
 /// The Reference tab of the dock. It wraps a [`ReferenceBrowser`] and behaves exactly like it.
@@ -24,5 +25,19 @@ impl ReferenceDock {
     /// Draw the browser; consumes `nav.reference`.
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut PanelCtx) {
         self.browser.ui(ui, cx);
+    }
+}
+
+/// Dock hooks (PLAN §3 C18): defaults until the owning package fills them.
+impl ReferenceDock {
+    /// The tab's badge (title suffix and mark).
+    pub fn badge(&self, cx: &PanelCtx) -> Option<TabBadge> {
+        let _ = cx;
+        None
+    }
+
+    /// Items drawn in the tab bar to the right of the tabs.
+    pub fn tab_bar_accessory(&mut self, ui: &mut Ui, cx: &mut PanelCtx) {
+        let _ = (ui, cx);
     }
 }

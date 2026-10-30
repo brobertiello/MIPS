@@ -4,6 +4,7 @@
 //! by kind or text and copies or clears the log.
 
 use super::{Action, LogEntry, LogKind, MessageLog, PanelCtx};
+use crate::panels::TabBadge;
 use crate::run_loop::group_thousands;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align2, Color32, CursorIcon, RichText, Sense, pos2, vec2};
@@ -489,6 +490,20 @@ fn empty_state(ui: &mut egui::Ui, text: &str) {
     ui.centered_and_justified(|ui| {
         ui.label(RichText::new(text).weak());
     });
+}
+
+/// Dock hooks (PLAN §3 C18): defaults until the owning package fills them.
+impl MessagesPanel {
+    /// The tab's badge (title suffix and mark).
+    pub fn badge(&self, cx: &PanelCtx) -> Option<TabBadge> {
+        let _ = cx;
+        None
+    }
+
+    /// Items drawn in the tab bar to the right of the tabs.
+    pub fn tab_bar_accessory(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+        let _ = (ui, cx);
+    }
 }
 
 #[cfg(test)]

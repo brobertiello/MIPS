@@ -1,7 +1,11 @@
 //! The source document being edited.
 
+use crate::build_report::{BuildReport, LiveState, ProblemView};
 use mips_core::Diagnostic;
+use mips_core::syscalls::TextEncoding;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
@@ -11,7 +15,7 @@ pub const UNTITLED: &str = "untitled.asm";
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// The open assembly source file.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Document {
     /// Identity of this document: every [`Document::new`] (New, Open, an
     /// example, a restored session) gets a different one, while edits and
@@ -34,6 +38,56 @@ pub struct Document {
     /// An `.include`d file changed on disk since the last assemble (see
     /// [`Document::check_includes`]).
     pub includes_changed: bool,
+    // ---- WA §2.1 (not persisted)
+    /// How the file was stored (`files::SourceText::encoding`).
+    pub encoding: TextEncoding,
+    /// Bytes were replaced with U+FFFD on open.
+    pub lossy: bool,
+    /// The file uses CRLF line endings (mirror of the shell's `LineEnding`).
+    pub crlf: bool,
+    pub opened_at: Option<SystemTime>,
+    /// Last successful save (or open).
+    pub saved_at: Option<SystemTime>,
+    /// When the session draft was last stored.
+    pub draft_saved_at: Option<SystemTime>,
+    /// The text at the last open or save, for "{n} unsaved edits".
+    pub saved_text: Option<Arc<str>>,
+    /// The text at the last successful assembly, for the stale banner.
+    pub assembled_text: Option<Arc<str>>,
+    pub last_build: Option<Arc<BuildReport>>,
+    /// As-you-type check results.
+    pub live: LiveState,
+    pub encoding_notice_dismissed: bool,
+    /// D18: a failed assembly kept this older build loaded (`None`: nothing kept).
+    pub kept_build_at: Option<SystemTime>,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            text: String::new(),
+            path: None,
+            dirty: false,
+            revision: 0,
+            assembled_revision: None,
+            diagnostics: Vec::new(),
+            includes: Vec::new(),
+            includes_changed: false,
+            encoding: TextEncoding::Utf8,
+            lossy: false,
+            crlf: false,
+            opened_at: None,
+            saved_at: None,
+            draft_saved_at: None,
+            saved_text: None,
+            assembled_text: None,
+            last_build: None,
+            live: LiveState::default(),
+            encoding_notice_dismissed: false,
+            kept_build_at: None,
+        }
+    }
 }
 
 /// An `.include`d source file and when it was last modified at assembly time.
@@ -107,6 +161,30 @@ impl Document {
     /// Directory of the file, for `.include` and file syscalls.
     pub fn dir(&self) -> Option<PathBuf> {
         self.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf())
+    }
+
+    /// Changed-line hunks against the saved text (D23); `None` when unknown.
+    pub fn unsaved_edits(&self) -> Option<u64> {
+        // stub → WA-MODEL
+        None
+    }
+
+    /// 1-based new-text line ranges changed since the last successful assembly.
+    pub fn stale_hunks(&self) -> Vec<Range<u32>> {
+        // stub → WA-MODEL
+        Vec::new()
+    }
+
+    /// When the text first changed since it was saved.
+    pub fn dirty_since(&self) -> Option<SystemTime> {
+        // stub → WA-MODEL
+        None
+    }
+
+    /// The problems shown while writing (WA §2.4).
+    pub fn problems(&self) -> Arc<ProblemView> {
+        // stub → WA-MODEL
+        Arc::default()
     }
 }
 

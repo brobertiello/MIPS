@@ -43,6 +43,7 @@ pub fn theme_preference(choice: ThemeChoice) -> egui::ThemePreference {
 /// The egui visuals of a theme. Stub → TOKENS: today's egui visuals (Phosphor
 /// draws as Dark) until they are built from the palette (SS §1.4).
 pub fn visuals(id: ThemeId) -> egui::Visuals {
+    // stub → TOKENS
     match id {
         ThemeId::Light => egui::Visuals::light(),
         ThemeId::Dark | ThemeId::Phosphor => egui::Visuals::dark(),

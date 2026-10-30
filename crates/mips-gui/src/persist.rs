@@ -7,6 +7,7 @@ use crate::document::Document;
 use crate::files::LineEnding;
 use crate::panels::Tab;
 use crate::settings::Settings;
+use crate::workbench::{Stage, Workbench};
 use egui_dock::DockState;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -91,18 +92,39 @@ pub fn dock_is_valid(dock: &DockState<Tab>) -> bool {
     dock.iter_all_tabs().all(|(_, tab)| seen.insert(*tab))
 }
 
-/// Write everything to storage.
-pub fn save(
-    storage: &mut dyn eframe::Storage,
-    settings: &Settings,
-    dock: &DockState<Tab>,
-    session: &Session,
-    breakpoints: &BreakpointStore,
-) {
+/// Write the settings, the session and the remembered breakpoints to storage
+/// (the layout goes through [`save_workbench`]).
+pub fn save(storage: &mut dyn eframe::Storage, settings: &Settings, session: &Session, breakpoints: &BreakpointStore) {
     eframe::set_value(storage, KEY_SETTINGS, settings);
-    eframe::set_value(storage, KEY_DOCK, dock);
     eframe::set_value(storage, KEY_SESSION, session);
     eframe::set_value(storage, KEY_BREAKPOINTS, breakpoints);
+}
+
+/// Something the layout loader had to repair; the shell logs it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LayoutNote {
+    /// This stage's layout could not be read and was reset.
+    StageReset(Stage),
+    /// An old single-dock layout was found and replaced by the defaults.
+    LegacyReset,
+}
+
+/// The workbench as stored, with notes about what had to be reset.
+/// Stub → WORKBENCH-BASE: today's `mips.dock` (a missing or invalid layout
+/// silently gives the default), shown in every stage.
+pub fn load_workbench(storage: Option<&dyn eframe::Storage>) -> (Workbench, Vec<LayoutNote>) {
+    // stub → WORKBENCH-BASE
+    let mut wb = Workbench::new();
+    if let Some(dock) = load_dock(storage) {
+        *wb.dock_mut() = dock;
+    }
+    (wb, Vec::new())
+}
+
+/// Store the workbench. Stub → WORKBENCH-BASE: today's `mips.dock`.
+pub fn save_workbench(storage: &mut dyn eframe::Storage, wb: &Workbench) {
+    // stub → WORKBENCH-BASE
+    eframe::set_value(storage, KEY_DOCK, wb.dock());
 }
 
 #[cfg(test)]
@@ -132,9 +154,9 @@ mod tests {
         let mut settings = Settings { font_size: 17.0, ..Settings::default() };
         settings.machine.delay_slots = true;
         settings.add_recent(PathBuf::from("a.asm"));
-        let mut dock = crate::app::default_layout();
-        let path = dock.find_tab(&Tab::Pipeline).unwrap();
-        dock.remove_tab(path);
+        let mut wb = Workbench::new();
+        let path = wb.dock().find_tab(&Tab::Pipeline).unwrap();
+        wb.dock_mut().remove_tab(path);
         let bp = SavedBreakpoint { file: Some("lib.asm".into()), line: 4, word: 1 };
         let session = Session {
             file: Some("x.asm".into()),
@@ -146,13 +168,17 @@ mod tests {
         let mut store = BreakpointStore::default();
         store.set(std::path::Path::new("y.asm"), vec![bp]);
         settings.machine.program_args = vec!["a b".into(), "c".into()];
-        save(&mut storage, &settings, &dock, &session, &store);
+        save(&mut storage, &settings, &session, &store);
+        save_workbench(&mut storage, &wb);
 
         let st: Option<&dyn eframe::Storage> = Some(&storage);
         assert_eq!(load_settings(st), settings);
         let back = load_dock(st).expect("layout restored");
         assert!(back.find_tab(&Tab::Pipeline).is_none());
         assert!(back.find_tab(&Tab::Editor).is_some());
+        let (loaded, notes) = load_workbench(st);
+        assert!(notes.is_empty());
+        assert!(!loaded.is_open(Tab::Pipeline) && loaded.is_open(Tab::Editor));
         assert_eq!(load::<Session>(st, KEY_SESSION), Some(session));
         assert_eq!(load::<BreakpointStore>(st, KEY_BREAKPOINTS), Some(store));
     }
@@ -178,6 +204,8 @@ mod tests {
         assert_eq!(load_settings(st), Settings::default());
         assert!(load_dock(st).is_none());
         assert!(load::<Session>(st, KEY_SESSION).is_none());
+        let (wb, _) = load_workbench(st);
+        assert!(wb.is_open(Tab::Memory), "the default layout");
     }
 
     #[test]
@@ -197,8 +225,8 @@ mod tests {
 
     #[test]
     fn duplicate_tabs_are_invalid() {
-        assert!(dock_is_valid(&crate::app::default_layout()));
-        let mut dock = crate::app::default_layout();
+        assert!(dock_is_valid(&crate::workbench::layout::default_layout()));
+        let mut dock = crate::workbench::layout::default_layout();
         dock.push_to_first_leaf(Tab::Memory);
         assert!(!dock_is_valid(&dock));
     }

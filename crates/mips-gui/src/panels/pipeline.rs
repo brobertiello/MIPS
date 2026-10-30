@@ -17,6 +17,7 @@ pub mod diagram;
 pub mod text;
 
 use super::{Action, PanelCtx};
+use crate::panels::TabBadge;
 use crate::settings::PipelineSettings;
 use details::{Labeler, ViewState};
 use diagram::{DiagramEvent, DiagramInput, RowLabel, RowRef};
@@ -331,6 +332,20 @@ fn empty_state(ui: &mut egui::Ui, title: &str, detail: &str) {
     });
 }
 
+/// Dock hooks (PLAN §3 C18): defaults until the owning package fills them.
+impl PipelinePanel {
+    /// The tab's badge (title suffix and mark).
+    pub fn badge(&self, cx: &PanelCtx) -> Option<TabBadge> {
+        let _ = cx;
+        None
+    }
+
+    /// Items drawn in the tab bar to the right of the tabs.
+    pub fn tab_bar_accessory(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+        let _ = (ui, cx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,6 +429,10 @@ mod tests {
         let run = crate::panels::RunInfo::default();
         let mut nav = crate::panels::Nav::default();
         let mut actions = Vec::new();
+        let ui_state = crate::commands::UiState::default();
+        let run_view = crate::run_state::RunView::default();
+        let book = crate::breakpoint_list::BreakpointBook::default();
+        let mut chrome = crate::panels::Chrome::default();
         let mut panel = PipelinePanel::new();
         let ctx = egui::Context::default();
         let mut texts = Vec::new();
@@ -432,6 +451,12 @@ mod tests {
                     run: &run,
                     nav: &mut nav,
                     actions: &mut actions,
+                    stage: crate::workbench::Stage::Run,
+                    mode: crate::workbench::LayoutMode::Wide,
+                    ui: &ui_state,
+                    run_view: &run_view,
+                    breakpoints: &book,
+                    chrome: &mut chrome,
                 };
                 panel.ui(ui, &mut cx);
             });

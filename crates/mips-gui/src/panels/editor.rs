@@ -31,6 +31,7 @@ pub mod ui_tests;
 
 use super::{Action, PanelCtx, RefTarget};
 use crate::document::Document;
+use crate::panels::TabBadge;
 use crate::theme::{self, Palette};
 use eframe::egui::text::{CCursor, CCursorRange, CharIndex};
 use eframe::egui::text_edit::TextEditState;
@@ -61,6 +62,12 @@ pub enum EditorRequest {
     Undo,
     /// Redo the last undone edit.
     Redo,
+    /// Cut the selection to the clipboard.
+    Cut,
+    /// Copy the selection to the clipboard.
+    Copy,
+    /// Paste from the clipboard.
+    Paste,
 }
 
 /// Which bar is shown above the code.
@@ -523,6 +530,8 @@ impl EditorPanel {
                         self.undo_redo(&ctx, cx.doc, req == EditorRequest::Undo, now);
                     }
                 }
+                // stub → HOOKS: refocus the TextEdit, then RequestCut / RequestCopy / RequestPaste.
+                EditorRequest::Cut | EditorRequest::Copy | EditorRequest::Paste => {}
             }
         }
         ctx.request_repaint();
@@ -1501,4 +1510,52 @@ fn help_tooltip(ui: &mut egui::Ui, help: Option<&Help>, diags: &[&DiagMark], pal
             }
         }
     }
+}
+
+/// Editor hooks for the shell (PLAN §3 C18).
+impl EditorPanel {
+    /// The tab's badge (title suffix and mark).
+    pub fn badge(&self, cx: &PanelCtx) -> Option<TabBadge> {
+        let _ = cx;
+        None
+    }
+
+    /// Items drawn in the tab bar to the right of the tabs.
+    pub fn tab_bar_accessory(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+        let _ = (ui, cx);
+    }
+
+    /// Whether the editor has an edit to undo.
+    pub fn can_undo(&self, ctx: &egui::Context) -> bool {
+        // stub → HOOKS
+        let _ = ctx;
+        false
+    }
+
+    /// Whether the editor has an undone edit to redo.
+    pub fn can_redo(&self, ctx: &egui::Context) -> bool {
+        // stub → HOOKS
+        let _ = ctx;
+        false
+    }
+
+    /// Whether text is selected in the editor.
+    pub fn has_selection(&self, ctx: &egui::Context) -> bool {
+        // stub → HOOKS
+        let _ = ctx;
+        false
+    }
+
+    /// A hint for the Write status bar ("FIND · 3 MATCHES", …).
+    pub fn status_hint(&self) -> Option<String> {
+        // stub → HOOKS
+        None
+    }
+}
+
+/// What the caret is on (the reference target F1 would open) and its 1-based line.
+pub fn caret_target(ctx: &egui::Context, doc: &Document) -> Option<(HelpTarget, u32)> {
+    // stub → HOOKS
+    let _ = (ctx, doc);
+    None
 }

@@ -2,9 +2,8 @@
 //! a small hand-assembled program, a machine with it loaded, and a headless
 //! egui harness that draws a panel for a few frames.
 
-use crate::document::Document;
-use crate::panels::{Action, MessageLog, Nav, PanelCtx, RunInfo};
-use crate::settings::Settings;
+use super::TestCtx;
+use crate::panels::PanelCtx;
 use eframe::egui::{self, pos2, vec2};
 use mips_core::isa::{Fields, Op, encode};
 use mips_core::layout::{DATA_BASE, EXCEPTION_HANDLER, TEXT_BASE};
@@ -90,13 +89,8 @@ pub fn loaded_machine(program: Program) -> Machine {
 /// Everything a panel needs, plus a headless egui context to draw it in.
 pub struct Harness {
     pub ctx: egui::Context,
-    pub machine: Machine,
-    pub doc: Document,
-    pub settings: Settings,
-    pub log: MessageLog,
-    pub run: RunInfo,
-    pub nav: Nav,
-    pub actions: Vec<Action>,
+    /// The state the panel context borrows (`h.machine`, `h.nav`, … through `Deref`).
+    pub t: TestCtx,
     /// Size of the simulated window, in points.
     screen: egui::Vec2,
     /// Simulated time, advanced one 60 Hz frame per drawn frame.
@@ -109,15 +103,11 @@ pub struct Harness {
 
 impl Harness {
     pub fn new(machine: Machine) -> Self {
+        let ctx = egui::Context::default();
+        super::install(&ctx);
         Self {
-            ctx: egui::Context::default(),
-            machine,
-            doc: Document::default(),
-            settings: Settings::default(),
-            log: MessageLog::default(),
-            run: RunInfo::default(),
-            nav: Nav::default(),
-            actions: Vec::new(),
+            ctx,
+            t: TestCtx { machine, ..TestCtx::new() },
             screen: vec2(1000.0, 700.0),
             time: 0.0,
             texts: Vec::new(),
@@ -204,17 +194,9 @@ impl Harness {
             events,
             ..Default::default()
         };
-        let Self { ctx, machine, doc, settings, log, run, nav, actions, .. } = self;
+        let Self { ctx, t, .. } = self;
         let mut output = ctx.run_ui(input, |ui| {
-            let mut cx = PanelCtx {
-                machine: &mut *machine,
-                doc: &mut *doc,
-                settings: &mut *settings,
-                log: &mut *log,
-                run: &*run,
-                nav: &mut *nav,
-                actions: &mut *actions,
-            };
+            let mut cx = t.cx();
             draw(ui, &mut cx);
         });
         output.textures_delta.clear();
@@ -223,6 +205,20 @@ impl Harness {
         for clipped in &output.shapes {
             collect_text(&clipped.shape, &mut self.texts, &mut self.colored);
         }
+    }
+}
+
+impl std::ops::Deref for Harness {
+    type Target = TestCtx;
+
+    fn deref(&self) -> &TestCtx {
+        &self.t
+    }
+}
+
+impl std::ops::DerefMut for Harness {
+    fn deref_mut(&mut self) -> &mut TestCtx {
+        &mut self.t
     }
 }
 

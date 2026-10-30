@@ -39,7 +39,7 @@ fn f3_assembles_and_reports() {
     assert!(assembled || !h.app.doc.diagnostics.is_empty(), "either a program or diagnostics");
     if !assembled {
         assert!(h.app.log.entries.iter().any(|e| e.kind == LogKind::Error && e.loc.is_some()));
-        assert!(docking::is_open(&h.app.dock, Tab::Messages));
+        assert!(h.app.workbench.is_open(Tab::Messages));
     }
 }
 
@@ -64,11 +64,11 @@ fn settings_commands() {
 fn edit_menu_commands_are_editor_requests() {
     let mut h = Harness::with_source("nop\nnop\n");
     // Behind the Text Segment the editor is not drawn: the command brings it to the front.
-    docking::focus(&mut h.app.dock, Tab::TextSegment);
+    h.app.workbench.focus(Tab::TextSegment);
     h.frame();
     h.app.shell.commands.push(Command::Editor(EditorCommand::ToggleComment));
     h.frame();
-    assert!(docking::is_active(&h.app.dock, Tab::Editor));
+    assert!(h.app.workbench.is_active(Tab::Editor));
     h.frame();
     assert_eq!(h.app.doc.text, "# nop\nnop\n", "carried out by the editor, without key injection");
     assert!(h.app.doc.dirty);
@@ -85,11 +85,11 @@ fn edit_menu_commands_are_editor_requests() {
                 m.surrender_focus(id);
             }
         });
-        docking::focus(&mut h.app.dock, Tab::TextSegment);
+        h.app.workbench.focus(Tab::TextSegment);
         h.frame();
         h.app.shell.commands.push(Command::Editor(cmd));
         h.frames(3);
-        assert!(docking::is_active(&h.app.dock, Tab::Editor), "{cmd:?}");
+        assert!(h.app.workbench.is_active(Tab::Editor), "{cmd:?}");
         assert!(h.ctx.memory(|m| m.focused()).is_some(), "{cmd:?} focuses its bar");
     }
 }
@@ -115,11 +115,11 @@ fn editor_shortcuts_are_left_for_the_editor() {
 fn status_bar_shows_the_editor_cursor() {
     let mut h = Harness::with_source(PROGRAM);
     let (ctx, now) = (h.ctx.clone(), Instant::now());
-    let state = h.app.ui_state(now);
+    let state = h.app.ui_state(&ctx, now);
     assert!(!state.cursor_known);
     assert_eq!(h.app.status_info(&ctx, &state).cursor, None);
     h.put_cursor_on_line(5);
-    let state = h.app.ui_state(now);
+    let state = h.app.ui_state(&ctx, now);
     assert!(state.cursor_known, "Run to cursor becomes available");
     let (line, col) = h.app.status_info(&ctx, &state).cursor.expect("cursor shown");
     assert_eq!(line, 5);
@@ -132,13 +132,13 @@ fn status_bar_says_when_the_program_has_ended() {
     let ctx = h.ctx.clone();
     h.app.settings.run_speed = 0;
     h.act(Action::Assemble);
-    let state = h.app.ui_state(Instant::now());
+    let state = h.app.ui_state(&ctx, Instant::now());
     let info = h.app.status_info(&ctx, &state);
     assert!(matches!(&info.instruction, Some(status_bar::PcInstruction::Code(t)) if t.starts_with("addiu")));
     h.act(Action::Run);
     h.frames(2);
     assert_eq!(h.app.machine.status, Status::Halted(Halt::Exited { code: 0 }));
-    let state = h.app.ui_state(Instant::now());
+    let state = h.app.ui_state(&ctx, Instant::now());
     let info = h.app.status_info(&ctx, &state);
     assert_eq!(info.instruction, Some(status_bar::PcInstruction::EndOfProgram));
 }
@@ -149,19 +149,19 @@ fn navigation_actions_focus_the_right_tab_and_fill_nav() {
     let (ctx, frame) = (h.ctx.clone(), eframe::Frame::_new_kittest());
     let act = |h: &mut Harness, action: Action| h.app.handle_action(&ctx, &frame, action);
     act(&mut h, Action::Focus(Tab::Inspector));
-    assert!(docking::is_active(&h.app.dock, Tab::Inspector));
+    assert!(h.app.workbench.is_active(Tab::Inspector));
     act(&mut h, Action::ShowInText(0x0040_0004));
-    assert!(docking::is_active(&h.app.dock, Tab::TextSegment));
+    assert!(h.app.workbench.is_active(Tab::TextSegment));
     assert_eq!(h.app.nav.text_addr, Some(0x0040_0004));
     act(&mut h, Action::ShowInMemory(0x1001_0000));
-    assert!(docking::is_active(&h.app.dock, Tab::Memory));
+    assert!(h.app.workbench.is_active(Tab::Memory));
     assert_eq!(h.app.nav.memory_addr, Some(0x1001_0000));
     let target = RefTarget::Topic("getting-started".into());
     act(&mut h, Action::ShowReference(target.clone()));
-    assert!(docking::is_active(&h.app.dock, Tab::Reference));
+    assert!(h.app.workbench.is_active(Tab::Reference));
     assert_eq!(h.app.nav.reference, Some(target));
     act(&mut h, Action::GotoSource(SourceLoc::new(0, 3)));
-    assert!(docking::is_active(&h.app.dock, Tab::Editor));
+    assert!(h.app.workbench.is_active(Tab::Editor));
     assert_eq!(h.app.nav.editor_line, Some(SourceLoc::new(0, 3)));
     // The shell never pins the Inspector: it keeps following the PC.
     for action in [Action::Assemble, Action::Step, Action::Step, Action::Reset, Action::StepBack] {
@@ -176,10 +176,10 @@ fn idle_execution_commands_explain_themselves() {
     let mut h = Harness::new();
     h.app.settings.auto_assemble = false;
     for action in [Action::Run, Action::Step, Action::Reset, Action::StepBack, Action::SubmitInput("5".into())] {
-        h.app.shell.note = None;
+        h.app.shell.notifier = Notifier::default();
         h.app.actions.push(action.clone());
         h.frame();
-        assert!(h.app.shell.note.is_some(), "{action:?} should explain why nothing happened");
+        assert!(h.status_note().is_some(), "{action:?} should explain why nothing happened");
         assert_eq!(h.app.machine.status, Status::Idle);
         assert!(!h.app.run.running);
     }

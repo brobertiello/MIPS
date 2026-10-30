@@ -19,6 +19,7 @@ use self::view::{KindFilter, SortKey};
 use super::text_segment::{empty_state, model};
 use super::{Action, PanelCtx};
 use crate::format::hex32;
+use crate::panels::TabBadge;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align, Label, Layout, RichText, Sense, TextStyle};
 use egui_extras::{Column, TableBuilder};
@@ -554,6 +555,20 @@ impl LabelTable<'_> {
         if elements.iter().any(|e| e.text.starts_with('→')) {
             ui.label(RichText::new("→name: the word holds the address of that label (a pointer).").small().weak());
         }
+    }
+}
+
+/// Dock hooks (PLAN §3 C18): defaults until the owning package fills them.
+impl SymbolsPanel {
+    /// The tab's badge (title suffix and mark).
+    pub fn badge(&self, cx: &PanelCtx) -> Option<TabBadge> {
+        let _ = cx;
+        None
+    }
+
+    /// Items drawn in the tab bar to the right of the tabs.
+    pub fn tab_bar_accessory(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+        let _ = (ui, cx);
     }
 }
 

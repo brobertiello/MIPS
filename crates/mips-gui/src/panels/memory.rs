@@ -23,6 +23,7 @@ use super::registers::edit::{EditEvent, InlineEdit};
 use super::registers::values;
 use super::{LogKind, PanelCtx};
 use crate::format::{self, NumFormat};
+use crate::panels::TabBadge;
 use crate::theme;
 use eframe::egui::{self, RichText};
 use mips_core::isa::registers::{GP, SP};
@@ -540,6 +541,20 @@ impl MemoryPanel {
     }
 }
 
+/// Dock hooks (PLAN §3 C18): defaults until the owning package fills them.
+impl MemoryPanel {
+    /// The tab's badge (title suffix and mark).
+    pub fn badge(&self, cx: &PanelCtx) -> Option<TabBadge> {
+        let _ = cx;
+        None
+    }
+
+    /// Items drawn in the tab bar to the right of the tabs.
+    pub fn tab_bar_accessory(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+        let _ = (ui, cx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -733,7 +748,7 @@ mod tests {
         assert!(shown.contains("addi $t0, $zero, 99"), "{shown}");
         assert!(shown.contains("statement 0"), "{shown}");
         // Data words get no such note.
-        h.machine = text.machine;
+        h.machine = text.t.machine;
         panel.jump_to(DATA_BASE, 0);
         h.frame(vec![], |ui, cx| panel.ui(ui, cx));
         edit(&mut h, &mut panel, MemKey::Word(DATA_BASE), "1");
@@ -788,7 +803,7 @@ mod tests {
             assert!(h.texts.iter().any(|t| t == f.label()), "{f:?}: {:?}", h.texts);
         }
         assert!(h.texts.iter().any(|t| t == DOUBLE_LABEL), "{:?}", h.texts);
-        set_double_view(&h.ctx, &mut h.settings.mem_format, true);
+        set_double_view(&h.ctx, &mut h.t.settings.mem_format, true);
         assert_eq!(format_label(&h.ctx, h.settings.mem_format), DOUBLE_LABEL);
         h.settings.mem_format = NumFormat::Binary;
         assert_eq!(format_label(&h.ctx, h.settings.mem_format), "Binary");
@@ -802,7 +817,7 @@ mod tests {
         h.machine.mem.poke_u32(DATA_BASE + 16, 0x9999_999a);
         h.machine.mem.poke_u32(DATA_BASE + 20, 0x3fb9_9999);
         assert!(!double_view(&h.ctx, h.settings.mem_format));
-        set_double_view(&h.ctx, &mut h.settings.mem_format, true);
+        set_double_view(&h.ctx, &mut h.t.settings.mem_format, true);
         assert_eq!(h.settings.mem_format, NumFormat::Float, "Double is the Float format, 8 bytes wide");
         h.frame(vec![], |ui, cx| panel.ui(ui, cx));
         assert!(h.painted("Double"), "the selector names it");
@@ -826,7 +841,7 @@ mod tests {
         h.frame(vec![], |ui, cx| panel.ui(ui, cx));
         assert!(h.painted("9999999a"), "{:?}", h.texts);
         // ...and picking Float again does not bring Double back by itself.
-        set_double_view(&h.ctx, &mut h.settings.mem_format, false);
+        set_double_view(&h.ctx, &mut h.t.settings.mem_format, false);
         h.settings.mem_format = NumFormat::Float;
         assert!(!double_view(&h.ctx, h.settings.mem_format));
     }

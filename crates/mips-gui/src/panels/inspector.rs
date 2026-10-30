@@ -18,6 +18,7 @@ use self::analysis::{CondKind, Condition, MemAccess, RegRef};
 use super::text_segment::{empty_state, model};
 use super::{Action, PanelCtx, RefTarget};
 use crate::format::{bin32, double_text, float_text, hex32, printable};
+use crate::panels::TabBadge;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, RichText};
 use mips_core::isa::registers::{V0, gpr_display};
@@ -789,6 +790,20 @@ impl View<'_> {
         if ui.small_button(format!("Reference: syscall {service}")).clicked() {
             actions.push(Action::ShowReference(RefTarget::Syscall(service)));
         }
+    }
+}
+
+/// Dock hooks (PLAN §3 C18): defaults until the owning package fills them.
+impl InspectorPanel {
+    /// The tab's badge (title suffix and mark).
+    pub fn badge(&self, cx: &PanelCtx) -> Option<TabBadge> {
+        let _ = cx;
+        None
+    }
+
+    /// Items drawn in the tab bar to the right of the tabs.
+    pub fn tab_bar_accessory(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+        let _ = (ui, cx);
     }
 }
 

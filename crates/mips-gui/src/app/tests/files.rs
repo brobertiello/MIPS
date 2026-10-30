@@ -61,7 +61,7 @@ fn exports_never_reassemble_or_reset_a_paused_run() {
     assert!(h.app.log.entries.iter().any(|e| e.text == "marker"));
     // ... but the state exports need a program that ran.
     assert!(h.app.export_data(&ctx, ExportKind::Registers).is_none());
-    assert!(h.app.shell.note.as_ref().is_some_and(|n| n.text.contains("assemble (F3) and run")));
+    assert!(h.status_note().is_some_and(|n| n.text.contains("assemble (F3) and run")));
     // A source that does not assemble is reported, not loaded.
     let mut h = Harness::with_source("bogus $t0\n");
     let ctx = h.ctx.clone();
@@ -111,7 +111,7 @@ fn registers_and_memory_ranges_are_exported() {
     assert!(regs.contains("$t0       $8      0x00000005               5"), "{regs}");
     // Memory range opens its window, prefilled.
     let frame = eframe::Frame::_new_kittest();
-    h.app.export(&ctx, &frame, ExportKind::MemoryRange);
+    h.app.export_as(&ctx, &frame, ExportKind::MemoryRange, None);
     assert!(h.app.shell.windows.range_dialog.open);
     assert!(!h.app.shell.windows.range_dialog.start.is_empty());
 }
@@ -168,10 +168,10 @@ fn examples_open_untitled_with_a_suggested_name() {
     assert_eq!(h.app.doc.path, None);
     assert_eq!(h.app.display_name(), EXAMPLES[0].file_name);
     // Out-of-range indices are reported, not a crash.
-    h.app.shell.note = None;
+    h.app.shell.notifier = Notifier::default();
     h.app.actions.push(Action::OpenExample(usize::MAX));
     h.frame();
-    assert!(h.app.shell.note.is_some());
+    assert!(h.status_note().is_some());
 }
 
 #[test]

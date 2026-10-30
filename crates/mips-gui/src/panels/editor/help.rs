@@ -378,6 +378,20 @@ pub fn help_for(target: &HelpTarget) -> Help {
     Help { title, summary, lines }
 }
 
+/// The instruction's syntax with the user's operands filled in, if they fit.
+pub fn instantiate_operation(op: Op, operands: &[&str]) -> Option<String> {
+    // stub → W-HELP
+    let _ = (op, operands);
+    None
+}
+
+/// The operands written on a source line.
+pub fn parse_operands(line: &str) -> Vec<String> {
+    // stub → W-HELP
+    let _ = line;
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::highlight::collect_names;

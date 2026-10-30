@@ -1,11 +1,18 @@
 //! The Welcome window shown on first run.
 
+use crate::notify::{NoticeBuilder, NoticeKind};
 use crate::theme::palette;
 use eframe::egui::{self, Id, RichText};
 
-/// What the user picked in the welcome window.
+/// What the user picked in the welcome window. `GettingStarted`,
+/// `OpenExample` and `Reference` are today's choices; DIALOGS-B stops emitting
+/// them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WelcomeChoice {
+    /// Show the Examples tab.
+    OpenExamples,
+    /// Close and start writing.
+    Start,
     GettingStarted,
     OpenExample(usize),
     Reference,
@@ -38,13 +45,16 @@ pub fn reopen_hint() -> String {
     format!("You can reopen it any time from Help › {}.", crate::menus::WELCOME_TIPS_LABEL)
 }
 
-/// The welcome window. `example` is the index of the example offered as a first program.
-pub fn welcome_window(
-    ctx: &egui::Context,
-    open: &mut bool,
-    show_on_startup: &mut bool,
-    example: Option<(usize, &str)>,
-) -> Option<WelcomeChoice> {
+/// The welcome window (while `open`); returns the user's choice.
+pub fn welcome_window(ctx: &egui::Context, open: &mut bool, wcx: &mut super::WindowCtx) -> Option<WelcomeChoice> {
+    // The example offered as a first program.
+    let examples = crate::examples::EXAMPLES;
+    let example = examples
+        .iter()
+        .position(|e| e.file_name == "hello.asm")
+        .or((!examples.is_empty()).then_some(0))
+        .map(|i| (i, examples[i].title));
+    let show_on_startup = &mut wcx.settings.show_welcome;
     let mut choice = None;
     let mut close = false;
     egui::Window::new("Welcome to the MIPS Assembly Simulator")
@@ -101,6 +111,26 @@ pub fn welcome_window(
         *open = false;
     }
     choice
+}
+
+/// The session-restore toast for a restored draft.
+pub fn restored_draft_notice(name: &str, time: Option<String>) -> NoticeBuilder {
+    // stub → DIALOGS-B
+    let title = format!("Restored your unsaved changes to {name}");
+    match time {
+        Some(time) => NoticeBuilder::new(NoticeKind::Info, title).detail(format!("from {time}")),
+        None => NoticeBuilder::new(NoticeKind::Info, title),
+    }
+}
+
+/// The session-restore toast for a file that could not be reopened.
+pub fn reopen_failed_notice(path: &str, err: Option<&str>) -> NoticeBuilder {
+    // stub → DIALOGS-B
+    let title = format!("Could not reopen {path}");
+    match err {
+        Some(err) => NoticeBuilder::new(NoticeKind::Warning, title).detail(err.to_string()),
+        None => NoticeBuilder::new(NoticeKind::Warning, title),
+    }
 }
 
 #[cfg(test)]

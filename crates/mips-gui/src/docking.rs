@@ -1,7 +1,7 @@
 //! Dock layout helpers: focusing, closing and re-opening tabs.
 
-use crate::app::default_layout;
 use crate::panels::Tab;
+use crate::workbench::layout::default_layout;
 use egui_dock::DockState;
 
 /// Whether `tab` is currently open somewhere in the dock.
@@ -39,13 +39,29 @@ pub fn toggle(dock: &mut DockState<Tab>, tab: Tab) {
     if is_open(dock, tab) { close(dock, tab) } else { focus(dock, tab) }
 }
 
-/// The tabs that share a group with `tab` in the default layout.
+/// The tab of the default layout whose group a tab joins. The thirteen tabs
+/// added for the workbench are not in today's layout: each joins the group of
+/// its nearest original tab, so Go to panel can open it.
+fn anchor(tab: Tab) -> Tab {
+    match tab {
+        Tab::Outline | Tab::Problems | Tab::Examples => Tab::Reference,
+        Tab::Report | Tab::MemoryLayout | Tab::Stack | Tab::Variables => Tab::Symbols,
+        Tab::Encoding | Tab::Machine | Tab::Devices => Tab::Inspector,
+        Tab::Code => Tab::TextSegment,
+        Tab::Fpu | Tab::Cp0 => Tab::Registers,
+        other => other,
+    }
+}
+
+/// The tabs that share a group with `tab` in the default layout (for a tab
+/// that is not in it, the group of its nearest original tab).
 pub fn default_group(tab: Tab) -> Vec<Tab> {
+    let anchor = anchor(tab);
     let layout = default_layout();
     layout
         .iter_leaves()
         .map(|(_, leaf)| leaf.tabs().to_vec())
-        .find(|tabs| tabs.contains(&tab))
+        .find(|tabs| tabs.contains(&anchor))
         .unwrap_or_else(|| vec![tab])
 }
 
@@ -77,10 +93,21 @@ mod tests {
 
     #[test]
     fn default_layout_has_every_tab_once() {
+        // The transitional layout holds the twelve original tabs; the
+        // workbench's new tabs open beside their nearest group.
         let dock = default_layout();
-        for tab in Tab::ALL {
+        let original = &Tab::ALL[..12];
+        for &tab in original {
             assert!(is_open(&dock, tab), "{tab:?} missing from default layout");
         }
+        assert_eq!(dock.iter_all_tabs().count(), original.len());
+        let mut dock = default_layout();
+        for &tab in &Tab::ALL[12..] {
+            focus(&mut dock, tab);
+            assert!(is_active(&dock, tab), "{tab:?} opens");
+        }
+        assert!(leaf_of(&dock, Tab::Fpu).contains(&Tab::Registers));
+        assert!(leaf_of(&dock, Tab::Code).contains(&Tab::TextSegment));
         assert_eq!(dock.iter_all_tabs().count(), Tab::ALL.len());
     }
 

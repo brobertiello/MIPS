@@ -152,6 +152,8 @@ struct CacheKey {
 /// The Statistics window.
 #[derive(Default)]
 pub struct StatisticsWindow {
+    /// The window is shown.
+    pub open: bool,
     cache: Option<(CacheKey, PipelineSummary, f64)>,
 }
 
@@ -176,8 +178,19 @@ impl StatisticsWindow {
         summary
     }
 
+    /// Draw the window while open.
+    pub fn show(&mut self, ctx: &egui::Context, wcx: &mut crate::dialogs::WindowCtx) {
+        if !self.open {
+            return;
+        }
+        let mut open = true;
+        let pipeline = wcx.settings.pipeline;
+        self.draw(ctx, &mut open, wcx.machine, &pipeline, wcx.ui.running);
+        self.open = open;
+    }
+
     /// Draw the window (when `open`).
-    pub fn show(
+    pub fn draw(
         &mut self,
         ctx: &egui::Context,
         open: &mut bool,
@@ -400,7 +413,7 @@ loop:   lw   $t3, 0($t0)
         for _ in 0..2 {
             let mut open = true;
             let mut out = ctx.run_ui(egui::RawInput::default(), |_| {
-                w.show(&ctx, &mut open, &m, &PipelineSettings::default(), false);
+                w.draw(&ctx, &mut open, &m, &PipelineSettings::default(), false);
             });
             out.textures_delta.clear();
         }

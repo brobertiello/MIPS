@@ -12,6 +12,7 @@ pub mod keys;
 use super::PanelCtx;
 use super::console::lines::{LineIndex, display_row};
 use super::reference::widgets::{code_block, copy_button, empty_state};
+use crate::panels::TabBadge;
 use crate::theme::{Palette, palette};
 use eframe::egui::{self, RichText, Sense, TextStyle, TextWrapMode, Ui};
 use keys::{ControlBits, key_description, key_label};
@@ -308,6 +309,20 @@ fn help(ui: &mut Ui) {
         )
         .small(),
     );
+}
+
+/// Dock hooks (PLAN §3 C18): defaults until the owning package fills them.
+impl KeyboardPanel {
+    /// The tab's badge (title suffix and mark).
+    pub fn badge(&self, cx: &PanelCtx) -> Option<TabBadge> {
+        let _ = cx;
+        None
+    }
+
+    /// Items drawn in the tab bar to the right of the tabs.
+    pub fn tab_bar_accessory(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+        let _ = (ui, cx);
+    }
 }
 
 #[cfg(test)]
