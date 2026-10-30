@@ -92,8 +92,10 @@ fn explain_fault(
 ) {
     let cpu = &machine.cpu;
     if fetch {
-        // A jump through a register sent the PC somewhere it could not fetch from.
-        if let Some(t) = f.last_transfer
+        // A jump through a register sent the PC somewhere it could not fetch
+        // from. Only when that jump is what brought the PC here: after a PC
+        // edit or a fall-through the last transfer is an older, innocent one.
+        if let Some(t) = f.last_transfer.filter(|t| t.target == f.pc)
             && let Some(i) = decode(t.word)
             && matches!(i.op, Op::Jr | Op::Jalr)
         {
@@ -217,9 +219,9 @@ fn division_context(machine: &Machine, names: bool) -> RegContext {
     let Some(div) = decode(machine.mem.peek_u32(div_pc)) else { return cx };
     let divisor = reg(div.rt() as u8, names);
     // The newest record of that division, then the first move from HI/LO after it.
-    let records: Vec<_> = machine.trace.iter().collect();
-    let start = records.iter().rposition(|r| r.pc == div_pc).map_or(records.len(), |i| i + 1);
-    let read = records[start..].iter().find(|r| matches!(r.op, Some(Op::Mflo | Op::Mfhi)));
+    let newest = machine.trace.iter().rposition(|r| r.pc == div_pc);
+    let start = newest.map_or(machine.trace.iter().len(), |i| i + 1);
+    let read = machine.trace.iter().skip(start).find(|r| matches!(r.op, Some(Op::Mflo | Op::Mfhi)));
     let mut note = format!("div by {divisor} = 0 left HI and LO as they were");
     if let Some(r) = read
         && let Some(mv) = decode(r.word)
@@ -378,6 +380,20 @@ mod tests {
         // Any other cause: pc only, no note.
         let cx = context_of("main: li $v0, 99\n syscall\n");
         assert!(cx.note.is_none() && cx.warn.is_empty(), "{cx:?}");
+    }
+
+    #[test]
+    fn an_older_jump_does_not_explain_a_bad_fetch() {
+        // `jr $ra` returned to main; then the PC was edited to a misaligned
+        // address: the fetch fault is not the jump's doing.
+        let mut m = loaded("main: jal f\n li $v0, 10\n syscall\nf: jr $ra\n", MachineConfig::default());
+        m.step();
+        m.step();
+        assert_eq!(m.last_transfer().map(|t| t.target), Some(m.cpu.pc), "jr $ra returned to main");
+        m.edit_registers(&[(mips_core::RegTarget::Pc, 0x0040_0002)]);
+        m.run(100);
+        assert!(matches!(m.status, Status::Halted(Halt::Error(_))), "{:?}", m.status);
+        assert_eq!(reg_context(&m, true), RegContext { note: None, bad: vec![Pc], warn: Vec::new() });
     }
 
     #[test]

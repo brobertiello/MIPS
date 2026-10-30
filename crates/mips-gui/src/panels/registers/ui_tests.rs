@@ -680,10 +680,23 @@ fn a_live_run_shows_a_snapshot_and_the_badge() {
 // ---------------------------------------------------------------- themes and glyphs
 
 /// Draw `draw` a few frames and audit the last one.
-fn audited(rig: &mut Rig, mut draw: impl FnMut(&mut Ui, &mut PanelCtx)) {
+fn audited(rig: &mut Rig, mut draw: impl FnMut(&mut Ui, &mut PanelCtx)) -> egui::FullOutput {
     rig.frames(2, &mut draw);
     let output = rig.frame(Vec::new(), &mut draw);
     assert_readable(&rig.ctx, &output);
+    output
+}
+
+/// Whether some shape of `output` is a rect filled with `fill`.
+fn filled_with(output: &egui::FullOutput, fill: egui::Color32) -> bool {
+    fn walk(shape: &egui::Shape, fill: egui::Color32) -> bool {
+        match shape {
+            egui::Shape::Rect(r) => r.fill == fill,
+            egui::Shape::Vec(shapes) => shapes.iter().any(|s| walk(s, fill)),
+            _ => false,
+        }
+    }
+    output.shapes.iter().any(|c| walk(&c.shape, fill))
 }
 
 #[test]
@@ -693,9 +706,17 @@ fn every_view_is_readable_in_three_themes() {
         let mut rig = Rig::busy(theme, 556.0, DONE);
         let mut panel = RegistersPanel::new();
         audited(&mut rig, gpr(&mut panel));
-        audited(&mut rig, fpu(&mut panel));
+        // $f0 (a plain value), $f1 (+Infinity, `warn`) and $f4 (a denormal)
+        // changed in the last step: hi_bg rows, in both modes.
+        let hi_bg = crate::theme::palette_ctx(&rig.ctx).hi_bg;
+        for r in [0, 1, 4] {
+            rig.t.run.prev_cpu.fpr[r] ^= 0x10;
+        }
+        let output = audited(&mut rig, fpu(&mut panel));
+        assert!(filled_with(&output, hi_bg), "{theme:?}: changed FPU rows are drawn on hi_bg");
         rig.ctx.data_mut(|d| d.insert_persisted(egui::Id::new(fpu::DOUBLE_ID), true));
-        audited(&mut rig, fpu(&mut panel));
+        let output = audited(&mut rig, fpu(&mut panel));
+        assert!(filled_with(&output, hi_bg), "{theme:?}: changed pairs are drawn on hi_bg");
         audited(&mut rig, cp0v(&mut panel));
         // The popover, valid and invalid.
         rig.frames(2, gpr(&mut panel));
