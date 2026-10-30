@@ -49,7 +49,11 @@ impl Shot {
             )
         });
         let mut harness = builder.build_eframe(|cc| MipsApp::new(cc));
-        harness.state_mut().shell.windows.show_welcome = false;
+        let app = harness.state_mut();
+        app.shell.windows.show_welcome = false;
+        // The harness switches the context to its own theme (Dark) after the app is created, so
+        // let the app apply its own style again on the first frame, as it does at startup.
+        app.shell.style_key = None;
         let mut shot = Self { harness };
         shot.settle();
         shot

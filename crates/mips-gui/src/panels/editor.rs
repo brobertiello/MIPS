@@ -117,7 +117,7 @@ struct PendingScroll {
 }
 
 /// One diagnostic shown in the gutter / as an underline.
-struct DiagMark {
+pub struct DiagMark {
     severity: Severity,
     column: Option<u32>,
     message: String,

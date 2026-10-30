@@ -389,7 +389,7 @@ impl MemoryPanel {
 
     /// Show `addr` in the word/byte view with `context` rows above it,
     /// moving the window if needed. Leaves the stack view.
-    fn jump_to(&mut self, addr: u32, context: usize) {
+    pub fn jump_to(&mut self, addr: u32, context: usize) {
         if self.mode == ViewMode::Stack {
             self.mode = ViewMode::Words;
         }
@@ -456,7 +456,7 @@ impl MemoryPanel {
     // ------------------------------------------------------------ editing
 
     /// Open the in-place editor for a word or byte.
-    fn begin_edit(&mut self, ui: &egui::Ui, cx: &PanelCtx, key: MemKey) {
+    pub fn begin_edit(&mut self, ui: &egui::Ui, cx: &PanelCtx, key: MemKey) {
         if !cx.can_edit_state() {
             self.set_notice(ui, "Pause the program to edit memory.", true);
             return;
@@ -472,7 +472,7 @@ impl MemoryPanel {
     }
 
     /// React to the editor's event for this frame.
-    fn handle_edit_event(&mut self, ui: &egui::Ui, cx: &mut PanelCtx, event: EditEvent) {
+    pub fn handle_edit_event(&mut self, ui: &egui::Ui, cx: &mut PanelCtx, event: EditEvent) {
         match event {
             EditEvent::Pending => {}
             EditEvent::Cancel => self.edit = None,

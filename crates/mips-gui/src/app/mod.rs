@@ -186,7 +186,7 @@ impl MipsApp {
     }
 
     /// File name shown in titles and diagnostics.
-    fn display_name(&self) -> String {
+    pub(in crate::app) fn display_name(&self) -> String {
         match (&self.doc.path, &self.shell.example_name) {
             (None, Some(example)) => example.clone(),
             _ => self.doc.file_name(),
@@ -202,13 +202,13 @@ impl MipsApp {
         }
     }
 
-    fn note(&mut self, ctx: &egui::Context, kind: NoteKind, text: impl Into<String>) {
+    pub(in crate::app) fn note(&mut self, ctx: &egui::Context, kind: NoteKind, text: impl Into<String>) {
         let until = ctx.input(|i| i.time) + NOTE_SECONDS;
         self.shell.note = Some(Note { text: text.into(), kind, until });
     }
 
     /// 1-based line and column of the editor's text cursor, once known.
-    fn editor_cursor(&self) -> Option<(u32, u32)> {
+    pub(in crate::app) fn editor_cursor(&self) -> Option<(u32, u32)> {
         let (line, col) = self.panels.editor.cursor_line_col()?;
         let clamp = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         Some((clamp(line), clamp(col)))
