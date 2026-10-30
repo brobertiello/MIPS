@@ -583,6 +583,10 @@ fn keyboard_navigation() {
     let _ = frame(&ctx, &fx, size, Vec::new());
     let enter = frame(&ctx, &fx, size, key(Key::Enter));
     assert_eq!(enter.out, vec![Command::Act(Action::OpenExample(first))]);
+    // Activating a submenu row closes the whole menu, not only its submenu.
+    let _ = frame(&ctx, &fx, size, Vec::new());
+    let f = frame(&ctx, &fx, size, Vec::new());
+    assert!(!is_open(&ctx, &f.logo), "closed after an example was opened");
 }
 
 /// PLAN §0 rule 12: the menu (with a hot row and a greyed one) is readable in
