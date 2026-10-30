@@ -22,6 +22,7 @@
 //! The logic is written against the small [`Engine`] trait so it can be unit
 //! tested without a real machine.
 
+use crate::run_state::RunTrack;
 use mips_core::{Goal, Machine, RunOutcome};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -313,6 +314,12 @@ pub struct RunLoop {
     pub step_pending: bool,
     /// The breakpoint the program is paused at, if it stopped at one.
     pub paused_at_breakpoint: Option<u32>,
+    /// Run time before the current stretch (see [`RunLoop::run_wall`]).
+    wall: Duration,
+    /// When the current stretch of running began (`None` while stopped or blocked on input).
+    wall_since: Option<Instant>,
+    /// The run view's bookkeeping (seek, goal callee, refusal and snapshot times).
+    pub track: RunTrack,
 }
 
 impl RunLoop {
@@ -320,6 +327,7 @@ impl RunLoop {
     pub fn start(&mut self, now: Instant) {
         self.governor.restart();
         self.last_tick = Some(now);
+        self.wall_since = Some(now);
         self.exempt_next = true;
         self.sleep_until = None;
         self.step_pending = false;
@@ -328,6 +336,7 @@ impl RunLoop {
 
     /// Stop running (pause, halt, breakpoint, reset).
     pub fn stop(&mut self) {
+        self.pause_wall(Instant::now());
         self.last_tick = None;
         self.run_to = None;
         self.goal = None;
@@ -354,6 +363,25 @@ impl RunLoop {
         self.sleep_until.is_some_and(|t| now < t)
     }
 
+    /// What is left of the `sleep` being waited out (`None` when not sleeping).
+    pub fn sleep_left(&self, now: Instant) -> Option<Duration> {
+        self.sleep_until.filter(|&t| t > now).map(|t| t - now)
+    }
+
+    /// How long the program has run since it was loaded or reset (the wall
+    /// time of the run): every stretch between `start` and `stop`, without
+    /// the time spent blocked on input. Sleeps count.
+    pub fn run_wall(&self, now: Instant) -> Duration {
+        self.wall + self.wall_since.map_or(Duration::ZERO, |t| now.saturating_duration_since(t))
+    }
+
+    /// End the current stretch of running time at `now`.
+    fn pause_wall(&mut self, now: Instant) {
+        if let Some(since) = self.wall_since.take() {
+            self.wall += now.saturating_duration_since(since);
+        }
+    }
+
     /// Advance continuous execution by one frame.
     ///
     /// `waiting` is true while the machine is blocked on input; `speed` is in
@@ -368,9 +396,13 @@ impl RunLoop {
         writes: &mut HashSet<u32>,
     ) -> Tick {
         if waiting {
-            // No credit accumulates while blocked.
+            // No credit (and no run time) accumulates while blocked.
             self.last_tick = Some(now);
+            self.pause_wall(now);
             return Tick::Blocked;
+        }
+        if self.wall_since.is_none() {
+            self.wall_since = Some(now);
         }
         if let Some(until) = self.sleep_until {
             if now < until {
@@ -987,5 +1019,36 @@ done:   lw   $ra, 4($sp)
         assert_eq!(m.cpu.reg(29), sp, "fact(3)'s frame popped, back in fact(4)");
         assert_eq!(m.current_instruction().map(|i| i.op), Some(mips_core::isa::Op::Lw));
         assert_eq!(m.cpu.reg(2), 6, "fact(3) returned 3! = 6");
+    }
+
+    #[test]
+    fn run_wall_counts_running_time_but_not_input_waits() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut rl = RunLoop::default();
+        assert_eq!(rl.run_wall(t0), Duration::ZERO, "nothing ran yet");
+        rl.start(t0);
+        assert_eq!(rl.run_wall(t0 + s(2)), s(2));
+        let mut fake = Fake::new(1_000);
+        let mut w = HashSet::new();
+        // Blocked on input from 2 s to 5 s: not counted.
+        assert_eq!(rl.tick(&mut fake, t0 + s(2), 1, true, &mut w), Tick::Blocked);
+        assert_eq!(rl.run_wall(t0 + s(5)), s(2));
+        rl.tick(&mut fake, t0 + s(5), 1, false, &mut w);
+        assert_eq!(rl.run_wall(t0 + s(6)), s(3), "running again from 5 s");
+        rl.clear();
+        assert_eq!(rl.run_wall(t0 + s(7)), Duration::ZERO, "a load or reset starts over");
+    }
+
+    #[test]
+    fn sleep_left_counts_down_to_none() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut rl = RunLoop::default();
+        assert_eq!(rl.sleep_left(t0), None);
+        rl.sleep_until = Some(t0 + ms(300));
+        assert_eq!(rl.sleep_left(t0), Some(ms(300)));
+        assert_eq!(rl.sleep_left(t0 + ms(100)), Some(ms(200)));
+        assert_eq!(rl.sleep_left(t0 + ms(300)), None, "over");
     }
 }
