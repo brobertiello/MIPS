@@ -6,6 +6,9 @@
 //! authority on which addresses hold *instructions* (DESIGN 4.2), and it is
 //! re-synchronised with memory whenever memory may have been changed behind
 //! the CPU's back (debugger edits, self-modifying code).
+//!
+//! Every word also has a *flat index* (`0..len()`, in address order), which
+//! the machine uses to index its per-instruction execution counters.
 
 use crate::isa::{Instr, Op, decode};
 use crate::memory::Memory;
@@ -34,6 +37,8 @@ impl CodeWord {
 #[derive(Clone, Debug)]
 struct Run {
     start: u32,
+    /// Flat index of the run's first word.
+    base: usize,
     words: Vec<CodeWord>,
 }
 
@@ -59,15 +64,40 @@ impl CodeMap {
     /// Build the map from a program's text entries (which are sorted by address).
     pub fn build(program: &Program) -> Self {
         let mut runs: Vec<Run> = Vec::new();
-        for entry in &program.text {
+        for (base, entry) in program.text.iter().enumerate() {
             match runs.last_mut() {
                 Some(run) if run.start.wrapping_add(4 * run.words.len() as u32) == entry.addr => {
                     run.words.push(CodeWord::new(entry.word));
                 }
-                _ => runs.push(Run { start: entry.addr, words: vec![CodeWord::new(entry.word)] }),
+                _ => runs.push(Run { start: entry.addr, base, words: vec![CodeWord::new(entry.word)] }),
             }
         }
         Self { runs, hint: 0 }
+    }
+
+    /// Flat index of the word at `addr`, if the program has an instruction
+    /// there. Checks the run of the last [`CodeMap::get`] first, so looking
+    /// up the instruction just fetched costs a few comparisons.
+    #[inline]
+    pub fn index(&self, addr: u32) -> Option<usize> {
+        if let Some(run) = self.runs.get(self.hint)
+            && let Some(i) = run.index(addr)
+        {
+            return Some(run.base + i);
+        }
+        self.index_slow(addr)
+    }
+
+    #[cold]
+    fn index_slow(&self, addr: u32) -> Option<usize> {
+        let r = self.runs.partition_point(|run| run.start <= addr).checked_sub(1)?;
+        let run = &self.runs[r];
+        run.index(addr).map(|i| run.base + i)
+    }
+
+    /// Every instruction address, in flat-index order.
+    pub fn addresses(&self) -> impl Iterator<Item = u32> + '_ {
+        self.runs.iter().flat_map(|run| (0..run.words.len() as u32).map(move |i| run.start.wrapping_add(4 * i)))
     }
 
     /// The word at the word-aligned address `addr`, if the program has an instruction there.
@@ -121,9 +151,8 @@ impl CodeMap {
     }
 
     /// Number of instruction words in the map.
-    #[cfg(test)]
     pub fn len(&self) -> usize {
-        self.runs.iter().map(|r| r.words.len()).sum()
+        self.runs.last().map_or(0, |r| r.base + r.words.len())
     }
 }
 
@@ -164,6 +193,34 @@ mod tests {
                 assert_eq!(map.has(addr), map.clone().get(addr).is_some(), "0x{addr:08x}");
             }
         }
+    }
+
+    #[test]
+    fn flat_indices_follow_address_order() {
+        let program = Program {
+            text: vec![
+                entry(0x0040_0000, 0),
+                entry(0x0040_0004, 0),
+                entry(0x0050_0000, 0),
+                entry(0x8000_0180, 0),
+                entry(0x8000_0184, 0),
+            ],
+            ..Default::default()
+        };
+        let mut map = CodeMap::build(&program);
+        assert_eq!(map.len(), 5);
+        let addrs: Vec<u32> = map.addresses().collect();
+        assert_eq!(addrs, program.text.iter().map(|e| e.addr).collect::<Vec<_>>());
+        for hint_addr in [0x0040_0000, 0x0050_0000, 0x8000_0184] {
+            map.get(hint_addr);
+            for (i, &addr) in addrs.iter().enumerate() {
+                assert_eq!(map.index(addr), Some(i), "0x{addr:08x}");
+            }
+            for addr in [0x0040_0008, 0x003F_FFFC, 0x0050_0004, 0x8000_0188] {
+                assert_eq!(map.index(addr), None, "0x{addr:08x}");
+            }
+        }
+        assert_eq!(CodeMap::default().len(), 0);
     }
 
     #[test]

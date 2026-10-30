@@ -15,7 +15,7 @@ pub struct MachineConfig {
     /// Allow stores into the text segments (self-modifying code).
     pub self_modifying_code: bool,
     /// Maximum number of steps remembered for step-back (0 disables undo).
-    /// Each remembered step costs about 0.7 KB (see the default).
+    /// Each remembered step costs about 0.75 KB (see the default).
     pub history_limit: usize,
     /// Number of recent instructions kept for the pipeline view.
     pub trace_capacity: usize,
@@ -38,6 +38,11 @@ pub struct MachineConfig {
     /// (normally the directory of the source file). Not persisted.
     #[serde(skip)]
     pub working_dir: Option<PathBuf>,
+    /// Most keys that may wait in the keyboard's queue (PLAN D31): `None`
+    /// (the default) keeps the queue unbounded; the GUI's opt-in setting uses
+    /// `Some(Devices::KEY_QUEUE_CAP)`, and keys typed beyond it are lost
+    /// (`Devices::dropped_keys`). Applied by load, reset and `set_config`.
+    pub key_queue_cap: Option<usize>,
 }
 
 impl Default for MachineConfig {
@@ -47,11 +52,11 @@ impl Default for MachineConfig {
             start_at_main: true,
             self_modifying_code: false,
             // Measured (release build, a full history): each remembered step
-            // costs about 700 bytes (the 656-byte record plus the trace entry
-            // that step-back restores), up to about 760 bytes for steps that
-            // touch the keyboard/display MMIO, so 50,000 steps use about 35 MB.
+            // costs about 750 bytes (the 704-byte record plus the trace entry
+            // that step-back restores), up to about 810 bytes for steps that
+            // touch the keyboard/display MMIO, so 50,000 steps use about 38 MB.
             // The history grows with use and never past the limit, so memory
-            // is roughly 0.7 KB × history_limit.
+            // is roughly 0.75 KB × history_limit.
             history_limit: 50_000,
             trace_capacity: 512,
             file_io: true,
@@ -59,6 +64,7 @@ impl Default for MachineConfig {
             random_seed: None,
             program_args: Vec::new(),
             working_dir: None,
+            key_queue_cap: None,
         }
     }
 }
@@ -178,6 +184,7 @@ mod tests {
         assert!(c.file_io && c.echo_input);
         assert_eq!((c.random_seed, c.working_dir), (None, None));
         assert!(c.program_args.is_empty());
+        assert_eq!(c.key_queue_cap, None, "the key queue is unbounded unless the setting is on");
     }
 
     fn split(line: &str) -> Vec<String> {
