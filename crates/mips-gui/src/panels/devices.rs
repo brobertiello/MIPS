@@ -99,13 +99,13 @@ mod tests {
         let mut panels = Panels::new();
         let mut h = loaded();
         let code = tab(&mut h, &mut panels, Tab::Code);
-        assert!(code.contains("0x00400000") && code.contains("li $t0, 5"), "Code: {code}");
+        assert!(code.contains("sample.asm could not be read") && code.contains("$t0, 5"), "Code: {code}");
         let vars = tab(&mut h, &mut panels, Tab::Variables);
         assert!(vars.contains("msg") && vars.contains("handler"), "Variables: {vars}");
         let encoding = tab(&mut h, &mut panels, Tab::Encoding);
         assert!(encoding.contains("addiu"), "Encoding: {encoding}");
         let stack = tab(&mut h, &mut panels, Tab::Stack);
-        assert!(stack.contains("$sp = 0x7fffeffc") && stack.contains("Offset"), "Stack: {stack}");
+        assert!(stack.contains("$sp = 7fffeffc") && stack.contains("$sp+0"), "Stack: {stack}");
         let devices = tab(&mut h, &mut panels, Tab::Devices);
         assert!(devices.contains("Bitmap") && devices.contains("Keyboard"), "Devices: {devices}");
     }

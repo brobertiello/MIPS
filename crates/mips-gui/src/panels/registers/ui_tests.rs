@@ -607,15 +607,11 @@ fn cause_ip_bits_are_read_only() {
     h.machine.cpu.cp0[13] = 0;
     let mut panel = RegistersPanel::new();
     h.frames(3, |ui, cx| panel.cp0_ui(ui, cx));
-    let chip_below = |h: &PaintHarness, name: &str| {
-        let label = h.text_rect(name).unwrap_or_else(|| panic!("{name} chip shown"));
-        egui::pos2(label.center().x, label.bottom() + label.height() * 0.6)
-    };
-    let ip0 = chip_below(&h, "IP0");
+    let ip0 = h.text_rect("IP7..0 = 00").expect("IP chip shown").center();
     h.click_at(ip0, false, |ui, cx| panel.cp0_ui(ui, cx));
     assert_eq!(h.machine.cpu.cp0[13], 0, "a click on IP0 has no (short-lived) effect");
     assert!(h.log.entries.is_empty());
-    let bd = chip_below(&h, "BD");
+    let bd = h.text_rect("BD 0").expect("BD chip shown").center();
     h.click_at(bd, false, |ui, cx| panel.cp0_ui(ui, cx));
     assert_eq!(h.machine.cpu.cp0[13], mips_core::cpu::cause::BD, "other bits still toggle");
     assert!(h.chrome.state_edited, "a toggle is an undoable edit");
