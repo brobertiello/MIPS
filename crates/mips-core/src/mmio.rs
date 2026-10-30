@@ -16,6 +16,12 @@
 //! receiver is empty, moves the next key typed by the user (queued with
 //! [`Devices::push_key`]) into the receiver data register and sets its ready bit.
 //!
+//! **Key queue cap** (opt-in, PLAN D31). By default the queue of typed keys
+//! is unbounded. With a cap ([`Devices::set_key_queue_cap`], normally
+//! [`Devices::KEY_QUEUE_CAP`] from `MachineConfig::key_queue_cap`), a key
+//! typed while that many keys are already waiting is lost, like a full UART
+//! FIFO, and counted in [`Devices::dropped_keys`].
+//!
 //! **Interrupts** ([`Devices::interrupt_lines`], as CP0 Cause.IP bits):
 //! * bit 8 (keyboard) while the receiver is ready and its interrupt enable is set;
 //! * bit 9 (display) from the moment the transmitter becomes ready while its
@@ -92,6 +98,12 @@ pub struct Devices {
     /// them, while it captures them ([`Devices::capture_output`]). Not device
     /// state: undo leaves it alone and `==` ignores it.
     output: Option<Vec<u8>>,
+    /// Most keys that may wait in the queue (`None`: unbounded). Configuration,
+    /// not device state: undo leaves it alone and `==` ignores it.
+    key_cap: Option<usize>,
+    /// Keys lost because the queue was full. Counts typing, not program
+    /// state: undo leaves it alone and `==` ignores it.
+    keys_dropped: u64,
 }
 
 /// Device state saved before a step's first device change, to undo the step
@@ -138,6 +150,9 @@ impl PartialEq for Devices {
 }
 
 impl Devices {
+    /// The key queue cap the Settings ▸ Machine row turns on (PLAN D31).
+    pub const KEY_QUEUE_CAP: usize = 16;
+
     /// First byte of the device register block.
     pub const BASE: u32 = MMIO_BASE;
     /// One past the last byte of the device register block.
@@ -309,8 +324,16 @@ impl Devices {
     }
 
     /// Queue a key typed by the user in the keyboard panel. It reaches the
-    /// receiver on a later tick, once the receiver is empty.
+    /// receiver on a later tick, once the receiver is empty. With a key queue
+    /// cap and that many keys already queued (not counting the one in the
+    /// receiver), the key is lost and counted in [`Devices::dropped_keys`].
     pub fn push_key(&mut self, byte: u8) {
+        if let Some(cap) = self.key_cap
+            && self.queued_keys().len() >= cap
+        {
+            self.keys_dropped += 1;
+            return;
+        }
         let keys = Arc::make_mut(&mut self.keys);
         if self.key_head > 0 {
             keys.drain(..self.key_head);
@@ -329,10 +352,31 @@ impl Devices {
         &self.keys[self.key_head..]
     }
 
-    /// Discard typed keys that have not reached the receiver yet.
+    /// Discard typed keys that have not reached the receiver yet, and reset
+    /// the count of lost keys.
     pub fn clear_queued_keys(&mut self) {
         self.keys = Arc::default();
         self.key_head = 0;
+        self.keys_dropped = 0;
+    }
+
+    /// Limit the queue of typed keys to `cap` keys (`None`: unbounded, the
+    /// default). Keys already queued stay; the cap applies to keys typed from
+    /// now on. Step-back may still put keys the program had read back in
+    /// front of a full queue.
+    pub fn set_key_queue_cap(&mut self, cap: Option<usize>) {
+        self.key_cap = cap;
+    }
+
+    /// The key queue cap (`None`: unbounded).
+    pub fn key_queue_cap(&self) -> Option<usize> {
+        self.key_cap
+    }
+
+    /// Keys lost because the queue was full (see [`Devices::set_key_queue_cap`]),
+    /// since the devices were reset or [`Devices::clear_queued_keys`].
+    pub fn dropped_keys(&self) -> u64 {
+        self.keys_dropped
     }
 
     /// Everything the program has written to the display (at most
@@ -698,6 +742,31 @@ mod tests {
         b.rx_ready = true;
         b.rx_data = b'x';
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn key_queue_cap_drops_and_counts_extra_keys() {
+        let mut d = Devices::default();
+        assert_eq!(d.key_queue_cap(), None);
+        d.set_key_queue_cap(Some(Devices::KEY_QUEUE_CAP));
+        for i in 0..18u8 {
+            d.push_key(i);
+        }
+        assert_eq!(d.queued_keys(), &(0..16).collect::<Vec<u8>>()[..]);
+        assert_eq!(d.dropped_keys(), 2);
+        let copy = d.clone();
+        assert_eq!(copy.dropped_keys(), 2);
+        assert_eq!(copy, Devices { keys_dropped: 0, key_cap: None, ..copy.clone() }, "not device state");
+        ticks(&mut d, 1);
+        d.push_key(16);
+        assert_eq!((d.pending_keys(), d.dropped_keys()), (17, 2), "the receiver does not count against the cap");
+        d.clear_queued_keys();
+        assert_eq!((d.pending_keys(), d.dropped_keys()), (1, 0));
+        d.set_key_queue_cap(None);
+        for i in 0..40u8 {
+            d.push_key(i);
+        }
+        assert_eq!((d.queued_keys().len(), d.dropped_keys()), (40, 0));
     }
 
     #[test]

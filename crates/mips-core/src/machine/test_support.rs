@@ -28,6 +28,7 @@ pub mod reg {
     pub const S0: u32 = 16;
     pub const S1: u32 = 17;
     pub const S2: u32 = 18;
+    pub const T9: u32 = 25;
     pub const K0: u32 = 26;
     pub const K1: u32 = 27;
     pub const SP: u32 = 29;

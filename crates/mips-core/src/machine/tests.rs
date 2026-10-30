@@ -1979,3 +1979,5 @@ fn benchmark_instructions_per_second() {
     }
     println!("StepRecord is {} bytes", std::mem::size_of::<StepRecord>());
 }
+
+mod debugger;

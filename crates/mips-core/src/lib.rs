@@ -28,7 +28,7 @@ pub use exceptions::{Exception, ExceptionCause, RuntimeError};
 pub use io::{ConfirmChoice, DialogResponse, IoRequest, MessageKind};
 pub use isa::{Instr, Op};
 pub use machine::{
-    CallFrame, FrameKind, Goal, Halt, Machine, MachineEvent, MemPreview, Preview, RegSlot, RegTarget, RunOutcome,
-    Status, StepOutcome,
+    CallFrame, DeepestCall, FrameKind, Goal, Halt, Machine, MachineEvent, MemPreview, Preview, RegSlot, RegTarget,
+    RunOutcome, Status, StepOutcome,
 };
 pub use program::{Diagnostic, Program, Severity, SourceLoc};

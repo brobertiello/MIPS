@@ -7,15 +7,49 @@
 //!
 //! The history is a bounded stack: once `limit` records are stored, the oldest
 //! is discarded for every new one, so long runs keep the most recent steps.
+//!
+//! Debugger edits (`Machine::edit_registers` / `edit_memory`) are recorded
+//! here too, as records flagged [`StepRecord::edit`], so step-back undoes the
+//! newest edit before any instruction.
 
 use crate::cpu::CpuState;
-use crate::machine::{ControlTransfer, Status};
+use crate::io::DialogResponse;
+use crate::machine::{CallFrame, ControlTransfer, Status};
 use crate::memory::MemUndo;
 use crate::syscalls::SysState;
 use crate::trace::Stats;
 use std::collections::VecDeque;
 
-/// Everything needed to undo one executed instruction.
+/// How a step changed the debugger's call stack (`Machine::call_stack`), so
+/// step-back can restore it exactly.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum CallDelta {
+    /// The call stack is unchanged.
+    #[default]
+    None,
+    /// A frame was pushed (step-back pops it).
+    Pushed,
+    /// A frame was not kept because the stack was full (step-back lowers
+    /// `Machine::call_stack_dropped`).
+    Dropped,
+    /// This frame was popped (a return or `eret`); the usual case, kept
+    /// inline so returns never allocate.
+    Popped(CallFrame),
+    /// These frames were popped at once (a non-local return), oldest first.
+    PoppedMany(Vec<CallFrame>),
+}
+
+/// Undo data that only a few steps need, boxed so ordinary records stay small.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StepExtra {
+    /// The dialog answer the step's syscall consumed. Step-back keeps it so
+    /// the dialog replays it instead of asking again (RUNCORE-04).
+    pub dialog: Option<DialogResponse>,
+    /// `Machine::last_div_by_zero` before the step, when the step changed it.
+    pub div_by_zero: Option<Option<u32>>,
+}
+
+/// Everything needed to undo one executed instruction (or one debugger edit).
 #[derive(Clone, Debug)]
 pub struct StepRecord {
     /// Registers before the step.
@@ -36,6 +70,14 @@ pub struct StepRecord {
     pub traced: bool,
     /// The machine's last control transfer before the step.
     pub last_transfer: Option<ControlTransfer>,
+    /// A debugger edit rather than an executed step: step-back restores the
+    /// registers and memory (and `last_div_by_zero`) but leaves the status,
+    /// statistics, trace and pending dialog answer alone.
+    pub edit: bool,
+    /// How the step changed the call stack.
+    pub calls: CallDelta,
+    /// Rarely needed undo data (dialog answer, division-by-zero marker).
+    pub extra: Option<Box<StepExtra>>,
 }
 
 impl StepRecord {
@@ -52,7 +94,15 @@ impl StepRecord {
             input_consumed: String::new(),
             traced: false,
             last_transfer: None,
+            edit: false,
+            calls: CallDelta::None,
+            extra: None,
         }
+    }
+
+    /// The record's [`StepExtra`], created on first use.
+    pub fn extra_mut(&mut self) -> &mut StepExtra {
+        self.extra.get_or_insert_with(Box::default)
     }
 
     /// Call before the step first prints to the console.

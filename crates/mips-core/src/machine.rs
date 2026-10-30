@@ -22,7 +22,7 @@ use crate::config::MachineConfig;
 use crate::cpu::exec::{self, Flow, SW_INTERRUPT_LATCH};
 use crate::cpu::{CpuState, cause, status};
 use crate::exceptions::{Exception, ExceptionCause, RuntimeError};
-use crate::history::{History, StepRecord};
+use crate::history::{History, StepExtra, StepRecord};
 use crate::io::{Console, DialogResponse, InputBuffer, IoRequest};
 use crate::isa::registers::{self, CP0_BADVADDR, CP0_CAUSE, CP0_EPC, CP0_STATUS, gpr_display};
 use crate::isa::{Category, DisasmOptions, Instr, Op, decode, disassemble};
@@ -32,7 +32,7 @@ use crate::mmio::Devices;
 use crate::program::{Program, SourceLoc};
 use crate::syscalls::{self, FileTable, SysState, SyscallOutcome};
 use crate::trace::{ExecRecord, MemAccess, Stats, Trace};
-pub use call_stack::{CallFrame, FrameKind};
+pub use call_stack::{CallFrame, DeepestCall, FrameKind};
 use code_map::CodeMap;
 pub use goals::Goal;
 pub use preview::{MemPreview, Preview, RegSlot};
@@ -118,7 +118,9 @@ pub enum MachineEvent {
     /// Informational note (e.g. "self-modifying store at 0x...").
     Info(String),
     /// `div` / `divu` at `pc` divided by zero: no exception, HI and LO
-    /// unchanged, as in MARS (PLAN D49). Declared by SCAFFOLD; CORE-A emits it.
+    /// unchanged, as in MARS (PLAN D49). Pushed once per such execution; see
+    /// also [`Machine::last_div_by_zero`]. Never sent as [`MachineEvent::Info`],
+    /// so front ends that ignore it (the CLI) print what they always did.
     DivByZero { pc: u32 },
 }
 
@@ -203,6 +205,21 @@ pub struct Machine {
     delay_slots: bool,
     /// The most recent taken branch, jump or `eret` (undone by step-back).
     last_transfer: Option<ControlTransfer>,
+    /// The debugger's call stack, oldest first (see `call_stack.rs`).
+    calls: Vec<CallFrame>,
+    /// Frames not pushed because `calls` was full.
+    calls_dropped: u64,
+    /// Number of [`FrameKind::Call`] frames in `calls`.
+    call_depth: usize,
+    /// High-water mark of `call_depth` since load or reset.
+    deepest: Option<DeepestCall>,
+    /// Executions per instruction word, indexed by the code map's flat index.
+    exec: Vec<u64>,
+    /// The `div` / `divu` that last divided by zero, until HI/LO are written.
+    div_by_zero: Option<u32>,
+    /// Dialog answers kept by step-back, the next one needed last, replayed
+    /// by the next dialog syscalls instead of asking again (RUNCORE-04).
+    replay_answers: Vec<DialogResponse>,
 }
 
 /// What the fetch stage found at the PC.
@@ -224,6 +241,7 @@ impl Machine {
     pub fn new(config: MachineConfig) -> Self {
         let mut mem = Memory::new();
         mem.allow_text_write = config.self_modifying_code;
+        mem.devices.set_key_queue_cap(config.key_queue_cap);
         let mem_generation = mem.generation();
         let mut trace = Trace::new(config.trace_capacity);
         trace.retain_evicted(config.history_limit);
@@ -251,6 +269,13 @@ impl Machine {
             user_text_end: TEXT_BASE,
             has_handler: false,
             last_transfer: None,
+            calls: Vec::new(),
+            calls_dropped: 0,
+            call_depth: 0,
+            deepest: None,
+            exec: Vec::new(),
+            div_by_zero: None,
+            replay_answers: Vec::new(),
         }
     }
 
@@ -260,7 +285,10 @@ impl Machine {
     /// pending dialog answer, start with fresh syscall state (heap pointer and
     /// random generators; the generators are seeded from `config.random_seed`
     /// when they are first used) and close files. Breakpoints that no longer
-    /// point at an instruction are dropped. Status becomes `Ready`.
+    /// point at an instruction are dropped. Status becomes `Ready`. The call
+    /// stack, execution counts, division-by-zero marker and dialog answers
+    /// kept for replay start afresh, and the keyboard takes
+    /// `config.key_queue_cap`.
     ///
     /// With `config.program_args`, the arguments are placed on the stack and
     /// passed in `$a0` (argc) and `$a1` (argv), see
@@ -268,6 +296,7 @@ impl Machine {
     pub fn load(&mut self, program: Arc<Program>) {
         self.mem.clear();
         self.mem.allow_text_write = self.config.self_modifying_code;
+        self.mem.devices.set_key_queue_cap(self.config.key_queue_cap);
         for entry in &program.text {
             self.mem.load_image(entry.addr, &entry.word.to_le_bytes());
         }
@@ -303,6 +332,7 @@ impl Machine {
         self.program = None;
         self.mem.clear();
         self.mem.allow_text_write = self.config.self_modifying_code;
+        self.mem.devices.set_key_queue_cap(self.config.key_queue_cap);
         self.cpu = CpuState::default();
         self.delay_slots = self.config.delay_slots;
         self.code = CodeMap::default();
@@ -314,11 +344,12 @@ impl Machine {
         self.mem_generation = self.mem.generation();
     }
 
-    /// Apply a new configuration. History/trace limits and self-modifying
-    /// code apply immediately; `delay_slots`, `start_at_main` and
-    /// `program_args` take effect on the next load/reset.
+    /// Apply a new configuration. History/trace limits, self-modifying code
+    /// and the key queue cap apply immediately; `delay_slots`,
+    /// `start_at_main` and `program_args` take effect on the next load/reset.
     pub fn set_config(&mut self, config: MachineConfig) {
         self.history.set_limit(config.history_limit);
+        self.mem.devices.set_key_queue_cap(config.key_queue_cap);
         self.trace.set_capacity(config.trace_capacity);
         // Step-back restores trace records pushed out of the ring, for as
         // many steps as can be undone.
@@ -395,6 +426,9 @@ impl Machine {
         };
 
         let link = pc.wrapping_add(if self.delay_slots { 8 } else { 4 });
+        // A silent division by zero (D49), detected before executing: HI and
+        // LO stay unchanged, so the result would not show it.
+        let div_by_zero = matches!(ins.op, Op::Div | Op::Divu) && self.cpu.reg(ins.rt()) == 0;
         let mut access = None;
         let flow = match exec::execute(&mut self.cpu, &mut self.mem, ins, pc, link, &mut access) {
             Ok(Flow::Syscall) => return self.syscall(rec, ins, in_delay_slot),
@@ -410,6 +444,14 @@ impl Machine {
                 _ => self.cpu.pc,
             };
             self.last_transfer = Some(ControlTransfer { from: pc, word: ins.word, target });
+        }
+        if flow != Flow::Next {
+            self.track_control(&mut rec, ins.op, pc, flow);
+        } else if in_delay_slot && self.delay_slots {
+            self.arrive(&mut rec, pc);
+        }
+        if div_by_zero || self.div_by_zero.is_some() {
+            self.track_div_by_zero(&mut rec, ins.op, pc, div_by_zero);
         }
         count_category(&mut self.stats, ins.op, taken);
         self.stats.instructions += 1;
@@ -453,9 +495,15 @@ impl Machine {
     /// Undo the most recent step. Returns false if there is nothing to undo.
     ///
     /// Restores registers, statistics, status, memory and devices, syscall
-    /// state, console output and consumed input, and removes the step's trace
-    /// entry. Works from `Halted` and while waiting for input. File effects
-    /// (syscalls 13–16) cannot be undone.
+    /// state, console output and consumed input, the call stack, execution
+    /// counts and division-by-zero marker, and removes the step's trace
+    /// entry. A dialog answer the step consumed is kept and replayed by the
+    /// next dialog syscall (RUNCORE-04). Works from `Halted` and while waiting
+    /// for input. File effects (syscalls 13–16) cannot be undone.
+    ///
+    /// A debugger edit ([`Machine::edit_registers`], [`Machine::edit_memory`])
+    /// is undone like a step, newest first: its registers, memory and
+    /// division-by-zero marker are restored, and nothing else changes.
     ///
     /// Halts that execute nothing (dropping off the end of the program,
     /// jumping to a non-instruction, a fetch address error without a handler)
@@ -465,15 +513,44 @@ impl Machine {
         let Some(rec) = self.history.pop() else {
             return false;
         };
-        let StepRecord { cpu, stats, status, mem, sys, console_len, input_consumed, traced, last_transfer } = rec;
+        let StepRecord {
+            cpu,
+            stats,
+            status,
+            mem,
+            sys,
+            console_len,
+            input_consumed,
+            traced,
+            last_transfer,
+            edit,
+            calls,
+            extra,
+        } = rec;
+        if traced && let Some(i) = self.code.index(cpu.pc) {
+            self.exec[i] = self.exec[i].saturating_sub(1);
+        }
         self.cpu = cpu;
-        self.stats = stats;
-        self.status = status;
-        self.last_transfer = last_transfer;
         self.last_writes.clear();
         self.last_writes.extend(mem.bytes.iter().map(|&(addr, _)| addr));
         normalize_addresses(&mut self.last_writes);
         self.rollback_memory(mem);
+        self.undo_calls(calls);
+        if let Some(extra) = extra {
+            let StepExtra { dialog, div_by_zero } = *extra;
+            if let Some(before) = div_by_zero {
+                self.div_by_zero = before;
+            }
+            if let Some(answer) = dialog {
+                self.replay_answers.push(answer);
+            }
+        }
+        if edit {
+            return true;
+        }
+        self.stats = stats;
+        self.status = status;
+        self.last_transfer = last_transfer;
         if let Some(sys) = sys {
             self.sys = *sys;
         }
@@ -495,8 +572,13 @@ impl Machine {
     }
 
     /// Provide console input (append `'\n'` for a line). If the machine was
-    /// waiting on a console read it becomes `Ready` again.
+    /// waiting on a console read it becomes `Ready` again. New input means the
+    /// run no longer follows the one stepped back over, so dialog answers kept
+    /// for replay are dropped.
     pub fn push_input(&mut self, text: &str) {
+        if !text.is_empty() {
+            self.replay_answers.clear();
+        }
         self.input.push(text);
         if matches!(&self.status, Status::WaitingForInput(req) if req.is_console()) {
             self.status = Status::Ready;
@@ -519,9 +601,16 @@ impl Machine {
     }
 
     /// Answer a pending dialog request; the machine becomes `Ready`.
-    /// Ignored when the machine is not waiting for a dialog.
+    /// Ignored when the machine is not waiting for a dialog. An answer that
+    /// differs from the next one kept for replay drops the replay answers (an
+    /// equal one takes that answer's place).
     pub fn respond_dialog(&mut self, response: DialogResponse) {
         if matches!(&self.status, Status::WaitingForInput(req) if !req.is_console()) {
+            if self.replay_answers.last() == Some(&response) {
+                self.replay_answers.pop();
+            } else {
+                self.replay_answers.clear();
+            }
             self.dialog_response = Some(response);
             self.status = Status::Ready;
         }
@@ -685,6 +774,11 @@ impl Machine {
     /// Reset everything that belongs to one execution of a program.
     fn clear_run_state(&mut self) {
         self.last_transfer = None;
+        self.clear_calls();
+        self.exec.clear();
+        self.exec.resize(self.code.len(), 0);
+        self.div_by_zero = None;
+        self.replay_answers.clear();
         self.console.clear();
         self.input.clear();
         self.sys = SysState::new();
@@ -810,10 +904,11 @@ impl Machine {
     }
 
     /// Take a pending interrupt instead of executing an instruction.
-    fn take_interrupt(&mut self, rec: StepRecord) -> StepOutcome {
+    fn take_interrupt(&mut self, mut rec: StepRecord) -> StepOutcome {
         let pc = self.cpu.pc;
         let message = describe_interrupt(&self.cpu);
         self.enter_exception(ExceptionCause::Interrupt, None);
+        self.push_exception(&mut rec, pc, ExceptionCause::Interrupt);
         self.stats.interrupts += 1;
         self.events.push(MachineEvent::ExceptionVectored { cause: ExceptionCause::Interrupt, pc, message });
         self.finish_step(rec, None);
@@ -824,7 +919,7 @@ impl Machine {
     #[allow(clippy::too_many_arguments)]
     fn raise(
         &mut self,
-        rec: StepRecord,
+        mut rec: StepRecord,
         pc: u32,
         word: u32,
         op: Option<Op>,
@@ -851,6 +946,7 @@ impl Machine {
         };
         let outcome = if self.has_handler {
             self.enter_exception(cause, e.bad_addr);
+            self.push_exception(&mut rec, pc, cause);
             trace.next_pc = self.cpu.pc;
             self.events.push(MachineEvent::ExceptionVectored { cause, pc, message: e.message });
             StepOutcome::ExceptionTaken(cause)
@@ -865,7 +961,7 @@ impl Machine {
 
     /// The fetch itself failed (misaligned or reserved PC): AdEL without an
     /// executed instruction, so nothing is traced.
-    fn fetch_fault(&mut self, rec: StepRecord, e: Exception) -> StepOutcome {
+    fn fetch_fault(&mut self, mut rec: StepRecord, e: Exception) -> StepOutcome {
         let pc = self.cpu.pc;
         if !self.has_handler {
             // Nothing executed, so the step is not recorded; CP0 is updated
@@ -880,6 +976,7 @@ impl Machine {
         self.stats.exceptions += 1;
         let cause = e.cause;
         self.enter_exception(cause, e.bad_addr);
+        self.push_exception(&mut rec, pc, cause);
         self.events.push(MachineEvent::ExceptionVectored { cause, pc, message: e.message });
         self.finish_step(rec, None);
         StepOutcome::ExceptionTaken(cause)
@@ -923,6 +1020,9 @@ impl Machine {
             }
         };
 
+        if in_delay_slot && exception.is_none() && self.delay_slots {
+            self.arrive(&mut rec, pc);
+        }
         self.stats.instructions += 1;
         self.stats.syscalls += 1;
         let trace = ExecRecord {
@@ -964,6 +1064,13 @@ impl Machine {
         self.cpu = rec.cpu;
         self.stats = rec.stats;
         self.last_transfer = rec.last_transfer;
+        // Nothing that ends here has changed the call stack or the
+        // division-by-zero marker; undo them anyway, so a future path cannot
+        // leave them inconsistent.
+        self.undo_calls(rec.calls);
+        if let Some(before) = rec.extra.as_ref().and_then(|x| x.div_by_zero) {
+            self.div_by_zero = before;
+        }
         // The syscall contract says nothing changes before `NeedsInput`, but
         // restore defensively so a waiting machine is always consistent.
         if let Some(sys) = rec.sys {
@@ -998,6 +1105,9 @@ impl Machine {
         self.last_writes.clear();
         self.last_writes.extend(rec.mem.bytes.iter().map(|&(addr, _)| addr));
         if let Some(t) = trace {
+            if let Some(i) = self.code.index(t.pc) {
+                self.exec[i] += 1;
+            }
             // Device registers are not byte-journaled; report MMIO stores directly.
             if let Some(MemAccess { addr, size, store: true }) = t.mem
                 && t.exception.is_none()
@@ -1032,23 +1142,35 @@ impl Machine {
     }
 }
 
-/// Debugger views and edits (PLAN §3 C17). The stubs keep today's behaviour
-/// until CORE-A gives them their real bodies.
+/// Debugger views and edits (PLAN §3 C17).
 impl Machine {
-    /// How many times the instruction at `addr` has executed since the last load or reset.
-    pub fn exec_count(&self, _addr: u32) -> u64 {
-        0 // stub → CORE-A
+    /// How many times the instruction at `addr` has executed since the last
+    /// load or reset; 0 where the program has no instruction (including any
+    /// address that is not word-aligned). An instruction that raised an
+    /// exception counts, as in `stats.instructions`; an interrupt taken
+    /// instead of an instruction does not. Step-back takes the execution back.
+    pub fn exec_count(&self, addr: u32) -> u64 {
+        if addr & 3 != 0 {
+            return 0;
+        }
+        self.code.index(addr).map_or(0, |i| self.exec[i])
     }
 
-    /// `(address, count)` for every instruction executed since the last load or reset.
+    /// `(address, count)` for every instruction of the program that has
+    /// executed since the last load or reset, by ascending address.
     pub fn exec_counts(&self) -> impl Iterator<Item = (u32, u64)> + '_ {
-        std::iter::empty() // stub → CORE-A
+        self.code.addresses().zip(self.exec.iter().copied()).filter(|&(_, n)| n > 0)
     }
 
     /// Debugger edit of registers, as one undoable record (no record when
-    /// the history limit is 0).
+    /// the history limit is 0): step-back undoes the newest edit before any
+    /// instruction. Statistics, the trace and the status are not touched. An
+    /// edit of HI or LO ends the [`Machine::last_div_by_zero`] mark.
     pub fn edit_registers(&mut self, edits: &[(RegTarget, u32)]) {
-        // stub → CORE-A: writes directly and is not undoable yet.
+        if edits.is_empty() {
+            return;
+        }
+        let mut rec = self.edit_record();
         let cpu = &mut self.cpu;
         for &(target, value) in edits {
             match target {
@@ -1061,22 +1183,132 @@ impl Machine {
                 RegTarget::Cp0(i) => cpu.cp0[usize::from(i) & 31] = value,
             }
         }
+        if edits.iter().any(|(t, _)| matches!(t, RegTarget::Hi | RegTarget::Lo)) {
+            self.set_div_by_zero(rec.as_mut(), None);
+        }
+        self.push_edit(rec);
     }
 
     /// Debugger edit of the bytes from `addr` on, as one undoable record (no
-    /// record when the history limit is 0).
+    /// record when the history limit is 0). No checks: any address can be
+    /// written, device registers included (with their usual side effects,
+    /// which step-back also undoes). Edited code is what executes next.
     pub fn edit_memory(&mut self, addr: u32, bytes: &[u8]) {
-        // stub → CORE-A: writes directly and is not undoable yet.
+        if bytes.is_empty() {
+            return;
+        }
+        let Some(mut rec) = self.edit_record() else {
+            for (i, &b) in bytes.iter().enumerate() {
+                self.mem.poke_u8(addr.wrapping_add(i as u32), b);
+            }
+            return;
+        };
+        // Pokes are not journaled byte by byte, so note the old bytes here;
+        // the journal still records the pages they create and the device
+        // state, which step-back restores.
+        let mut old = Vec::with_capacity(bytes.len());
+        self.mem.begin_log();
         for (i, &b) in bytes.iter().enumerate() {
-            self.mem.poke_u8(addr.wrapping_add(i as u32), b);
+            let a = addr.wrapping_add(i as u32);
+            if !Devices::contains(a) {
+                old.push((a, self.mem.peek_u8(a)));
+            }
+            self.mem.poke_u8(a, b);
+        }
+        rec.mem = self.mem.end_log();
+        rec.mem.bytes = old;
+        // `mem_generation` is left alone, so the next step re-reads the
+        // decode cache in case the edit changed code.
+        self.push_edit(Some(rec));
+    }
+
+    /// The PC of the `div` / `divu` that most recently divided by zero (no
+    /// exception, HI and LO unchanged, as in MARS; see
+    /// [`MachineEvent::DivByZero`]), until HI or LO is written again (by an
+    /// instruction or a debugger edit), the program is loaded or reset, or
+    /// step-back undoes that division.
+    pub fn last_div_by_zero(&self) -> Option<u32> {
+        self.div_by_zero
+    }
+
+    /// Dialog answers kept by step-back for replay, the next one to be used
+    /// last (RUNCORE-04).
+    pub fn replay_answers(&self) -> &[DialogResponse] {
+        &self.replay_answers
+    }
+
+    /// Drop the dialog answers kept for replay, so the next dialogs ask again.
+    pub fn clear_dialog_replay(&mut self) {
+        self.replay_answers.clear();
+    }
+
+    /// For the dialog syscalls: the next answer kept for replay, if `fits`
+    /// accepts it for the dialog being shown. One that does not fit means the
+    /// run has gone another way, so every kept answer is dropped.
+    pub(crate) fn take_replayed_answer(
+        &mut self,
+        fits: impl FnOnce(&DialogResponse) -> bool,
+    ) -> Option<DialogResponse> {
+        let next = self.replay_answers.last()?;
+        if fits(next) {
+            self.replay_answers.pop()
+        } else {
+            self.replay_answers.clear();
+            None
         }
     }
 
-    /// The PC of the `div` / `divu` that divided by zero, while it is the
-    /// last instruction executed.
-    pub fn last_div_by_zero(&self) -> Option<u32> {
-        None // stub → CORE-A
+    /// An undo record for a debugger edit, or `None` with the history off.
+    fn edit_record(&self) -> Option<StepRecord> {
+        (self.history.limit() > 0).then(|| {
+            let mut rec = StepRecord::new(self.cpu, self.stats, self.status.clone());
+            rec.last_transfer = self.last_transfer;
+            rec.edit = true;
+            rec
+        })
     }
+
+    fn push_edit(&mut self, rec: Option<StepRecord>) {
+        if let Some(rec) = rec
+            && let Some(old) = self.history.push(rec)
+        {
+            self.mem.recycle_log(old.mem);
+        }
+    }
+
+    /// After `op` at `pc` executed: a division by zero is reported and
+    /// marked; any other write to HI/LO ends the mark.
+    fn track_div_by_zero(&mut self, rec: &mut StepRecord, op: Op, pc: u32, div_by_zero: bool) {
+        let mark = if div_by_zero {
+            self.events.push(MachineEvent::DivByZero { pc });
+            Some(pc)
+        } else if writes_hi_lo(op) {
+            None
+        } else {
+            return;
+        };
+        self.set_div_by_zero(Some(rec), mark);
+    }
+
+    /// Set the division-by-zero mark, noting the old one in `rec` for undo.
+    fn set_div_by_zero(&mut self, rec: Option<&mut StepRecord>, mark: Option<u32>) {
+        if self.div_by_zero != mark {
+            if let Some(rec) = rec {
+                rec.extra_mut().div_by_zero = Some(self.div_by_zero);
+            }
+            self.div_by_zero = mark;
+        }
+    }
+}
+
+/// Instructions that write HI and/or LO (a `div` / `divu` by zero is
+/// handled separately: it leaves them unchanged).
+#[inline]
+fn writes_hi_lo(op: Op) -> bool {
+    matches!(
+        op,
+        Op::Mult | Op::Multu | Op::Div | Op::Divu | Op::Madd | Op::Maddu | Op::Msub | Op::Msubu | Op::Mthi | Op::Mtlo
+    )
 }
 
 /// Where `load`/`reset` put the program arguments (see

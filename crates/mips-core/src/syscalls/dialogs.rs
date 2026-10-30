@@ -7,6 +7,11 @@
 //! stores the answer in [`Machine::dialog_response`]; the machine then
 //! re-executes the syscall, which takes the answer and sets the result
 //! registers. A response of an unexpected kind counts as "Cancel".
+//!
+//! **Replay (RUNCORE-04).** The answer a syscall consumed is kept in the
+//! step's undo record. Stepping back over the step hands it to the machine,
+//! and the next dialog of the same kind takes it without asking again, so
+//! stepping forward repeats the run exactly ([`take_answer`]).
 
 use super::memio::{self, check_store, store_error};
 use super::text::{
@@ -59,11 +64,46 @@ fn parse_answer<T: Default>(response: DialogResponse, parse: impl Fn(&str) -> Op
     }
 }
 
+/// The kinds of answer a dialog takes, to check a replayed answer against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Expect {
+    /// A yes/no/cancel choice (syscall 50).
+    Confirm,
+    /// Typed text or Cancel (syscalls 51–54).
+    Input,
+    /// OK on a message (syscalls 55–59).
+    Ack,
+}
+
+impl Expect {
+    fn fits(self, response: &DialogResponse) -> bool {
+        matches!(
+            (self, response),
+            (Expect::Confirm, DialogResponse::Confirm(_))
+                | (Expect::Input, DialogResponse::Input(_))
+                | (Expect::Ack, DialogResponse::Ack)
+        )
+    }
+}
+
+/// The answer to the dialog being shown: the user's ([`Machine::respond_dialog`]),
+/// else one kept for replay by a step-back if it is of the `expect`ed kind,
+/// else `None` (the syscall waits for the user). The answer is noted in the
+/// step's record, so stepping back over it keeps it for replay.
+fn take_answer(m: &mut Machine, rec: &mut StepRecord, expect: Expect) -> Option<DialogResponse> {
+    let response = match m.dialog_response.take() {
+        Some(response) => response,
+        None => m.take_replayed_answer(|r| expect.fits(r))?,
+    };
+    rec.extra_mut().dialog = Some(response.clone());
+    Some(response)
+}
+
 /// Syscall 50: yes/no/cancel question with the message at `$a0`;
 /// `$a0` = 0 (yes), 1 (no) or 2 (cancel).
-pub fn confirm(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
+pub fn confirm(m: &mut Machine, rec: &mut StepRecord) -> SysResult {
     let message = message(m, "ConfirmDialog")?;
-    let Some(response) = m.dialog_response.take() else {
+    let Some(response) = take_answer(m, rec, Expect::Confirm) else {
         return Ok(SyscallOutcome::NeedsInput(IoRequest::Confirm { message }));
     };
     let choice = match response {
@@ -79,9 +119,9 @@ pub fn confirm(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
 /// The answer is parsed like Java's `Integer.parseInt` (as MARS does): a
 /// decimal number with an optional sign and nothing else, so `" 42 "` and
 /// `"0x1F"` give -1 ([`parse_dialog_int`]).
-pub fn input_int(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
+pub fn input_int(m: &mut Machine, rec: &mut StepRecord) -> SysResult {
     let message = message(m, "InputDialogInt")?;
-    let Some(response) = m.dialog_response.take() else {
+    let Some(response) = take_answer(m, rec, Expect::Input) else {
         return Ok(SyscallOutcome::NeedsInput(IoRequest::InputInt { message }));
     };
     let (value, status) = parse_answer(response, parse_dialog_int);
@@ -91,9 +131,9 @@ pub fn input_int(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
 }
 
 /// Syscall 52: ask for a float; `$f0` = value (0.0 unless OK), `$a1` = status.
-pub fn input_float(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
+pub fn input_float(m: &mut Machine, rec: &mut StepRecord) -> SysResult {
     let message = message(m, "InputDialogFloat")?;
-    let Some(response) = m.dialog_response.take() else {
+    let Some(response) = take_answer(m, rec, Expect::Input) else {
         return Ok(SyscallOutcome::NeedsInput(IoRequest::InputFloat { message }));
     };
     let (value, status) = parse_answer(response, parse_f32);
@@ -103,9 +143,9 @@ pub fn input_float(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
 }
 
 /// Syscall 53: ask for a double; `$f0/$f1` = value (0.0 unless OK), `$a1` = status.
-pub fn input_double(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
+pub fn input_double(m: &mut Machine, rec: &mut StepRecord) -> SysResult {
     let message = message(m, "InputDialogDouble")?;
-    let Some(response) = m.dialog_response.take() else {
+    let Some(response) = take_answer(m, rec, Expect::Input) else {
         return Ok(SyscallOutcome::NeedsInput(IoRequest::InputDouble { message }));
     };
     let (value, status) = parse_answer(response, parse_f64);
@@ -119,7 +159,7 @@ pub fn input_double(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
 /// -4 too long: truncated to `$a2`-1 bytes). On cancel or empty input the
 /// buffer is left unchanged. Each character is stored as one Latin-1 byte
 /// (`'?'` above U+00FF).
-pub fn input_string(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
+pub fn input_string(m: &mut Machine, rec: &mut StepRecord) -> SysResult {
     let message = message(m, "InputDialogString")?;
     let buf = m.cpu.reg(A1);
     let max = m.cpu.reg(A2) as i32;
@@ -127,7 +167,7 @@ pub fn input_string(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
         // Report a bad buffer before showing the dialog.
         check_store(m, buf).map_err(|e| store_error("InputDialogString", e))?;
     }
-    let Some(response) = m.dialog_response.take() else {
+    let Some(response) = take_answer(m, rec, Expect::Input) else {
         return Ok(SyscallOutcome::NeedsInput(IoRequest::InputString { message, max_len: max.max(0) as u32 }));
     };
     let status = match typed_text(response) {
@@ -150,9 +190,10 @@ pub fn input_string(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
     Ok(SyscallOutcome::Continue)
 }
 
-/// Waits for the OK of a message dialog. Any answer acknowledges it.
-fn show(m: &mut Machine, request: IoRequest) -> SysResult {
-    match m.dialog_response.take() {
+/// Waits for the OK of a message dialog. Any answer acknowledges it (a
+/// replayed one only if it was an OK).
+fn show(m: &mut Machine, rec: &mut StepRecord, request: IoRequest) -> SysResult {
+    match take_answer(m, rec, Expect::Ack) {
         None => Ok(SyscallOutcome::NeedsInput(request)),
         Some(_) => Ok(SyscallOutcome::Continue),
     }
@@ -160,39 +201,39 @@ fn show(m: &mut Machine, request: IoRequest) -> SysResult {
 
 /// Syscall 55: show the message at `$a0`; `$a1` selects the icon
 /// (0 error, 1 information, 2 warning, 3 question, other: plain).
-pub fn message_dialog(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
+pub fn message_dialog(m: &mut Machine, rec: &mut StepRecord) -> SysResult {
     let message = message(m, "MessageDialog")?;
     let kind = MessageKind::from_code(m.cpu.reg(A1) as i32);
-    show(m, IoRequest::Message { message, kind })
+    show(m, rec, IoRequest::Message { message, kind })
 }
 
 /// Syscall 56: show the message at `$a0` followed by the integer in `$a1`.
-pub fn message_int(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
+pub fn message_int(m: &mut Machine, rec: &mut StepRecord) -> SysResult {
     let message = message(m, "MessageDialogInt")?;
     let value = (m.cpu.reg(A1) as i32).to_string();
-    show(m, IoRequest::MessageValue { message, value })
+    show(m, rec, IoRequest::MessageValue { message, value })
 }
 
 /// Syscall 57: show the message at `$a0` followed by the float in `$f12`.
-pub fn message_float(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
+pub fn message_float(m: &mut Machine, rec: &mut StepRecord) -> SysResult {
     let message = message(m, "MessageDialogFloat")?;
     let value = java_float_string(m.cpu.f32(12));
-    show(m, IoRequest::MessageValue { message, value })
+    show(m, rec, IoRequest::MessageValue { message, value })
 }
 
 /// Syscall 58: show the message at `$a0` followed by the double in `$f12/$f13`.
-pub fn message_double(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
+pub fn message_double(m: &mut Machine, rec: &mut StepRecord) -> SysResult {
     let message = message(m, "MessageDialogDouble")?;
     let value = java_double_string(m.cpu.f64(12));
-    show(m, IoRequest::MessageValue { message, value })
+    show(m, rec, IoRequest::MessageValue { message, value })
 }
 
 /// Syscall 59: show the message at `$a0` followed by the string at `$a1`.
-pub fn message_string(m: &mut Machine, _rec: &mut StepRecord) -> SysResult {
+pub fn message_string(m: &mut Machine, rec: &mut StepRecord) -> SysResult {
     let message = message(m, "MessageDialogString")?;
     let addr = m.cpu.reg(A1);
     let value = memio::read_cstring(m, addr)
         .map_err(|e| memio::string_error("MessageDialogString", "string", "$a1", addr, e))?;
     let value = bytes_to_text(&value);
-    show(m, IoRequest::MessageValue { message, value })
+    show(m, rec, IoRequest::MessageValue { message, value })
 }
