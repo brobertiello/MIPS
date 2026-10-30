@@ -485,6 +485,8 @@ impl Runner<'_> {
                 MachineEvent::Info(text) => (Note::Info(text), false),
                 // The final status is reported once, after the run.
                 MachineEvent::Halted(_) => continue,
+                // Division by zero is silent in MARS, so the CLI says nothing either.
+                MachineEvent::DivByZero { .. } => continue,
             };
             if !self.args.quiet {
                 self.note(note, immediate);

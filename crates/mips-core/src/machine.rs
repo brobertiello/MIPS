@@ -9,8 +9,10 @@
 //! The public field names and method signatures are a contract used by the
 //! GUI, the CLI and the syscall services.
 
+pub mod call_stack;
 mod code_map;
 mod goals;
+pub mod preview;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
@@ -30,8 +32,10 @@ use crate::mmio::Devices;
 use crate::program::{Program, SourceLoc};
 use crate::syscalls::{self, FileTable, SysState, SyscallOutcome};
 use crate::trace::{ExecRecord, MemAccess, Stats, Trace};
+pub use call_stack::{CallFrame, FrameKind};
 use code_map::CodeMap;
 pub use goals::Goal;
+pub use preview::{MemPreview, Preview, RegSlot};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -113,6 +117,25 @@ pub enum MachineEvent {
     Halted(Halt),
     /// Informational note (e.g. "self-modifying store at 0x...").
     Info(String),
+    /// `div` / `divu` at `pc` divided by zero: no exception, HI and LO
+    /// unchanged, as in MARS (PLAN D49). Declared by SCAFFOLD; CORE-A emits it.
+    DivByZero { pc: u32 },
+}
+
+/// A register a debugger edit writes (see [`Machine::edit_registers`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegTarget {
+    /// A general-purpose register, `$0`..`$31` (writes to `$zero` are discarded).
+    Gpr(u8),
+    Pc,
+    Hi,
+    Lo,
+    /// A floating-point register, `$f0`..`$f31` (raw bits).
+    Fpr(u8),
+    /// A floating-point condition flag, `0`..`7` (non-zero sets it).
+    Fcc(u8),
+    /// A coprocessor 0 register, by number.
+    Cp0(u8),
 }
 
 /// A completed control transfer: a taken branch, a jump or `eret`.
@@ -1006,6 +1029,53 @@ impl Machine {
     fn halt(&mut self, halt: Halt) {
         self.events.push(MachineEvent::Halted(halt.clone()));
         self.status = Status::Halted(halt);
+    }
+}
+
+/// Debugger views and edits (PLAN §3 C17). The stubs keep today's behaviour
+/// until CORE-A gives them their real bodies.
+impl Machine {
+    /// How many times the instruction at `addr` has executed since the last load or reset.
+    pub fn exec_count(&self, _addr: u32) -> u64 {
+        0 // stub → CORE-A
+    }
+
+    /// `(address, count)` for every instruction executed since the last load or reset.
+    pub fn exec_counts(&self) -> impl Iterator<Item = (u32, u64)> + '_ {
+        std::iter::empty() // stub → CORE-A
+    }
+
+    /// Debugger edit of registers, as one undoable record (no record when
+    /// the history limit is 0).
+    pub fn edit_registers(&mut self, edits: &[(RegTarget, u32)]) {
+        // stub → CORE-A: writes directly and is not undoable yet.
+        let cpu = &mut self.cpu;
+        for &(target, value) in edits {
+            match target {
+                RegTarget::Gpr(i) => cpu.set_reg(usize::from(i), value),
+                RegTarget::Pc => cpu.set_pc(value),
+                RegTarget::Hi => cpu.hi = value,
+                RegTarget::Lo => cpu.lo = value,
+                RegTarget::Fpr(i) => cpu.fpr[usize::from(i) & 31] = value,
+                RegTarget::Fcc(cc) => cpu.set_fcc(usize::from(cc), value != 0),
+                RegTarget::Cp0(i) => cpu.cp0[usize::from(i) & 31] = value,
+            }
+        }
+    }
+
+    /// Debugger edit of the bytes from `addr` on, as one undoable record (no
+    /// record when the history limit is 0).
+    pub fn edit_memory(&mut self, addr: u32, bytes: &[u8]) {
+        // stub → CORE-A: writes directly and is not undoable yet.
+        for (i, &b) in bytes.iter().enumerate() {
+            self.mem.poke_u8(addr.wrapping_add(i as u32), b);
+        }
+    }
+
+    /// The PC of the `div` / `divu` that divided by zero, while it is the
+    /// last instruction executed.
+    pub fn last_div_by_zero(&self) -> Option<u32> {
+        None // stub → CORE-A
     }
 }
 

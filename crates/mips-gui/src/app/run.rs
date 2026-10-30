@@ -435,6 +435,8 @@ impl MipsApp {
                     self.log
                         .push_repeating(RepeatKey::Note(text.clone()), || LogEntry::new(LogKind::Runtime, text, None));
                 }
+                // Logged by RUN-MODEL once CORE-A emits it (PLAN D49).
+                MachineEvent::DivByZero { .. } => {}
             }
         }
         // The engine should always announce a halt; report it from the status if it did not.

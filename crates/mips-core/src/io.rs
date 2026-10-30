@@ -139,6 +139,12 @@ impl Console {
         self.generation
     }
 
+    /// Lines of older output dropped to respect the limit (the newlines in
+    /// the dropped text), reset by [`Console::clear`].
+    pub fn dropped_lines(&self) -> u64 {
+        0 // stub → CORE-B
+    }
+
     /// Drop the oldest text once the retained text passes the limit, keeping
     /// the newest three quarters of it (starting at a line if one starts
     /// within the next 1 KiB), so trimming happens rarely.
