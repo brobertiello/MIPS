@@ -313,12 +313,15 @@ impl Notifier {
 
     /// A duplicate of card `i`: restart its timer. The card keeps its action
     /// (or takes the duplicate's, with its lifetime, when it has none) and
-    /// becomes the newest note.
+    /// becomes the newest note. A duplicate's Undo always replaces the
+    /// card's: Undo puts back what the newest of the equal events removed
+    /// (Clear breakpoints twice with the same count).
     fn restart(&mut self, now: f64, i: usize, n: NoticeBuilder) -> u64 {
         let ttl = lifetime(&n);
         let card = &mut self.cards[i];
         let id = card.id;
-        if card.action.is_none() && n.action.is_some() {
+        let newer_undo = matches!(n.action, Some(NoticeAction::Undo(_)));
+        if (card.action.is_none() && n.action.is_some()) || newer_undo {
             card.action = n.action;
             card.ttl = ttl;
         }

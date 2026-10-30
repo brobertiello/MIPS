@@ -227,6 +227,31 @@ fn an_undo_card_cannot_be_used_after_it_expires() {
     assert!(n.toasts().is_empty());
 }
 
+/// Two equal Undo notices (Clear breakpoints twice, same count): one card,
+/// and its Undo restores what the newest clear removed.
+#[test]
+fn an_equal_undo_notice_takes_the_newest_undo_data() {
+    let book = |line: usize| {
+        let mut b = crate::breakpoint_list::BreakpointBook::default();
+        b.record_hit(line as u32 * 4);
+        NoticeAction::Undo(UndoToken::Breakpoints(Box::new(b)))
+    };
+    let hits = |a: &NoticeAction| match a {
+        NoticeAction::Undo(UndoToken::Breakpoints(b)) => (b.hits(4), b.hits(8)),
+        _ => panic!("an Undo"),
+    };
+    let mut n = Notifier::default();
+    let first = n.push(0.0, NoticeBuilder::new(NoticeKind::Info, "Removed 1 breakpoint").toast().action(book(1)));
+    let again = n.push(3.0, NoticeBuilder::new(NoticeKind::Info, "Removed 1 breakpoint").toast().action(book(2)));
+    assert_eq!(again, first, "one card");
+    assert_eq!(hits(n.toasts()[0].action.as_ref().expect("Undo")), (0, 1), "the newest clear's data");
+    // A plain duplicate keeps the Undo.
+    n.note(4.0, NoticeKind::Info, "Removed 1 breakpoint");
+    n.tick(4.0 + UNDO_SECONDS - 0.1, None);
+    n.trigger(first);
+    assert!(matches!(n.take_triggered().as_slice(), [a] if hits(a) == (0, 1)));
+}
+
 #[test]
 fn split_note_finds_title_and_detail() {
     let split = |t: &str| split_note(t);
