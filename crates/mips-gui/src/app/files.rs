@@ -5,7 +5,8 @@ use super::MipsApp;
 use crate::dialogs::{PendingOp, PromptChoice};
 use crate::document::{Document, UNTITLED};
 use crate::examples::{EXAMPLES, default_program};
-use crate::files::{self, LineEnding};
+use crate::files::{self, LineEnding, SourceText};
+use crate::panels::log::LogSource;
 use crate::panels::{Action, LogKind, Tab};
 use crate::persist::Session;
 use crate::status_bar::NoteKind;
@@ -13,9 +14,23 @@ use crate::theme::palette_ctx;
 use eframe::egui::{self, Id, LayerId};
 use mips_core::Status;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// File-dialog filter for assembly sources.
 const ASM_FILTER: (&str, &[&str]) = (files::ASM_FILTER_NAME, &files::ASM_EXTENSIONS);
+
+/// A document for a file just read from disk: how it was stored (WA §2.1,
+/// WA-25) and, as its saved state, the text and the time it was opened.
+fn opened_document(src: SourceText, path: PathBuf) -> Document {
+    let now = SystemTime::now();
+    let mut doc = Document::new(src.text, Some(path));
+    doc.encoding = src.encoding;
+    doc.lossy = src.lossy;
+    doc.crlf = src.line_ending == LineEnding::CrLf;
+    doc.opened_at = Some(now);
+    doc.mark_saved(now);
+    doc
+}
 
 impl MipsApp {
     pub(in crate::app) fn restore_session(&mut self, session: Option<Session>) {
@@ -32,26 +47,35 @@ impl MipsApp {
                 .map(files::display_name)
                 .or_else(|| s.example_name.clone())
                 .unwrap_or_else(|| UNTITLED.to_string());
+            // A draft: not on disk (untitled) or with unsaved changes, so its
+            // saved text is unknown (WA §9).
             self.doc = Document::new(text, s.file.clone());
             self.doc.dirty = s.dirty;
+            self.doc.opened_at = Some(SystemTime::now());
+            self.doc.crlf = s.line_ending == LineEnding::CrLf;
             self.shell.example_name = s.example_name.clone();
             if s.dirty {
-                self.log.push(LogKind::Info, format!("Restored your unsaved changes to {name} from the last session."));
+                self.log.push_from(
+                    LogSource::File,
+                    LogKind::Info,
+                    format!("Restored your unsaved changes to {name} from the last session."),
+                );
             }
         } else if let Some(path) = s.file.clone() {
             match files::read_source(&path) {
                 Ok(src) => {
                     let name = files::display_name(&path);
                     let warning = src.open_warning(&name);
-                    self.doc = Document::new(src.text, Some(path.clone()));
                     self.shell.line_ending = src.line_ending;
-                    self.log.push(LogKind::Info, format!("Reopened {name}."));
+                    self.doc = opened_document(src, path.clone());
+                    self.log.push_from(LogSource::File, LogKind::Info, format!("Reopened {name}."));
                     if let Some(warning) = warning {
-                        self.log.push(LogKind::Warning, warning);
+                        self.log.push_from(LogSource::File, LogKind::Warning, warning);
                     }
                 }
                 Err(e) => {
-                    self.log.push(
+                    self.log.push_from(
+                        LogSource::File,
                         LogKind::Warning,
                         format!("Could not reopen {}: {}.", path.display(), files::describe_io_error(&e)),
                     );
@@ -83,6 +107,7 @@ impl MipsApp {
         self.stop_running();
         self.remember_breakpoints();
         self.doc = doc;
+        self.doc.crlf = line_ending == LineEnding::CrLf;
         self.shell.example_name = example;
         self.shell.line_ending = line_ending;
         self.shell.file_names.clear();
@@ -103,8 +128,11 @@ impl MipsApp {
     pub(in crate::app) fn new_document(&mut self, ctx: &egui::Context) {
         let doc = Document::new(files::NEW_FILE_TEMPLATE.to_string(), None);
         self.replace_document(doc, None, Self::line_ending_for_new_files());
-        self.log
-            .push(LogKind::Info, "Created a new program. Write your code below 'main:', then press F3 to assemble.");
+        self.log.push_from(
+            LogSource::File,
+            LogKind::Info,
+            "Created a new program. Write your code below 'main:', then press F3 to assemble.",
+        );
         self.note(ctx, NoteKind::Info, "New file");
     }
 
@@ -114,18 +142,24 @@ impl MipsApp {
                 let lines = src.text.lines().count();
                 let name = files::display_name(&path);
                 let warning = src.open_warning(&name);
-                let doc = Document::new(src.text, Some(path.clone()));
-                self.replace_document(doc, None, src.line_ending);
+                let line_ending = src.line_ending;
+                let doc = opened_document(src, path.clone());
+                self.replace_document(doc, None, line_ending);
                 self.settings.add_recent(path.clone());
-                self.log.push(LogKind::Info, format!("Opened {name} ({lines} lines). Press F3 to assemble it."));
+                let text = format!("Opened {name} ({lines} lines). Press F3 to assemble it.");
+                self.log.push_from(LogSource::File, LogKind::Info, text);
                 if let Some(warning) = warning {
-                    self.log.push(LogKind::Warning, warning);
+                    self.log.push_from(LogSource::File, LogKind::Warning, warning);
                 }
                 self.note(ctx, NoteKind::Success, format!("Opened {name}"));
             }
             Err(e) => {
                 let why = files::describe_io_error(&e);
-                self.log.push(LogKind::Error, format!("Could not open {}: {why}.", path.display()));
+                self.log.push_from(
+                    LogSource::File,
+                    LogKind::Error,
+                    format!("Could not open {}: {why}.", path.display()),
+                );
                 self.note(ctx, NoteKind::Error, format!("Could not open {}", files::display_name(&path)));
                 if e.kind() == std::io::ErrorKind::NotFound {
                     self.settings.recent_files.retain(|p| p != &path);
@@ -139,9 +173,11 @@ impl MipsApp {
             self.note(ctx, NoteKind::Error, "That example does not exist.");
             return;
         };
-        let doc = Document::new(ex.source.to_string(), None);
+        let mut doc = Document::new(ex.source.to_string(), None);
+        doc.opened_at = Some(SystemTime::now());
         self.replace_document(doc, Some(ex.file_name.to_string()), Self::line_ending_for_new_files());
-        self.log.push(
+        self.log.push_from(
+            LogSource::File,
             LogKind::Info,
             format!("Opened the example \"{}\": {} Press F3 to assemble it and F5 to run.", ex.title, ex.description),
         );
@@ -215,15 +251,20 @@ impl MipsApp {
     pub(in crate::app) fn write_document(&mut self, ctx: &egui::Context, path: &Path) -> bool {
         match files::write_source(path, &self.doc.text, self.shell.line_ending) {
             Ok(()) => {
-                self.doc.dirty = false;
+                // Saving always writes UTF-8 (WA §9), with the file's line endings.
+                self.doc.mark_saved(SystemTime::now());
+                self.doc.encoding = mips_core::syscalls::TextEncoding::Utf8;
+                self.doc.lossy = false;
+                self.doc.crlf = self.shell.line_ending == LineEnding::CrLf;
                 self.settings.add_recent(path.to_path_buf());
                 let name = files::display_name(path);
-                self.log.push(LogKind::Success, format!("Saved {name}."));
+                self.log.push_from(LogSource::File, LogKind::Success, format!("Saved {name}."));
                 self.note(ctx, NoteKind::Success, format!("Saved {name}"));
                 true
             }
             Err(e) => {
-                self.log.push(
+                self.log.push_from(
+                    LogSource::File,
                     LogKind::Error,
                     format!("Could not save {}: {}.", path.display(), files::describe_io_error(&e)),
                 );

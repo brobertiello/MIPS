@@ -96,25 +96,30 @@ fn breakpoints_stay_on_their_lines_through_failed_assemblies_and_restarts() {
     h.act(Action::ToggleBreakpointAtLine(SourceLoc::new(0, 3)));
     let line3 =
         |h: &Harness| h.app.machine.program.as_ref().unwrap().first_address_for_line(SourceLoc::new(0, 3)).unwrap();
-    assert_eq!(h.app.machine.breakpoints.iter().copied().collect::<Vec<_>>(), vec![line3(&h)]);
-    // A typo that does not assemble unloads the program (it used to take the breakpoints along)...
+    let first = line3(&h);
+    assert_eq!(h.app.machine.breakpoints.iter().copied().collect::<Vec<_>>(), vec![first]);
+    // A typo that does not assemble keeps the loaded build (D18), and the
+    // breakpoint keeps resolving against it...
     h.app.doc.text = h.app.doc.text.replacen("addi $t0, $t0, 1", "addx $t0, $t0, 1", 1);
     h.app.doc.mark_edited();
     h.act(Action::Assemble);
-    assert!(h.app.machine.program.is_none());
-    // ... fixed, and lines added further down: the breakpoint is back on its line.
+    assert!(h.app.machine.program.is_some(), "the last good build stays loaded");
+    assert!(h.app.doc.kept_build_at.is_some());
+    assert_eq!(h.app.machine.breakpoints.iter().copied().collect::<Vec<_>>(), vec![first]);
+    assert_eq!(h.app.shell.breakpoints.lines, vec![SavedBreakpoint { file: None, line: 3, word: 0 }]);
+    // ... fixed, and lines added further down: the breakpoint is on its line in the new build.
     h.app.doc.text = h.app.doc.text.replacen("addx", "addi", 1) + "        nop\n";
     h.app.doc.mark_edited();
     h.act(Action::Assemble);
+    assert_eq!(h.app.doc.kept_build_at, None, "a successful assembly replaces the kept build");
     let program = h.app.machine.program.clone().unwrap();
     let addi = line3(&h);
     assert_eq!(program.text_at(addi).unwrap().source, "addi $t0, $t0, 1");
     assert_eq!(h.app.machine.breakpoints.iter().copied().collect::<Vec<_>>(), vec![addi]);
-    assert!(h.app.log.entries.iter().any(|e| e.text.starts_with("1 breakpoint set again")));
     // The Breakpoints window lists it.
     h.act(Action::ShowBreakpoints);
     assert!(h.app.shell.windows.breakpoints.open);
-    // Saved with the session and restored after a restart.
+    // Saved with the session and restored after a restart: set again on the same line.
     let mut storage = MemStorage::default();
     eframe::App::save(&mut h.app, &mut storage);
     let session: Session = persist::load(Some(&storage), KEY_SESSION).unwrap();
@@ -123,6 +128,7 @@ fn breakpoints_stay_on_their_lines_through_failed_assemblies_and_restarts() {
     h2.app.restore_session(Some(session));
     h2.act(Action::Assemble);
     assert_eq!(h2.app.machine.breakpoints.iter().copied().collect::<Vec<_>>(), vec![addi]);
+    assert!(h2.app.log.entries.iter().any(|e| e.text.starts_with("1 breakpoint set again")));
     // Clear All forgets them for good.
     h2.act(Action::ClearBreakpoints);
     h2.act(Action::Assemble);
