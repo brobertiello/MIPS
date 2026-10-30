@@ -611,6 +611,79 @@ fn footer_texts_per_outcome() {
     assert_eq!(texts(&big).0[1], "4,112 words");
 }
 
+/// The Run stage's Code view wraps its own Listing: its selection is not the
+/// Assemble Listing's, so it leaves `nav.listing_selection` alone.
+#[test]
+fn the_run_stage_view_leaves_the_listing_selection_alone() {
+    let mut h = Harness::new(loaded_machine(sample_program()));
+    let mut panel = TextSegmentPanel::new();
+    let kept = Some(ListingSelection { addr: DATA_BASE, kind: ListingKind::Data });
+    h.nav.listing_selection = kept;
+    h.frames(2, draw_run(&mut panel));
+    h.click_text("00400014", false, draw_run(&mut panel));
+    assert_eq!(panel.selected(), Some(TEXT_BASE + 20));
+    assert_eq!(h.nav.listing_selection, kept);
+    // The Assemble Listing writes it every frame.
+    h.frames(1, draw(&mut panel));
+    assert_eq!(h.nav.listing_selection, Some(ListingSelection { addr: TEXT_BASE + 20, kind: ListingKind::Code }));
+}
+
+/// PLAN §0 rule 7: in a narrow pane (960 / 1024 px windows) Follow PC, Go to
+/// PC and the go-to box move to a second strip row instead of running off
+/// the pane; the table starts below it.
+#[test]
+fn the_live_controls_wrap_in_a_narrow_pane() {
+    let mut h = Harness::new(loaded_machine(sample_program())).with_screen_size(1000.0, 700.0);
+    let mut panel = TextSegmentPanel::new();
+    h.frames(2, draw_run(&mut panel));
+    let wide_box = h.text_rect("address or label").expect("the go-to box");
+    let wide_header = h.text_rect("ADDRESS").unwrap();
+    let hex = h.text_rect("Hex").unwrap();
+    assert!((wide_box.center().y - hex.center().y).abs() < 2.0, "one row when it fits");
+
+    let mut h = Harness::new(loaded_machine(sample_program())).with_screen_size(560.0, 600.0);
+    let mut panel = TextSegmentPanel::new();
+    h.frames(2, draw_run(&mut panel));
+    let go_to = h.text_rect("address or label").expect("the go-to box");
+    let follow = h.text_rect("Follow PC").unwrap();
+    let hex = h.text_rect("Hex").unwrap();
+    let header = h.text_rect("ADDRESS").unwrap();
+    assert!(go_to.right() <= 560.0 && follow.left() >= 0.0, "inside the pane: {go_to:?}");
+    assert!(follow.top() > hex.bottom(), "a second row: {follow:?} below {hex:?}");
+    assert!(header.top() > go_to.bottom(), "the table starts below it");
+    assert!(header.top() > wide_header.top());
+    // Go to PC still works there.
+    panel.follow_pc = false;
+    h.machine.cpu.set_pc(EXCEPTION_HANDLER);
+    h.frames(1, draw_run(&mut panel));
+    assert_eq!(panel.segment(), ListingSegment::Text, "Follow PC is off");
+    h.click_text("Go to PC", false, draw_run(&mut panel));
+    assert_eq!(panel.segment(), ListingSegment::KText);
+    assert!(h.actions.is_empty(), "{:?}", h.actions);
+}
+
+/// PLAN §0 rule 6: line numbers of 1,000 and more are grouped in the texts.
+#[test]
+fn line_numbers_are_grouped() {
+    assert_eq!(edited_lines(&[1031]), " (line 1,031)");
+    assert_eq!(edited_lines(&[18, 1840, 2000, 2001]), " (lines 18, 1,840 and 2 more)");
+    let f = FooterInputs {
+        kind: FooterKind::Warnings { count: 1071, lines: vec![12, 1840] },
+        segment: ListingSegment::Text,
+        text_range: None,
+        user_words: 4112,
+        kernel_words: 0,
+        data_range: None,
+        data_bytes: 0,
+        declarations: 0,
+        delay_slots: false,
+        selected: Some((0x0040_0068, Some(SourceLoc::new(0, 1031)))),
+    };
+    let (left, right) = footer_texts(&f);
+    assert_eq!(left, vec!["4,112 words".to_string(), "▲ 1,071 warnings · lines 12, 1,840".into()]);
+    assert_eq!(right, "selected: 0x00400068 → line 1,031");
+}
+
 /// The Run stage's Code view (transitional) never shows the Assemble banners
 /// or the failure view.
 #[test]

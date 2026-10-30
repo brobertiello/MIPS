@@ -37,7 +37,7 @@ use crate::header;
 use crate::panels::TabBadge;
 use crate::panels::editor::edits::{TextEditOp, apply_edits};
 use crate::theme::{Palette, palette};
-use crate::wb::button::{ButtonKind, checkbox16, small_button};
+use crate::wb::button::{ButtonKind, ButtonSize, WbButton, checkbox16, small_button};
 use crate::wb::input::{Field, FieldState, text_field};
 use crate::wb::menu::{self, MenuItem};
 use crate::wb::tabs::{SegStyle, segmented};
@@ -141,6 +141,8 @@ struct Note {
 struct StripRequest {
     goto: Option<u32>,
     jump_to_pc: bool,
+    /// Height of the strip's second row (the live controls wrapped), or 0.
+    extra_height: f32,
 }
 
 /// How long a row shown by navigation from elsewhere stays tinted, in seconds.
@@ -351,7 +353,7 @@ impl TextSegmentPanel {
             UiBuilder::new().max_rect(strip_rect).id_salt("listing-strip").layout(Layout::left_to_right(Align::Center)),
         );
         let request = self.strip(&mut strip_ui, cx, program.as_deref(), live, has_kernel, &p);
-        let mut top = strip_rect.bottom();
+        let mut top = strip_rect.bottom() + request.extra_height;
 
         if let Some(note) = &self.note {
             let color = if note.error { p.error } else { p.accent };
@@ -475,11 +477,17 @@ impl TextSegmentPanel {
             }
         }
 
-        // The selection, every frame (the Encoding tab reads it).
-        cx.nav.listing_selection = match self.segment {
-            ListingSegment::Data => self.data_selected.map(|addr| ListingSelection { addr, kind: ListingKind::Data }),
-            _ => self.selected().map(|addr| ListingSelection { addr, kind: ListingKind::Code }),
-        };
+        // The selection, every frame (the Encoding tab reads it). The Run
+        // stage's Code view wraps its own Listing, whose selection is not the
+        // Assemble Listing's.
+        if !run_stage {
+            cx.nav.listing_selection = match self.segment {
+                ListingSegment::Data => {
+                    self.data_selected.map(|addr| ListingSelection { addr, kind: ListingKind::Data })
+                }
+                _ => self.selected().map(|addr| ListingSelection { addr, kind: ListingKind::Code }),
+            };
+        }
 
         if program.is_some() || build.is_some() {
             let inputs = FooterInputs::of(self, cx, build.as_deref(), models.as_deref(), state, failed, selection_line);
@@ -535,7 +543,6 @@ impl TextSegmentPanel {
     ) -> StripRequest {
         let s = metrics(ui).s;
         let rect = ui.max_rect();
-        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.ink));
         let inner = rect.shrink2(vec2(12.0 * s, 0.0));
         let mut row = ui.new_child(
             UiBuilder::new().max_rect(inner).id_salt("listing-strip-row").layout(Layout::left_to_right(Align::Center)),
@@ -588,47 +595,27 @@ impl TextSegmentPanel {
             }
         });
 
+        // Follow PC, Go to PC and the go-to box; on a second row of the strip
+        // when they do not fit next to the chips (narrow windows, large text).
+        let mut extra = 0.0;
         if live {
-            let follow = checkbox16(&mut row, &mut self.follow_pc, "Follow PC").on_hover_text(
-                "Keep the next instruction to execute (the PC row) scrolled into view while you step or run.",
-            );
-            if follow.changed() && self.follow_pc {
-                self.last_pc = None;
-            }
-            if small_button(&mut row, "Go to PC", true)
-                .on_hover_text("Scroll to the next instruction to execute.")
-                .clicked()
-            {
-                request.jump_to_pc = true;
-            }
-            let state =
-                if self.note.as_ref().is_some_and(|n| n.error) { FieldState::Error } else { FieldState::Normal };
-            let width = crate::wb::metrics::text_w(&row, 100.0, false);
-            let edit = text_field(
-                &mut row,
-                Field {
-                    text: &mut self.goto_input,
-                    id_salt: egui::Id::new("text_segment_goto"),
-                    width: Some(width),
-                    hint: "address or label",
-                    state,
-                    role: TypeRole::Ui,
-                },
-            )
-            .on_hover_text(
-                "Jump to an instruction: type an address such as 0x00400010 (or just 400010) \
-                 or a label such as main, then press Enter.",
-            );
-            if edit.changed() {
-                self.note = None;
-            }
-            if edit.lost_focus() && row.input(|i| i.key_pressed(egui::Key::Enter)) {
-                match model::resolve_address(&self.goto_input, program) {
-                    Ok(addr) => request.goto = Some(addr),
-                    Err(message) => self.note = Some(Note { error: true, text: message }),
-                }
+            let gap = row.spacing().item_spacing.x;
+            if row.cursor().left() + self.live_controls_width(&row) <= inner.right() {
+                self.live_controls(&mut row, program, &mut request);
+            } else {
+                extra = rect.height();
+                let second = Rect::from_min_size(pos2(inner.left(), rect.bottom()), vec2(inner.width(), extra));
+                let mut row2 = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(second)
+                        .id_salt("listing-strip-row2")
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                row2.spacing_mut().item_spacing.x = gap;
+                self.live_controls(&mut row2, program, &mut request);
             }
         }
+        ui.painter().hline(rect.x_range(), rect.bottom() + extra - 0.5, Stroke::new(1.0, p.ink));
 
         // The hint on the right, only when it fits.
         let hint = text::glyph_text(&row, TypeRole::Ui, STRIP_HINT, p.muted, TextWrapping::no_max_width());
@@ -640,7 +627,59 @@ impl TextSegmentPanel {
                 p.muted,
             );
         }
+        request.extra_height = extra;
         request
+    }
+
+    /// The width Follow PC, Go to PC and the go-to box take, with the gaps before them.
+    fn live_controls_width(&self, ui: &Ui) -> f32 {
+        let s = metrics(ui).s;
+        let gap = ui.spacing().item_spacing.x;
+        let follow =
+            text::glyph_text(ui, TypeRole::Body, "Follow PC", Color32::PLACEHOLDER, TextWrapping::no_max_width());
+        let follow_w = 16.0 * s + 8.0 * s + follow.size().x;
+        let go_w = WbButton::new("Go to PC").kind(ButtonKind::Secondary).size(ButtonSize::Mini).measure(ui);
+        let box_w = crate::wb::metrics::text_w(ui, 100.0, false);
+        follow_w + go_w + box_w + 3.0 * gap
+    }
+
+    /// Follow PC, Go to PC and the go-to box (WA §5.3.1), shown while the program runs.
+    fn live_controls(&mut self, row: &mut Ui, program: Option<&Program>, request: &mut StripRequest) {
+        let follow = checkbox16(row, &mut self.follow_pc, "Follow PC").on_hover_text(
+            "Keep the next instruction to execute (the PC row) scrolled into view while you step or run.",
+        );
+        if follow.changed() && self.follow_pc {
+            self.last_pc = None;
+        }
+        if small_button(row, "Go to PC", true).on_hover_text("Scroll to the next instruction to execute.").clicked() {
+            request.jump_to_pc = true;
+        }
+        let state = if self.note.as_ref().is_some_and(|n| n.error) { FieldState::Error } else { FieldState::Normal };
+        let width = crate::wb::metrics::text_w(row, 100.0, false);
+        let edit = text_field(
+            row,
+            Field {
+                text: &mut self.goto_input,
+                id_salt: egui::Id::new("text_segment_goto"),
+                width: Some(width),
+                hint: "address or label",
+                state,
+                role: TypeRole::Ui,
+            },
+        )
+        .on_hover_text(
+            "Jump to an instruction: type an address such as 0x00400010 (or just 400010) \
+             or a label such as main, then press Enter.",
+        );
+        if edit.changed() {
+            self.note = None;
+        }
+        if edit.lost_focus() && row.input(|i| i.key_pressed(egui::Key::Enter)) {
+            match model::resolve_address(&self.goto_input, program) {
+                Ok(addr) => request.goto = Some(addr),
+                Err(message) => self.note = Some(Note { error: true, text: message }),
+            }
+        }
     }
 
     /// Scroll to the PC, or explain why there is none.
@@ -939,9 +978,30 @@ fn stale_text(doc: &Document, build: Option<&BuildReport>) -> String {
 pub fn edited_lines(lines: &[u32]) -> String {
     match lines {
         [] => String::new(),
-        [a] => format!(" (line {a})"),
-        [a, b] => format!(" (lines {a} and {b})"),
-        [a, b, rest @ ..] => format!(" (lines {a}, {b} and {} more)", rest.len()),
+        [a] => format!(" (line {})", line_no(*a)),
+        [a, b] => format!(" (lines {} and {})", line_no(*a), line_no(*b)),
+        [a, b, rest @ ..] => format!(
+            " (lines {}, {} and {} more)",
+            line_no(*a),
+            line_no(*b),
+            crate::run_loop::group_thousands(rest.len() as u64)
+        ),
+    }
+}
+
+/// A line number as the Listing's texts show it: `1,031` (PLAN §0 rule 6).
+pub fn line_no(line: u32) -> String {
+    crate::run_loop::group_thousands(u64::from(line))
+}
+
+/// A source location in running text: `1,031`, or `macros.asm:12` for an
+/// included file ([`model::loc_text`] with the line grouped; the narrow LINE
+/// column keeps the plain form).
+fn loc_label(program: &Program, loc: SourceLoc) -> String {
+    match program.files.get(usize::from(loc.file)) {
+        _ if loc.file == 0 => line_no(loc.line),
+        Some(f) if !f.name.is_empty() => format!("{}:{}", f.name, line_no(loc.line)),
+        _ => format!("file {}:{}", loc.file, line_no(loc.line)),
     }
 }
 
@@ -1069,7 +1129,7 @@ fn warnings_strip(ui: &mut Ui, warnings: usize, line: Option<u32>, p: &Palette) 
     let width = ui.available_width();
     let title_text = format!("Assembled with {}.", header::counted(warnings, "warning", "warnings"));
     let detail = match line {
-        Some(l) => format!("They don’t block Run — but check line {l} first."),
+        Some(l) => format!("They don’t block Run — but check line {} first.", line_no(l)),
         None => "They don’t block Run.".to_string(),
     };
     let review = BannerButton::new(ui, "Review in Report");
@@ -1225,7 +1285,7 @@ pub fn footer_texts(f: &FooterInputs) -> (Vec<String>, String) {
     let range = |(a, b): (u32, u32)| format!("{}–{}", hex32(a), hex32(b));
     let selection = |encoding: bool| match (f.selected, encoding) {
         (Some((addr, _)), true) => format!("selected: {} → Encoding tab", hex32(addr)),
-        (Some((addr, Some(loc))), false) => format!("selected: {} → line {}", hex32(addr), loc.line),
+        (Some((addr, Some(loc))), false) => format!("selected: {} → line {}", hex32(addr), line_no(loc.line)),
         (Some((addr, None)), false) => format!("selected: {}", hex32(addr)),
         (None, true) => "select a row to see its encoding".to_string(),
         (None, false) => String::new(),
@@ -1278,7 +1338,7 @@ pub fn footer_texts(f: &FooterInputs) -> (Vec<String>, String) {
                 }
                 FooterKind::Warnings { count: n, lines } => {
                     left.push(words);
-                    let mut shown: Vec<String> = lines.iter().take(6).map(u32::to_string).collect();
+                    let mut shown: Vec<String> = lines.iter().take(6).map(|&l| line_no(l)).collect();
                     if lines.len() > 6 {
                         shown.push("…".into());
                     }
@@ -1542,6 +1602,9 @@ impl TextSegmentPanel {
             }
         });
         let mut rows_ui = ui.new_child(UiBuilder::new().max_rect(rows_rect).id_salt(("listing-rows", v.segment as u8)));
+        // The scroll area clips its content a few points outside its rect
+        // (`clip_rect_margin`): keep a row scrolled half out of view off the header.
+        rows_ui.set_clip_rect(rows_rect.intersect(ui.clip_rect()));
         let mut area =
             egui::ScrollArea::vertical().id_salt(("listing-scroll", v.segment as u8)).auto_shrink([false, false]);
         if let Some(offset) = target {
@@ -1609,9 +1672,10 @@ fn paint_gutter(ui: &Ui, gutter: Rect, addr: u32, v: &TableView, hovered: bool, 
         icons::paint(painter, Rect::from_center_size(center, vec2(10.0, 10.0) * s), Icon::Triangle, color);
     }
     if is_pc {
-        let x = gutter.right() - 6.0 * s;
+        // Right of the dot, clear of the address text.
+        let x = gutter.right() - 9.0 * s;
         let h = 4.5 * s;
-        let pts = vec![pos2(x - 1.0 * s, center.y - h), pos2(x + 5.0 * s, center.y), pos2(x - 1.0 * s, center.y + h)];
+        let pts = vec![pos2(x, center.y - h), pos2(x + 6.0 * s, center.y), pos2(x, center.y + h)];
         let color = p.cur_ink.unwrap_or(p.cur_bar);
         painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
     }
@@ -1832,8 +1896,7 @@ fn code_menu(
             MenuItem::new("Run to here").enabled(v.can_run).tooltip(RUN_TO_TIP).disabled_tooltip(RUN_TO_OFF),
             RowEvent::RunTo(addr),
         );
-        let loc = model::loc_text(v.program, entry.loc);
-        let goto = format!("Go to source line {loc}");
+        let goto = format!("Go to source line {}", loc_label(v.program, entry.loc));
         item(ui, MenuItem::new(&goto), RowEvent::GotoSource(entry.loc));
         item(ui, MenuItem::new("Show in Memory"), RowEvent::ShowInMemory(addr));
         if let Some(ins) = instr {
@@ -1921,7 +1984,7 @@ fn data_row(ui: &mut Ui, v: &TableView, cols: &Columns, rect: Rect, index: usize
                 ui.close();
             }
         };
-        let goto = format!("Go to source line {}", model::loc_text(v.program, loc));
+        let goto = format!("Go to source line {}", loc_label(v.program, loc));
         item(ui, MenuItem::new(&goto), RowEvent::GotoSource(loc));
         item(ui, MenuItem::new("Show in Memory"), RowEvent::ShowInMemory(addr));
         item(ui, MenuItem::new("Copy address").rule_above(true), RowEvent::Copy(hex32(addr)));

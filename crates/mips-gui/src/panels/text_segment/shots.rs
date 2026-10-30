@@ -183,8 +183,22 @@ fn shots_a_listing_views() {
         .frames(3);
         shot.save(out_dir("a_listing").join(format!("assemble_running_{name}.png")));
     }
-    // The narrow window (1024 px).
+    // The narrow window (1024 px), before and while the program runs (the
+    // strip's live controls must still fit).
     let mut shot = assembled(ThemeChoice::Light, 1024.0);
     shot.frames(2);
     shot.save(out_dir("a_listing").join("assemble_1024_light.png"));
+    let mut shot = assembled(ThemeChoice::Light, 1024.0);
+    for _ in 0..12 {
+        shot.key(Key::F7, Modifiers::NONE);
+    }
+    shot.app(|app| app.workbench.switch(crate::workbench::Stage::Assemble)).frames(3);
+    shot.save(out_dir("a_listing").join("assemble_running_1024_light.png"));
+    // The 960 px minimum window, running.
+    let mut shot = assembled(ThemeChoice::Light, 960.0);
+    for _ in 0..12 {
+        shot.key(Key::F7, Modifiers::NONE);
+    }
+    shot.app(|app| app.workbench.switch(crate::workbench::Stage::Assemble)).frames(3);
+    shot.save(out_dir("a_listing").join("assemble_running_960_light.png"));
 }

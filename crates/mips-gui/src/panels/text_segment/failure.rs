@@ -9,6 +9,7 @@
 //! bottom row with Go to first error in Write. [`FailureModel`] is pure;
 //! [`show`] draws it and returns what the user clicked.
 
+use super::line_no;
 use crate::build_report::{BuildReport, ErrorAction, ErrorKind, QuickFix};
 use crate::header;
 use crate::panels::editor::ops::diagnostic_span;
@@ -117,9 +118,9 @@ impl FailureModel {
             };
             let file_name = |file: u16| build.files.get(usize::from(file)).map(|f| f.name.clone()).unwrap_or_default();
             let place = if d.loc.file == 0 {
-                format!("line {}", d.loc.line)
+                format!("line {}", line_no(d.loc.line))
             } else {
-                format!("{}:{}", file_name(d.loc.file), d.loc.line)
+                format!("{}:{}", file_name(d.loc.file), line_no(d.loc.line))
             };
             let chip = match &entry.action {
                 ErrorAction::Fix(fix) => format!("Fix: use {}", fix.replacement),
@@ -280,6 +281,8 @@ pub fn show(ui: &mut Ui, model: &FailureModel, fixable: &[bool]) -> Vec<FailureE
 
     let mut scroll_ui =
         ui.new_child(UiBuilder::new().max_rect(body).id_salt("listing-failure").layout(Layout::top_down(Align::Min)));
+    // Keep scrolled cards off the strip above (the scroll area clips a few points outside its rect).
+    scroll_ui.set_clip_rect(body.intersect(ui.clip_rect()));
     egui::ScrollArea::vertical().id_salt("listing-failure-scroll").auto_shrink([false, false]).show(
         &mut scroll_ui,
         |ui| {
@@ -471,7 +474,7 @@ fn code_block(ui: &Ui, card: &Card, src: &str, p: &Palette) -> CodeBlock {
     let bold = code_format(ui, Weight::Bold, p.error);
     let line_h = plain.line_height.unwrap_or(plain.font_id.size * 1.4);
     let space_w = ctx.fonts_mut(|f| f.glyph_width(&plain.font_id, ' '));
-    let number = text::layout_glyphs(ctx, &[(&card.loc.line.to_string(), plain.clone())], TextWrapping::no_max_width());
+    let number = text::layout_glyphs(ctx, &[(&line_no(card.loc.line), plain.clone())], TextWrapping::no_max_width());
     let source = text::layout_glyphs(ctx, &[(src, plain.clone())], TextWrapping::no_max_width());
     let carets = "^".repeat(card.caret.len().max(1));
     let tail = card.hint.as_ref().map(|h| format!("{carets} {h}")).unwrap_or(carets);
