@@ -158,7 +158,7 @@ impl ReferenceBrowser {
 
         // A third of the tab by default (the user can drag the divider).
         let nav_width = (ui.available_width() * 0.35).clamp(150.0, 260.0);
-        egui::Panel::left("reference_nav")
+        egui::Panel::left(ui.id().with("reference_nav"))
             .resizable(true)
             .default_size(nav_width)
             .min_size(120.0)

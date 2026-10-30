@@ -151,7 +151,7 @@ fn navigation_actions_focus_the_right_tab_and_fill_nav() {
     act(&mut h, Action::Focus(Tab::Inspector));
     assert!(h.app.workbench.is_active(Tab::Inspector));
     act(&mut h, Action::ShowInText(0x0040_0004));
-    assert!(h.app.workbench.is_active(Tab::TextSegment));
+    assert!(h.app.workbench.is_active(Tab::Code));
     assert_eq!(h.app.nav.text_addr, Some(0x0040_0004));
     act(&mut h, Action::ShowInMemory(0x1001_0000));
     assert!(h.app.workbench.is_active(Tab::Memory));

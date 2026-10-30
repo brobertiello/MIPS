@@ -20,6 +20,7 @@ fn contract_windows_tabs_and_stages_render() {
     h.frames(2);
     assert!(!h.app.shell.windows.export_sheet.open);
     for &tab in &Tab::ALL[12..] {
+        h.app.actions.push(Action::SwitchStage(tab.stage()));
         h.app.actions.push(Action::Focus(tab));
         h.frames(2);
         assert!(h.app.workbench.is_active(tab), "{tab:?}");
