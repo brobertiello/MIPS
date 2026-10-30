@@ -7,8 +7,6 @@
 pub mod model;
 #[cfg(test)]
 pub mod test_support;
-#[cfg(test)]
-pub mod theme_audit;
 
 use self::model::{GotoTarget, Row, RowModel, Section, SourceKind};
 use super::{Action, PanelCtx, RefTarget, Tab};

@@ -30,7 +30,10 @@ pub mod shortcuts;
 pub mod statistics;
 pub mod status_bar;
 pub mod theme;
+#[cfg(test)]
+pub mod theme_audit;
 pub mod toolbar;
+pub mod workbench;
 
 /// Open the main window and run the application until it is closed.
 pub fn run() -> eframe::Result {

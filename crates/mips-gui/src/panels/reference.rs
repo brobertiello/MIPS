@@ -6,6 +6,7 @@
 //! pages by setting `nav.reference` (see [`RefTarget`]), which this panel
 //! consumes. Back/Forward retrace the pages visited.
 
+pub mod dock;
 pub mod highlight;
 pub mod index;
 pub mod isa_info;
@@ -14,6 +15,8 @@ pub mod pages;
 #[cfg(test)]
 pub mod test_support;
 pub mod widgets;
+
+pub use dock::ReferenceDock;
 
 use super::{PanelCtx, RefTarget};
 use crate::theme::{Palette, palette};
@@ -28,8 +31,8 @@ const HISTORY_LIMIT: usize = 100;
 /// entry (long enough for a collapsing header to finish opening).
 const REVEAL_FRAMES: u8 = 12;
 
-/// The reference tab.
-pub struct ReferencePanel {
+/// The reference browser: navigation pane, search and pages.
+pub struct ReferenceBrowser {
     /// Built on first use (it only depends on static data).
     index: Option<RefIndex>,
     state: BrowserState,
@@ -130,13 +133,13 @@ impl BrowserState {
     }
 }
 
-impl Default for ReferencePanel {
+impl Default for ReferenceBrowser {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl ReferencePanel {
+impl ReferenceBrowser {
     /// A browser on the home page (the index is built on first draw).
     pub fn new() -> Self {
         Self { index: None, state: BrowserState::default() }
@@ -389,14 +392,14 @@ mod tests {
     use mips_core::isa::Op;
     use mips_core::{IoRequest, Status};
 
-    fn draw(p: &mut ReferencePanel) -> impl FnMut(&mut Ui, &mut PanelCtx) + '_ {
+    fn draw(p: &mut ReferenceBrowser) -> impl FnMut(&mut Ui, &mut PanelCtx) + '_ {
         move |ui, cx| p.ui(ui, cx)
     }
 
     #[test]
     fn every_page_renders() {
         let mut h = Harness::new();
-        let mut p = ReferencePanel::new();
+        let mut p = ReferenceBrowser::new();
         h.frames(1, draw(&mut p));
         let mut pages: Vec<Page> = p.index.as_ref().unwrap().entries.iter().map(|e| e.page.clone()).collect();
         // Plus pages that have no list entry.
@@ -420,7 +423,7 @@ mod tests {
     #[test]
     fn navigation_requests_are_consumed() {
         let mut h = Harness::new();
-        let mut p = ReferencePanel::new();
+        let mut p = ReferenceBrowser::new();
         h.nav.reference = Some(RefTarget::Instruction(Op::Lw));
         h.frames(1, draw(&mut p));
         assert!(h.nav.reference.is_none());
@@ -453,7 +456,7 @@ mod tests {
     #[test]
     fn a_search_request_for_a_loose_word_lists_matches_without_jumping() {
         let mut h = Harness::new();
-        let mut p = ReferencePanel::new();
+        let mut p = ReferenceBrowser::new();
         h.nav.reference = Some(RefTarget::Instruction(Op::Lw));
         h.frames(1, draw(&mut p));
         // "main" only occurs in descriptions (the div page mentions "remainder").
@@ -468,7 +471,7 @@ mod tests {
     #[test]
     fn typing_a_search_and_pressing_enter_opens_the_best_match() {
         let mut h = Harness::new();
-        let mut p = ReferencePanel::new();
+        let mut p = ReferenceBrowser::new();
         h.frames(1, draw(&mut p));
         // Focus the search box through the panel's own request.
         p.state.focus_search = true;
@@ -485,7 +488,7 @@ mod tests {
     }
 
     /// Draw `page` in a tall window and return the painted text.
-    fn page_text(h: &mut Harness, p: &mut ReferencePanel, page: Page) -> String {
+    fn page_text(h: &mut Harness, p: &mut ReferenceBrowser, page: Page) -> String {
         h.screen = egui::vec2(1000.0, 4000.0);
         p.state.go(page, false);
         h.frames(2, draw(p));
@@ -495,7 +498,7 @@ mod tests {
     #[test]
     fn pages_show_the_real_docs() {
         let mut h = Harness::new();
-        let mut p = ReferencePanel::new();
+        let mut p = ReferenceBrowser::new();
         // Instruction pages link to the notation explainer.
         let notation = mips_core::docs::topic("reference-notation").expect("topic exists");
         let text = page_text(&mut h, &mut p, Page::Instruction(Op::Add));
@@ -514,7 +517,7 @@ mod tests {
     #[test]
     fn register_targets_resolve_with_or_without_dollar() {
         let mut h = Harness::new();
-        let mut p = ReferencePanel::new();
+        let mut p = ReferenceBrowser::new();
         for (target, expected) in [
             ("pc", "pc"),
             ("$hi", "hi"),

@@ -1,0 +1,333 @@
+//! Documents and files: new, open, save, save as, examples, recent files, session restore,
+//! loading a program, the close request and dropped files.
+
+use super::MipsApp;
+use crate::dialogs::{PendingOp, PromptChoice};
+use crate::docking;
+use crate::document::{Document, UNTITLED};
+use crate::examples::{EXAMPLES, default_program};
+use crate::files::{self, LineEnding};
+use crate::panels::{Action, LogKind, Tab};
+use crate::persist::Session;
+use crate::status_bar::NoteKind;
+use crate::theme::palette_ctx;
+use eframe::egui::{self, Id, LayerId};
+use mips_core::Status;
+use std::path::{Path, PathBuf};
+
+/// File-dialog filter for assembly sources.
+const ASM_FILTER: (&str, &[&str]) = (files::ASM_FILTER_NAME, &files::ASM_EXTENSIONS);
+
+impl MipsApp {
+    pub(in crate::app) fn restore_session(&mut self, session: Option<Session>) {
+        let Some(s) = session else {
+            self.load_default_program();
+            self.log.push(LogKind::Info, "Welcome! Press F3 to assemble the program in the editor, then F5 to run it.");
+            return;
+        };
+        self.shell.line_ending = s.line_ending;
+        // Breakpoints come back on their lines after the first assemble.
+        let restored_bps = s.breakpoints.clone();
+        let session_file = s.file.clone();
+        if let Some(text) = s.text {
+            let name = s
+                .file
+                .as_deref()
+                .map(files::display_name)
+                .or_else(|| s.example_name.clone())
+                .unwrap_or_else(|| UNTITLED.to_string());
+            self.doc = Document::new(text, s.file);
+            self.doc.dirty = s.dirty;
+            self.shell.example_name = s.example_name;
+            if s.dirty {
+                self.log.push(LogKind::Info, format!("Restored your unsaved changes to {name} from the last session."));
+            }
+        } else if let Some(path) = s.file {
+            match files::read_source(&path) {
+                Ok(src) => {
+                    let name = files::display_name(&path);
+                    let warning = src.open_warning(&name);
+                    self.doc = Document::new(src.text, Some(path.clone()));
+                    self.shell.line_ending = src.line_ending;
+                    self.log.push(LogKind::Info, format!("Reopened {name}."));
+                    if let Some(warning) = warning {
+                        self.log.push(LogKind::Warning, warning);
+                    }
+                }
+                Err(e) => {
+                    self.log.push(
+                        LogKind::Warning,
+                        format!("Could not reopen {}: {}.", path.display(), files::describe_io_error(&e)),
+                    );
+                    self.load_default_program();
+                }
+            }
+        } else {
+            self.load_default_program();
+        }
+        // (Not when the file could not be reopened and the default program came instead.)
+        self.shell.bp_lines = if self.doc.path != session_file {
+            Vec::new()
+        } else if !restored_bps.is_empty() {
+            restored_bps
+        } else {
+            self.doc.path.as_deref().map(|p| self.shell.bp_store.get(p)).unwrap_or_default()
+        };
+        self.shell.bp_addrs.clear();
+    }
+
+    pub(in crate::app) fn load_default_program(&mut self) {
+        let source = default_program();
+        self.doc = Document::new(source.to_string(), None);
+        self.shell.example_name = EXAMPLES.iter().find(|e| e.source == source).map(|e| e.file_name.to_string());
+        self.shell.line_ending = LineEnding::default();
+    }
+
+    pub(in crate::app) fn line_ending_for_new_files() -> LineEnding {
+        if cfg!(windows) { LineEnding::CrLf } else { LineEnding::Lf }
+    }
+
+    /// Replace the document, forgetting the loaded program. Its breakpoints
+    /// are remembered for its file, and the new file's remembered ones come
+    /// back (on their lines) once it is assembled.
+    pub(in crate::app) fn replace_document(&mut self, doc: Document, example: Option<String>, line_ending: LineEnding) {
+        self.stop_running();
+        self.remember_breakpoints();
+        self.doc = doc;
+        self.shell.example_name = example;
+        self.shell.line_ending = line_ending;
+        self.shell.file_names.clear();
+        self.shell.source_files.clear();
+        self.shell.windows.include_viewer.open = false;
+        self.shell.windows.include_viewer.reload();
+        self.machine.breakpoints.clear();
+        self.shell.bp_addrs.clear();
+        self.shell.bp_lines = self.doc.path.as_deref().map(|p| self.shell.bp_store.get(p)).unwrap_or_default();
+        if self.machine.status != Status::Idle {
+            self.machine.unload();
+        }
+        self.after_load();
+        docking::focus(&mut self.dock, Tab::Editor);
+    }
+
+    pub(in crate::app) fn new_document(&mut self, ctx: &egui::Context) {
+        let doc = Document::new(files::NEW_FILE_TEMPLATE.to_string(), None);
+        self.replace_document(doc, None, Self::line_ending_for_new_files());
+        self.log
+            .push(LogKind::Info, "Created a new program. Write your code below 'main:', then press F3 to assemble.");
+        self.note(ctx, NoteKind::Info, "New file");
+    }
+
+    pub(in crate::app) fn open_path(&mut self, ctx: &egui::Context, path: PathBuf) {
+        match files::read_source(&path) {
+            Ok(src) => {
+                let lines = src.text.lines().count();
+                let name = files::display_name(&path);
+                let warning = src.open_warning(&name);
+                let doc = Document::new(src.text, Some(path.clone()));
+                self.replace_document(doc, None, src.line_ending);
+                self.settings.add_recent(path.clone());
+                self.log.push(LogKind::Info, format!("Opened {name} ({lines} lines). Press F3 to assemble it."));
+                if let Some(warning) = warning {
+                    self.log.push(LogKind::Warning, warning);
+                }
+                self.note(ctx, NoteKind::Success, format!("Opened {name}"));
+            }
+            Err(e) => {
+                let why = files::describe_io_error(&e);
+                self.log.push(LogKind::Error, format!("Could not open {}: {why}.", path.display()));
+                self.note(ctx, NoteKind::Error, format!("Could not open {}", files::display_name(&path)));
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    self.settings.recent_files.retain(|p| p != &path);
+                }
+            }
+        }
+    }
+
+    pub(in crate::app) fn open_example(&mut self, ctx: &egui::Context, index: usize) {
+        let Some(ex) = EXAMPLES.get(index) else {
+            self.note(ctx, NoteKind::Error, "That example does not exist.");
+            return;
+        };
+        let doc = Document::new(ex.source.to_string(), None);
+        self.replace_document(doc, Some(ex.file_name.to_string()), Self::line_ending_for_new_files());
+        self.log.push(
+            LogKind::Info,
+            format!("Opened the example \"{}\": {} Press F3 to assemble it and F5 to run.", ex.title, ex.description),
+        );
+        self.note(ctx, NoteKind::Success, format!("Example: {}", ex.title));
+    }
+
+    /// A file dialog over the main window, starting in the document's folder,
+    /// with `filter` as the default file type.
+    pub(in crate::app) fn file_dialog(&self, frame: &eframe::Frame, filter: (&str, &[&str])) -> rfd::FileDialog {
+        let mut dialog =
+            rfd::FileDialog::new().add_filter(filter.0, filter.1).add_filter("All files", &["*"]).set_parent(frame);
+        let dir = self
+            .doc
+            .dir()
+            .or_else(|| self.settings.recent_files.first().and_then(|p| p.parent()).map(Path::to_path_buf));
+        if let Some(dir) = dir.filter(|d| d.is_dir()) {
+            dialog = dialog.set_directory(dir);
+        }
+        dialog
+    }
+
+    /// Ask for the operation; prompts first when the document has unsaved changes.
+    pub(in crate::app) fn request_file_op(&mut self, ctx: &egui::Context, frame: &eframe::Frame, op: PendingOp) {
+        let op = match op {
+            // Choose the file before asking about unsaved changes, so cancelling the
+            // dialog never prompts.
+            PendingOp::Open => {
+                let Some(path) = self.file_dialog(frame, ASM_FILTER).set_title("Open").pick_file() else { return };
+                PendingOp::OpenPath(path)
+            }
+            other => other,
+        };
+        if self.doc.dirty {
+            self.shell.windows.pending = Some(op);
+        } else {
+            self.perform_file_op(ctx, frame, op);
+        }
+    }
+
+    pub(in crate::app) fn perform_file_op(&mut self, ctx: &egui::Context, frame: &eframe::Frame, op: PendingOp) {
+        match op {
+            PendingOp::New => self.new_document(ctx),
+            PendingOp::Open => self.request_file_op(ctx, frame, PendingOp::Open),
+            PendingOp::OpenPath(path) => self.open_path(ctx, path),
+            PendingOp::OpenExample(i) => self.open_example(ctx, i),
+            PendingOp::Exit => {
+                self.shell.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    pub(in crate::app) fn resolve_prompt(&mut self, ctx: &egui::Context, frame: &eframe::Frame, choice: PromptChoice) {
+        let Some(op) = self.shell.windows.pending.take() else { return };
+        match choice {
+            PromptChoice::Save => {
+                if self.save(ctx, frame) {
+                    self.perform_file_op(ctx, frame, op);
+                }
+            }
+            PromptChoice::Discard => {
+                if op == PendingOp::Exit {
+                    self.shell.discard_draft = true;
+                }
+                self.perform_file_op(ctx, frame, op);
+            }
+            PromptChoice::Cancel => {}
+        }
+    }
+
+    pub(in crate::app) fn write_document(&mut self, ctx: &egui::Context, path: &Path) -> bool {
+        match files::write_source(path, &self.doc.text, self.shell.line_ending) {
+            Ok(()) => {
+                self.doc.dirty = false;
+                self.settings.add_recent(path.to_path_buf());
+                let name = files::display_name(path);
+                self.log.push(LogKind::Success, format!("Saved {name}."));
+                self.note(ctx, NoteKind::Success, format!("Saved {name}"));
+                true
+            }
+            Err(e) => {
+                self.log.push(
+                    LogKind::Error,
+                    format!("Could not save {}: {}.", path.display(), files::describe_io_error(&e)),
+                );
+                self.note(ctx, NoteKind::Error, "Save failed - see Messages");
+                docking::focus(&mut self.dock, Tab::Messages);
+                false
+            }
+        }
+    }
+
+    /// Save to the document's file (asking for a name if it has none). Returns true if saved.
+    pub(in crate::app) fn save(&mut self, ctx: &egui::Context, frame: &eframe::Frame) -> bool {
+        match self.doc.path.clone() {
+            Some(path) => self.write_document(ctx, &path),
+            None => self.save_as(ctx, frame),
+        }
+    }
+
+    /// Save under a new name. Returns true if saved.
+    pub(in crate::app) fn save_as(&mut self, ctx: &egui::Context, frame: &eframe::Frame) -> bool {
+        let Some(path) =
+            self.file_dialog(frame, ASM_FILTER).set_title("Save As").set_file_name(self.display_name()).save_file()
+        else {
+            return false;
+        };
+        let path = files::with_default_extension(path, "asm");
+        if !self.write_document(ctx, &path) {
+            return false;
+        }
+        let dir_changed = self.doc.dir().as_deref() != path.parent();
+        self.doc.path = Some(path);
+        self.shell.example_name = None;
+        if dir_changed && self.machine.status != Status::Idle {
+            // File syscalls resolve relative paths against the source's directory.
+            let mut config = self.machine.config.clone();
+            config.working_dir = self.doc.dir();
+            self.machine.set_config(config);
+        }
+        true
+    }
+
+    /// Reset shell run state after a program was loaded, reset or unloaded.
+    pub(in crate::app) fn after_load(&mut self) {
+        self.shell.runner.clear();
+        self.run.running = false;
+        self.run.prev_cpu = self.machine.cpu;
+        self.run.recent_writes.clear();
+        self.run.last_burst = 0;
+        self.shell.windows.syscall_dialog.reset();
+        self.shell.halt_reported = false;
+        self.shell.was_waiting = false;
+        self.shell.last_stop_file = None;
+        // What the program received in $a0/$a1 (Settings › Program arguments).
+        self.shell.loaded_args =
+            (self.machine.status != Status::Idle).then(|| self.machine.config.program_args.clone());
+        // Events from the previous program are no longer relevant.
+        self.machine.events.clear();
+    }
+
+    pub(in crate::app) fn handle_close_request(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.viewport().close_requested()) || self.shell.allow_close {
+            return;
+        }
+        if self.doc.dirty {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.shell.windows.pending = Some(PendingOp::Exit);
+        }
+    }
+
+    pub(in crate::app) fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        if dropped.is_empty() {
+            return;
+        }
+        let path = dropped.iter().find(|p| files::is_asm_path(p)).or_else(|| dropped.first()).cloned();
+        if let Some(path) = path {
+            self.actions.push(Action::OpenPath(path));
+        }
+    }
+
+    pub(in crate::app) fn paint_drop_hint(&self, ctx: &egui::Context) {
+        if ctx.input(|i| i.raw.hovered_files.is_empty()) {
+            return;
+        }
+        let p = palette_ctx(ctx);
+        let rect = ctx.content_rect();
+        let painter = ctx.layer_painter(LayerId::new(egui::Order::Foreground, Id::new("mips-drop-hint")));
+        painter.rect_filled(rect, 0.0, ctx.global_style().visuals.extreme_bg_color.gamma_multiply(0.85));
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Drop an assembly file to open it",
+            egui::FontId::proportional(24.0),
+            p.info,
+        );
+    }
+}

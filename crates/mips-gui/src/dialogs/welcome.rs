@@ -1,0 +1,114 @@
+//! The Welcome window shown on first run.
+
+use crate::theme::palette;
+use eframe::egui::{self, Id, RichText};
+
+/// What the user picked in the welcome window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WelcomeChoice {
+    GettingStarted,
+    OpenExample(usize),
+    Reference,
+}
+
+/// Quick-start tips shown on first run.
+pub const WELCOME_TIPS: [(&str, &str); 6] = [
+    ("Write or open a program.", "File › Examples has ready-made programs, each explaining what it teaches."),
+    (
+        "Assemble with F3.",
+        "Your code becomes machine code in the Text Segment. Errors appear in Messages: click one to jump to the line.",
+    ),
+    (
+        "Run with F5 or step with F7.",
+        "Watch the Registers (changed values are highlighted), Memory and the Console as each instruction \
+         executes. F10 steps over a function call, F11 steps out of the current function.",
+    ),
+    ("Step back with F8.", "Undo instructions one at a time, so you can experiment freely."),
+    ("Set breakpoints.", "Click next to a line number in the editor, or press F9, to make execution stop there."),
+    (
+        "Look things up.",
+        "The Reference tab explains every instruction, pseudo-instruction, directive and syscall; the \
+         Instruction Inspector shows how an instruction is encoded in binary.",
+    ),
+];
+
+/// Hover text of the welcome window's "show on startup" checkbox, naming the
+/// Help menu item exactly.
+pub fn reopen_hint() -> String {
+    format!("You can reopen it any time from Help › {}.", crate::menus::WELCOME_TIPS_LABEL)
+}
+
+/// The welcome window. `example` is the index of the example offered as a first program.
+pub fn welcome_window(
+    ctx: &egui::Context,
+    open: &mut bool,
+    show_on_startup: &mut bool,
+    example: Option<(usize, &str)>,
+) -> Option<WelcomeChoice> {
+    let mut choice = None;
+    let mut close = false;
+    egui::Window::new("Welcome to the MIPS Assembly Simulator")
+        .id(Id::new("mips-welcome"))
+        .open(open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(460.0)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .show(ctx, |ui| {
+            let p = palette(ui);
+            ui.label("Write MIPS32 assembly, then watch it execute one instruction at a time.");
+            ui.add_space(6.0);
+            for (i, (title, text)) in WELCOME_TIPS.iter().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("{}.", i + 1)).strong().color(p.info));
+                    ui.label(RichText::new(*title).strong());
+                    ui.label(*text);
+                });
+                ui.add_space(2.0);
+            }
+            ui.add_space(6.0);
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button("Getting started guide")
+                    .on_hover_text("Open the beginner's guide in the Reference tab.")
+                    .clicked()
+                {
+                    choice = Some(WelcomeChoice::GettingStarted);
+                    close = true;
+                }
+                if let Some((index, title)) = example
+                    && ui
+                        .button(format!("Open \"{title}\""))
+                        .on_hover_text("Load this example into the editor.")
+                        .clicked()
+                {
+                    choice = Some(WelcomeChoice::OpenExample(index));
+                    close = true;
+                }
+                if ui.button("Instruction reference").clicked() {
+                    choice = Some(WelcomeChoice::Reference);
+                    close = true;
+                }
+                if ui.button("Start coding").clicked() {
+                    close = true;
+                }
+            });
+            ui.add_space(4.0);
+            ui.checkbox(show_on_startup, "Show this window when the simulator starts").on_hover_text(reopen_hint());
+        });
+    if close {
+        *open = false;
+    }
+    choice
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reopen_hint_names_the_help_menu_item() {
+        assert_eq!(reopen_hint(), "You can reopen it any time from Help › Welcome tips.");
+    }
+}

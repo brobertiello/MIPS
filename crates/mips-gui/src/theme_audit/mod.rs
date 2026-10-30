@@ -3,7 +3,11 @@
 //! catches colours that do not come from `theme::palette` (hard-coded
 //! colours, or the dark palette used in the light theme).
 
-use super::test_support::{Harness, loaded_machine, sample_program};
+pub mod run;
+pub mod windows;
+pub mod write_assemble;
+
+use crate::panels::text_segment::test_support::{Harness, loaded_machine, sample_program};
 use crate::panels::{LogKind, PanelCtx, bitmap, console, editor, inspector, keyboard, memory, messages, pipeline};
 use crate::panels::{reference, registers, symbols, text_segment};
 use eframe::egui::{self, Color32};
@@ -100,7 +104,7 @@ fn audit(theme: egui::Theme) -> Vec<String> {
     check!("registers", registers::RegistersPanel::new(), "Floating point", "Coprocessor 0");
     check!("memory", memory::MemoryPanel::new());
     check!("pipeline", pipeline::PipelinePanel::new());
-    check!("reference", reference::ReferencePanel::new(), "Getting Started");
+    check!("reference", reference::ReferenceBrowser::new(), "Getting Started");
     check!("console", console::ConsolePanel::new());
     check!("bitmap", bitmap::BitmapPanel::new());
     check!("keyboard", keyboard::KeyboardPanel::new());

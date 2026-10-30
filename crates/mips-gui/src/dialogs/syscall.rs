@@ -1,17 +1,10 @@
-//! Modal dialogs and informational windows: syscall dialogs (50–59), the
-//! unsaved-changes prompt, Welcome, About and Keyboard shortcuts.
+//! The syscall dialogs (50–59): the modal for each dialog request, its title, Escape answer and input hints.
 
-use crate::shortcuts;
+use super::DIALOG_WIDTH;
 use crate::theme::palette;
 use eframe::egui::{self, Id, Key, Modifiers, RichText};
 use mips_core::syscalls;
 use mips_core::{ConfirmChoice, DialogResponse, IoRequest, MessageKind};
-use std::path::PathBuf;
-
-/// Width of dialog text before it wraps.
-const DIALOG_WIDTH: f32 = 420.0;
-
-// ------------------------------------------------------------------ syscall dialogs
 
 /// Title of the dialog for a request, naming the syscall that asked for it.
 pub fn dialog_title(req: &IoRequest) -> &'static str {
@@ -217,234 +210,10 @@ impl SyscallDialog {
     }
 }
 
-// ------------------------------------------------------------------ unsaved changes
-
-/// An operation waiting for the unsaved-changes prompt.
-#[derive(Clone, Debug, PartialEq)]
-pub enum PendingOp {
-    New,
-    /// Show the open-file dialog.
-    Open,
-    OpenPath(PathBuf),
-    OpenExample(usize),
-    Exit,
-}
-
-impl PendingOp {
-    /// "… before {verb}?"
-    pub fn verb(&self) -> &'static str {
-        match self {
-            PendingOp::New => "creating a new file",
-            PendingOp::Open | PendingOp::OpenPath(_) => "opening another file",
-            PendingOp::OpenExample(_) => "opening the example",
-            PendingOp::Exit => "quitting",
-        }
-    }
-}
-
-/// The user's answer to the unsaved-changes prompt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PromptChoice {
-    Save,
-    Discard,
-    Cancel,
-}
-
-/// Show the "save changes?" modal. Returns the choice once made.
-pub fn unsaved_prompt(ctx: &egui::Context, file_name: &str, op: &PendingOp) -> Option<PromptChoice> {
-    egui::Modal::new(Id::new("mips-unsaved-prompt"))
-        .show(ctx, |ui| {
-            ui.set_max_width(DIALOG_WIDTH);
-            ui.heading("Unsaved changes");
-            ui.add_space(4.0);
-            ui.label(format!("Do you want to save the changes to {file_name} before {}?", op.verb()));
-            ui.label(RichText::new("If you don't save, your changes will be lost.").weak());
-            ui.add_space(8.0);
-            let mut choice = None;
-            ui.horizontal(|ui| {
-                if ui.button(RichText::new("Save").strong()).clicked() {
-                    choice = Some(PromptChoice::Save);
-                }
-                if ui.button("Don't save").clicked() {
-                    choice = Some(PromptChoice::Discard);
-                }
-                if ui.button("Cancel").clicked() {
-                    choice = Some(PromptChoice::Cancel);
-                }
-            });
-            if choice.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-                choice = Some(PromptChoice::Cancel);
-            }
-            choice
-        })
-        .inner
-}
-
-// ------------------------------------------------------------------ information windows
-
-/// What the user picked in the welcome window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WelcomeChoice {
-    GettingStarted,
-    OpenExample(usize),
-    Reference,
-}
-
-/// Quick-start tips shown on first run.
-pub const WELCOME_TIPS: [(&str, &str); 6] = [
-    ("Write or open a program.", "File › Examples has ready-made programs, each explaining what it teaches."),
-    (
-        "Assemble with F3.",
-        "Your code becomes machine code in the Text Segment. Errors appear in Messages: click one to jump to the line.",
-    ),
-    (
-        "Run with F5 or step with F7.",
-        "Watch the Registers (changed values are highlighted), Memory and the Console as each instruction \
-         executes. F10 steps over a function call, F11 steps out of the current function.",
-    ),
-    ("Step back with F8.", "Undo instructions one at a time, so you can experiment freely."),
-    ("Set breakpoints.", "Click next to a line number in the editor, or press F9, to make execution stop there."),
-    (
-        "Look things up.",
-        "The Reference tab explains every instruction, pseudo-instruction, directive and syscall; the \
-         Instruction Inspector shows how an instruction is encoded in binary.",
-    ),
-];
-
-/// Hover text of the welcome window's "show on startup" checkbox, naming the
-/// Help menu item exactly.
-pub fn reopen_hint() -> String {
-    format!("You can reopen it any time from Help › {}.", crate::menus::WELCOME_TIPS_LABEL)
-}
-
-/// The welcome window. `example` is the index of the example offered as a first program.
-pub fn welcome_window(
-    ctx: &egui::Context,
-    open: &mut bool,
-    show_on_startup: &mut bool,
-    example: Option<(usize, &str)>,
-) -> Option<WelcomeChoice> {
-    let mut choice = None;
-    let mut close = false;
-    egui::Window::new("Welcome to the MIPS Assembly Simulator")
-        .id(Id::new("mips-welcome"))
-        .open(open)
-        .collapsible(false)
-        .resizable(false)
-        .default_width(460.0)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .show(ctx, |ui| {
-            let p = palette(ui);
-            ui.label("Write MIPS32 assembly, then watch it execute one instruction at a time.");
-            ui.add_space(6.0);
-            for (i, (title, text)) in WELCOME_TIPS.iter().enumerate() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!("{}.", i + 1)).strong().color(p.info));
-                    ui.label(RichText::new(*title).strong());
-                    ui.label(*text);
-                });
-                ui.add_space(2.0);
-            }
-            ui.add_space(6.0);
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .button("Getting started guide")
-                    .on_hover_text("Open the beginner's guide in the Reference tab.")
-                    .clicked()
-                {
-                    choice = Some(WelcomeChoice::GettingStarted);
-                    close = true;
-                }
-                if let Some((index, title)) = example
-                    && ui
-                        .button(format!("Open \"{title}\""))
-                        .on_hover_text("Load this example into the editor.")
-                        .clicked()
-                {
-                    choice = Some(WelcomeChoice::OpenExample(index));
-                    close = true;
-                }
-                if ui.button("Instruction reference").clicked() {
-                    choice = Some(WelcomeChoice::Reference);
-                    close = true;
-                }
-                if ui.button("Start coding").clicked() {
-                    close = true;
-                }
-            });
-            ui.add_space(4.0);
-            ui.checkbox(show_on_startup, "Show this window when the simulator starts").on_hover_text(reopen_hint());
-        });
-    if close {
-        *open = false;
-    }
-    choice
-}
-
-/// Help ▸ About.
-pub fn about_window(ctx: &egui::Context, open: &mut bool) {
-    egui::Window::new("About")
-        .id(Id::new("mips-about"))
-        .open(open)
-        .collapsible(false)
-        .resizable(false)
-        .default_width(400.0)
-        .show(ctx, |ui| {
-            ui.heading("MIPS Assembly Simulator");
-            ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
-            ui.add_space(6.0);
-            ui.label(
-                "A teaching tool for MIPS32 assembly language: an editor, assembler and simulator with \
-                 step-by-step execution, step back, breakpoints, register and memory views, a pipeline \
-                 visualiser, memory-mapped devices and a built-in reference.",
-            );
-            ui.add_space(6.0);
-            ui.label(
-                "Syntax, memory layout and system calls follow MARS, so programs and course material \
-                 written for MARS work here too.",
-            );
-            ui.add_space(6.0);
-            ui.label(RichText::new("Written in Rust with egui.").weak());
-        });
-}
-
-/// Help ▸ Keyboard shortcuts.
-pub fn shortcuts_window(ctx: &egui::Context, open: &mut bool) {
-    egui::Window::new("Keyboard shortcuts")
-        .id(Id::new("mips-shortcuts"))
-        .open(open)
-        .collapsible(false)
-        .resizable(false)
-        .default_width(520.0)
-        .show(ctx, |ui| {
-            let p = palette(ui);
-            for section in &shortcuts::HELP {
-                ui.label(RichText::new(section.title).strong());
-                egui::Grid::new(("mips-shortcuts-grid", section.title))
-                    .num_columns(2)
-                    .min_col_width(110.0)
-                    .spacing([16.0, 4.0])
-                    .striped(true)
-                    .show(ui, |ui| {
-                        for (sc, what) in section.rows {
-                            ui.label(RichText::new(shortcuts::text(ctx, sc)).monospace().color(p.info));
-                            ui.label(*what);
-                            ui.end_row();
-                        }
-                    });
-                ui.add_space(8.0);
-            }
-            ui.label(
-                RichText::new("Tip: hover over buttons and values anywhere in the simulator for an explanation.")
-                    .weak(),
-            );
-        });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dialogs::welcome::WELCOME_TIPS;
 
     fn msg(s: &str) -> String {
         s.to_string()
@@ -561,22 +330,9 @@ mod tests {
     }
 
     #[test]
-    fn pending_op_verbs() {
-        assert_eq!(PendingOp::Exit.verb(), "quitting");
-        assert_eq!(PendingOp::OpenPath("a.asm".into()).verb(), "opening another file");
-        assert_eq!(PendingOp::OpenExample(0).verb(), "opening the example");
-        assert_eq!(PendingOp::New.verb(), "creating a new file");
-    }
-
-    #[test]
     fn message_kinds_have_labels() {
         assert_eq!(message_kind_label(MessageKind::Warning), "Warning");
         assert_eq!(message_kind_label(MessageKind::Plain), "Message");
         assert_eq!(WELCOME_TIPS.len(), 6);
-    }
-
-    #[test]
-    fn the_reopen_hint_names_the_help_menu_item() {
-        assert_eq!(reopen_hint(), "You can reopen it any time from Help › Welcome tips.");
     }
 }

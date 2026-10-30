@@ -1,0 +1,167 @@
+//! File › Export: the export flow and saving an export.
+
+use super::MipsApp;
+use crate::export::{self, ExportData, ExportKind, ListingOptions, MachineView};
+use crate::files;
+use crate::panels::LogKind;
+use crate::range_dialog::RangeRequest;
+use crate::reports;
+use crate::status_bar::NoteKind;
+use eframe::egui;
+use mips_core::Program;
+use mips_core::assembler::assemble_report;
+use mips_core::layout::SP_INIT;
+use std::sync::Arc;
+
+/// Where and how an export is saved.
+pub struct ExportTarget {
+    /// For the log: "Data segment dump (as it is now)".
+    what: String,
+    filter: &'static str,
+    extension: &'static str,
+    /// Suggested file name.
+    file_name: String,
+}
+
+impl MipsApp {
+    pub(in crate::app) fn export(&mut self, ctx: &egui::Context, frame: &eframe::Frame, kind: ExportKind) {
+        if kind == ExportKind::MemoryRange {
+            if self.machine.program.is_none() {
+                self.note(ctx, NoteKind::Warning, "Nothing to export yet: assemble (F3) and run the program first.");
+                return;
+            }
+            let program = self.machine.program.clone();
+            self.shell.windows.range_dialog.open_with(self.nav.memory_view, program.as_deref());
+            return;
+        }
+        let Some(data) = self.export_data(ctx, kind) else { return };
+        let what = kind.menu_label().trim_end_matches('…').to_string();
+        let target = ExportTarget {
+            what: if kind.uses_machine_state() { format!("{what} (as it is now)") } else { what },
+            filter: kind.filter_name(),
+            extension: kind.extension(),
+            file_name: kind.default_file_name(&files::stem(&self.display_name())),
+        };
+        self.save_export(ctx, frame, target, data);
+    }
+
+    /// File › Export › Memory range…, once the range is chosen.
+    pub(in crate::app) fn export_range(&mut self, ctx: &egui::Context, frame: &eframe::Frame, req: RangeRequest) {
+        let mem = &self.machine.mem;
+        let read = |addr: u32| mem.peek_u8(addr);
+        let data = match export::memory_range(req.start, req.end, req.format, &read) {
+            Ok(data) => data,
+            Err(msg) => {
+                self.note(ctx, NoteKind::Warning, msg);
+                return;
+            }
+        };
+        if self.machine.program.is_some() && self.doc.needs_assemble() {
+            self.log.push(LogKind::Warning, reports::stale_export_warning(true));
+        }
+        let target = ExportTarget {
+            what: format!("memory 0x{:08x}-0x{:08x} (as it is now)", req.start, req.end - 1),
+            filter: req.format.filter_name(),
+            extension: req.format.extension(),
+            file_name: format!(
+                "{}_memory_{:08x}.{}",
+                files::stem(&self.display_name()),
+                req.start,
+                req.format.extension()
+            ),
+        };
+        self.save_export(ctx, frame, target, data);
+    }
+
+    /// Ask where to save an export and write it.
+    pub(in crate::app) fn save_export(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &eframe::Frame,
+        target: ExportTarget,
+        data: ExportData,
+    ) {
+        let Some(path) = self
+            .file_dialog(frame, (target.filter, &[target.extension]))
+            .set_title("Export")
+            .set_file_name(target.file_name)
+            .save_file()
+        else {
+            return;
+        };
+        let path = files::with_default_extension(path, target.extension);
+        let size = data.len();
+        match files::write_atomic(&path, &data.into_bytes()) {
+            Ok(()) => {
+                let what = &target.what;
+                self.log.push(LogKind::Success, format!("Exported {what} to {} ({size} bytes).", path.display()));
+                self.note(ctx, NoteKind::Success, format!("Exported {}", files::display_name(&path)));
+            }
+            Err(e) => {
+                self.log.push(
+                    LogKind::Error,
+                    format!("Could not write {}: {}.", path.display(), files::describe_io_error(&e)),
+                );
+                self.note(ctx, NoteKind::Error, "Export failed - see Messages");
+            }
+        }
+    }
+
+    /// The contents of an export (before asking where to save it), or `None`
+    /// when there is nothing to export (the reason is shown).
+    ///
+    /// Exporting never reassembles or resets anything: it uses the loaded
+    /// program (and says so when the source changed since it was assembled),
+    /// so a paused run, its step-back history and the Messages log are kept.
+    /// Only when no program is loaded are the program-only exports (text
+    /// segment, listing) made from a fresh assembly of the source, which is
+    /// not loaded.
+    pub(in crate::app) fn export_data(&mut self, ctx: &egui::Context, kind: ExportKind) -> Option<ExportData> {
+        let program: Arc<Program> = match self.machine.program.clone() {
+            Some(program) => {
+                self.check_includes_now();
+                if self.doc.needs_assemble() {
+                    self.log.push(LogKind::Warning, reports::stale_export_warning(kind.uses_machine_state()));
+                }
+                program
+            }
+            None if kind.uses_machine_state() => {
+                self.note(ctx, NoteKind::Warning, "Nothing to export yet: assemble (F3) and run the program first.");
+                return None;
+            }
+            None => match assemble_report(&self.doc.text, &self.asm_options()).program {
+                Some(program) => Arc::new(program),
+                None => {
+                    let msg = "Nothing exported: the program does not assemble. Press F3 to see the errors.";
+                    self.log.push(LogKind::Warning, msg);
+                    self.note(ctx, NoteKind::Error, "Fix the assembly errors before exporting.");
+                    return None;
+                }
+            },
+        };
+        let m = &self.machine;
+        let read = |addr: u32| m.mem.peek_u8(addr);
+        // Program arguments may sit in the page above the initial stack pointer.
+        let stack_top = if m.mem.is_mapped(SP_INIT + 4) { 0x8000_0000 } else { SP_INIT + 4 };
+        let view = MachineView {
+            read: &read,
+            cpu: &m.cpu,
+            heap_end: m.sys.heap_ptr,
+            stack_top,
+            executed: m.stats.instructions,
+        };
+        let result = export::export(kind, &program, &view, ListingOptions { reg_names: self.settings.reg_names });
+        match result {
+            Ok(data) if data.is_empty() => {
+                self.note(ctx, NoteKind::Warning, "There was nothing to export.");
+                None
+            }
+            Ok(data) => Some(data),
+            Err(msg) => {
+                self.log.push(LogKind::Warning, format!("Nothing exported: {msg}"));
+                self.note(ctx, NoteKind::Warning, msg);
+                None
+            }
+        }
+    }
+}
