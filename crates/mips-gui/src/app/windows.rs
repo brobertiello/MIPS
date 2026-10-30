@@ -59,11 +59,20 @@ struct WindowEvents {
 }
 
 impl MipsApp {
-    /// A modal window is open, so the shell consumes no shortcut. Stub → SHELL
-    /// widens it to Settings, Welcome, Shortcuts, About and the Export sheet (D61).
+    /// A modal window is open, so the shell consumes no shortcut (C15, D61):
+    /// the unsaved-changes prompt, a syscall dialog, Settings, Welcome,
+    /// Keyboard shortcuts, About or the Export sheet. The Reference window
+    /// (soft scrim) and the tool windows (Breakpoints, Statistics, Included
+    /// file, Memory range) keep every shortcut live.
     pub(in crate::app) fn modal_open(&self) -> bool {
-        // stub → SHELL
-        self.shell.windows.pending.is_some() || self.machine.pending_request().is_some_and(|r| !r.is_console())
+        let w = &self.shell.windows;
+        w.pending.is_some()
+            || self.machine.pending_request().is_some_and(|r| !r.is_console())
+            || w.settings_ui.open
+            || w.show_welcome
+            || w.show_shortcuts
+            || w.show_about
+            || w.export_sheet.open
     }
 
     /// Draw every open window through one [`WindowCtx`], then handle their events.
@@ -150,13 +159,13 @@ impl MipsApp {
         if let Some(req) = ev.range {
             self.export_range(ctx, frame, req);
         }
+        // Getting started and the Reference open the Reference window in every stage (D10).
         match ev.welcome {
-            Some(WelcomeChoice::GettingStarted) => self
-                .shell
-                .commands
-                .push(Command::Act(Action::ShowReference(RefTarget::Topic("getting-started".to_string())))),
+            Some(WelcomeChoice::GettingStarted) => {
+                self.actions.push(Action::OpenReferenceWindow(Some(RefTarget::Topic("getting-started".to_string()))))
+            }
             Some(WelcomeChoice::OpenExample(i)) => self.shell.commands.push(Command::Act(Action::OpenExample(i))),
-            Some(WelcomeChoice::Reference) => self.shell.commands.push(Command::Act(Action::Focus(Tab::Reference))),
+            Some(WelcomeChoice::Reference) => self.actions.push(Action::OpenReferenceWindow(None)),
             Some(WelcomeChoice::OpenExamples) => self.shell.commands.push(Command::Act(Action::Focus(Tab::Examples))),
             Some(WelcomeChoice::Start) | None => {}
         }

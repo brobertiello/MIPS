@@ -270,12 +270,18 @@ impl UiState {
         self.loaded || (self.auto_assemble && self.has_source)
     }
 
+    /// Run (F5) does something: start, continue, or, once the program has
+    /// finished, run it again (Reset + Run, PLAN D4).
     pub fn can_run(&self) -> bool {
-        !self.running && !self.halted && self.executable()
+        !self.running && self.executable()
     }
 
+    /// "Run again" once the program has finished (F5 = Reset + Run, D4),
     /// "Continue" once execution has started, "Run" before.
     pub fn run_label(&self) -> &'static str {
+        if self.halted {
+            return "Run again";
+        }
         match self.status {
             StatusKind::Paused | StatusKind::PausedAtBreakpoint | StatusKind::WaitingForInput => "Continue",
             _ => "Run",
@@ -283,13 +289,7 @@ impl UiState {
     }
 
     pub fn run_disabled_reason(&self) -> &'static str {
-        if self.running {
-            "The program is already running."
-        } else if self.halted {
-            "The program has finished. Press Reset (F12) to run it again."
-        } else {
-            "Assemble a program first (F3)."
-        }
+        if self.running { "The program is already running." } else { "Assemble a program first (F3)." }
     }
 
     pub fn can_pause(&self) -> bool {
@@ -373,11 +373,17 @@ mod tests {
         assert!(s.step_disabled_reason().contains("Pause"));
     }
 
+    /// Deliberately changed in SHELL (D4): F5 on a finished program runs it
+    /// again, so Run stays enabled and is labelled "Run again".
     #[test]
     fn halted_and_waiting() {
         let s = UiState { halted: true, can_undo: true, status: StatusKind::Finished(0), ..ready() };
-        assert!(!s.can_run() && !s.can_step() && s.can_step_back() && s.can_reset());
-        assert!(s.run_disabled_reason().contains("Reset"));
+        assert!(s.can_run() && !s.can_step() && s.can_step_back() && s.can_reset());
+        assert_eq!(s.run_label(), "Run again");
+        let crashed = UiState { halted: true, status: StatusKind::Error, ..ready() };
+        assert!(crashed.can_run() && crashed.run_label() == "Run again");
+        assert!(!UiState { running: true, ..s.clone() }.can_run());
+        assert_eq!(UiState { running: true, ..s }.run_disabled_reason(), "The program is already running.");
         let s = UiState { waiting: true, status: StatusKind::WaitingForInput, ..ready() };
         assert!(s.can_run() && !s.can_step());
         assert_eq!(s.run_label(), "Continue");

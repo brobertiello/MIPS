@@ -3,6 +3,53 @@
 
 use super::*;
 use crate::files;
+use crate::notify::{NoticeAction, NoticeBuilder, NoticeKind};
+use crate::panels::testing::audit::{AuditOptions, audit};
+use crate::settings::ThemeChoice;
+use crate::workbench::Stage;
+
+/// Run one frame like `Harness::frame_with` and keep its output (for the readability audit).
+fn frame_output(h: &mut Harness, events: Vec<egui::Event>) -> egui::FullOutput {
+    h.time += 1.0 / 60.0;
+    let mut input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0))),
+        time: Some(h.time),
+        events,
+        ..Default::default()
+    };
+    let (app, frame) = (&mut h.app, &mut h.frame);
+    eframe::App::raw_input_hook(app, &h.ctx, &mut input);
+    h.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, frame))
+}
+
+/// A click at `pos` (move, press and release in one frame).
+fn click_at(pos: Pos2) -> Vec<egui::Event> {
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    vec![egui::Event::PointerMoved(pos), button(true), button(false)]
+}
+
+/// Open the app menu by clicking the header's logo; returns the menu's rect.
+fn open_app_menu(h: &mut Harness) -> Rect {
+    let logo = h.app.shell.logo;
+    assert!(logo.is_positive(), "the header drew its logo");
+    h.frame_with(click_at(logo.center()), |_| {});
+    h.frame();
+    assert!(egui::Popup::is_any_open(&h.ctx), "the app menu is open");
+    h.ctx.memory(|m| {
+        let areas = m.areas();
+        let layers = areas.visible_layer_ids();
+        layers
+            .into_iter()
+            .filter(|l| l.order == egui::Order::Foreground)
+            .filter_map(|l| m.area_rect(l.id))
+            .fold(Rect::NOTHING, |a, b| a.union(b))
+    })
+}
 
 /// The transitional contract surfaces draw without panicking: the Reference
 /// window, the export sheet, every new tab (placeholders) and the stages.
@@ -52,6 +99,22 @@ fn every_window_renders() {
             && h.app.shell.windows.breakpoints.open
             && h.app.shell.windows.range_dialog.open
     );
+    // Deliberately extended in SHELL: the Reference window, the toast layer and the app menu.
+    h.app.shell.windows.reference_window.open(None);
+    let error = NoticeBuilder::new(NoticeKind::Error, "Assembly failed: 1 error")
+        .detail("(see Messages)")
+        .toast()
+        .action(NoticeAction::OpenMessages);
+    h.app.shell.notifier.push(h.time, error);
+    h.frames(2);
+    assert!(h.app.shell.windows.reference_window.open);
+    assert!(h.status_note().is_some_and(|n| n.text.starts_with("Assembly failed")));
+    let windows = &mut h.app.shell.windows;
+    windows.settings_ui.open = false;
+    (windows.show_about, windows.show_shortcuts, windows.show_welcome) = (false, false, false);
+    windows.reference_window.open = false;
+    let menu = open_app_menu(&mut h);
+    assert!(menu.is_positive() && menu.top() >= h.app.shell.logo.top(), "under the logo: {menu:?}");
     // The syscall dialog renders every kind of request.
     for req in [
         mips_core::IoRequest::Confirm { message: "Continue?".into() },
@@ -171,21 +234,71 @@ fn exit_without_changes_closes_immediately() {
     assert!(sent(&first) || sent(&second));
 }
 
-/// The transitional surfaces CONTRACTS adds, rendered for a look: the
-/// Reference window over today's layout with the Code placeholder in front,
-/// and the View menu's Stage rows.
+/// The app menu (menus.rs, transitional until MENU) is readable in Light,
+/// Dark and Phosphor (PLAN §0 rule 12). Only the menu's own region is
+/// audited: the stage surfaces belong to their packages.
+#[test]
+fn app_menu_is_readable_in_every_theme() {
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark, ThemeChoice::Phosphor] {
+        let mut h = Harness::with_source(PROGRAM);
+        h.app.shell.commands.push(Command::SetTheme(theme));
+        h.frames(3);
+        let menu = open_app_menu(&mut h);
+        let out = frame_output(&mut h, Vec::new());
+        let problems: Vec<String> = audit(&h.ctx, &out, &AuditOptions::default())
+            .into_iter()
+            .filter(|p| menu.contains_rect(p.rect))
+            .map(|p| format!("{:?} {:?} on {:?}: {:?}", p.rule, p.text, p.fill, p.contrast))
+            .collect();
+        assert!(problems.is_empty(), "{theme:?}:\n{}", problems.join("\n"));
+    }
+}
+
+/// SHELL's frame (PLAN §0 rule 14): the header, status bar, history bar,
+/// canvas grid and gutters around each stage's dock, at the board sizes,
+/// in Light, Dark and Phosphor; the app menu under Phosphor's scanlines.
+/// Boards: 1-wb/WbWrite, WbAssemble, WbRun; 2-system/SysRunDark,
+/// SysRunPhosphor, SysNarrow1280, SysNarrow1024; 5-windows/WbWindow.
 #[test]
 #[ignore = "renders with wgpu; run with `cargo test -p mips-gui -- --ignored shots_`"]
-fn shots_contracts_transitional() {
+fn shots_shell_frame() {
     use crate::shots::{Shot, out_dir};
+    let dir = out_dir("shell");
+    let step = |shot: &mut Shot, n: usize| {
+        for _ in 0..n {
+            shot.key(egui::Key::F7, egui::Modifiers::NONE);
+        }
+    };
+    for (theme, name) in
+        [(ThemeChoice::Light, "light"), (ThemeChoice::Dark, "dark"), (ThemeChoice::Phosphor, "phosphor")]
+    {
+        let mut shot = Shot::new(1440.0, 900.0);
+        shot.app(|app| app.settings.set_theme_choice(theme)).example("factorial.asm");
+        shot.save(dir.join(format!("write_{name}.png")));
+        shot.key(egui::Key::F3, egui::Modifiers::NONE);
+        shot.app(|app| assert_eq!(app.workbench.stage, Stage::Assemble));
+        shot.save(dir.join(format!("assemble_{name}.png")));
+        step(&mut shot, 52);
+        shot.app(|app| {
+            assert_eq!(app.workbench.stage, Stage::Run, "F7 in Assemble shows Run");
+            assert_eq!(app.machine.stats.instructions, 52);
+        });
+        shot.save(dir.join(format!("run_{name}.png")));
+    }
+    for (w, h, name) in [(1280.0, 800.0, "narrow1280"), (1024.0, 768.0, "narrow1024")] {
+        let mut shot = Shot::new(w, h);
+        shot.app(|app| app.settings.set_theme_choice(ThemeChoice::Light));
+        shot.example("factorial.asm").key(egui::Key::F3, egui::Modifiers::NONE);
+        step(&mut shot, 52);
+        shot.save(dir.join(format!("run_{name}.png")));
+    }
+    // The app menu under the logo, with Phosphor's scanlines over it.
     let mut shot = Shot::new(1440.0, 900.0);
-    shot.example("factorial.asm").key(egui::Key::F3, egui::Modifiers::NONE);
-    shot.app(|app| {
-        app.actions.push(Action::Focus(Tab::Code));
-        app.actions.push(Action::OpenReferenceWindow(None));
-    });
-    shot.frames(3).save(out_dir("contracts").join("reference_window_and_placeholder.png"));
-    shot.app(|app| app.shell.windows.reference_window.open = false);
-    shot.click(egui::pos2(132.0, 11.0)).frames(2).hover(egui::pos2(160.0, 36.0)).frames(2);
-    shot.save(out_dir("contracts").join("view_menu_stage_rows.png"));
+    shot.app(|app| app.settings.set_theme_choice(ThemeChoice::Phosphor)).example("factorial.asm");
+    let mut logo = Pos2::ZERO;
+    shot.app(|app| logo = app.shell.logo.center());
+    shot.click(logo).frames(2);
+    shot.save(dir.join("app_menu_phosphor.png"));
+    shot.hover(logo + Vec2::new(10.0, 90.0)).frames(2);
+    shot.save(dir.join("app_menu_view_phosphor.png"));
 }

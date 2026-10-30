@@ -1,22 +1,27 @@
-//! Application shell: menus, toolbar, status bar, dock layout, run loop,
+//! Application shell: the workbench frame (header, status bar, history bar,
+//! the stage's dock, windows and toasts), stage routing, the run loop,
 //! assembling, file handling, dialogs and persistence.
 //!
-//! Each frame the shell
-//! 1. applies the theme/fonts, handles window-close and dropped files and
-//!    consumes its keyboard shortcuts;
-//! 2. advances the run loop (so every panel draws the newest state), drains
+//! Each frame the shell (SS §4.4)
+//! 1. applies the theme/fonts and tracks keyboard navigation, handles
+//!    window-close and dropped files and consumes its keyboard shortcuts;
+//! 2. advances the run loop (so every surface draws the newest state), drains
 //!    machine events into the message log and updates the run view;
-//! 3. draws the menu bar, toolbar, status bar, dock (all panels) and windows;
-//! 4. processes the [`Action`]s and [`Command`]s queued while drawing;
+//! 3. draws the header, the status bar, the Run stage's history bar and the
+//!    stage's dock (one `Workbench::show`), then the windows, the toasts,
+//!    Phosphor's scanlines and the drop hint;
+//! 4. processes the [`Action`]s and [`Command`]s queued while drawing,
+//!    routing them by stage (SS §5.7);
 //! 5. applies changed settings, updates the window title and schedules the
 //!    next repaint.
 //!
 //! This file holds [`MipsApp`], the shell state, the frame loop and the
-//! action / command dispatch. The rest of the shell is split by concern into
-//! child modules, each extending `impl MipsApp` with `pub(in crate::app)`
-//! methods: [`run`] (run handling), [`assemble`], [`files`], [`breakpoints`],
-//! [`export`] and [`windows`] (every window's state and drawing). The methods
-//! that cross those files are the app hooks of PLAN §3 C21.
+//! action / command dispatch with its stage routing. The rest of the shell is
+//! split by concern into child modules, each extending `impl MipsApp` with
+//! `pub(in crate::app)` methods: [`run`] (run handling), [`assemble`],
+//! [`files`], [`breakpoints`], [`export`] and [`windows`] (every window's
+//! state and drawing). The methods that cross those files are the app hooks
+//! of PLAN §3 C21.
 
 pub mod assemble;
 pub mod breakpoints;
@@ -35,18 +40,24 @@ use crate::dialogs::PendingOp;
 use crate::document::Document;
 use crate::examples::default_program;
 use crate::files::LineEnding;
-use crate::header::{HeaderAnchors, StageInputs};
-use crate::menus::{self, MenuCtx};
-use crate::notify::Notifier;
+use crate::header::{self, HeaderAnchors, HeaderCtx, StageInputs};
+use crate::history_bar::{self, HistoryBarCtx};
+use crate::menus::MenuCtx;
+use crate::notify::{NoticeAction, NoticeBuilder, NoticeKind, Notifier, Ttl, UndoToken};
 use crate::panels::{Action, Chrome, LogKind, MessageLog, Nav, PanelCtx, Panels, RunInfo, Tab, console};
 use crate::persist::{self, KEY_BREAKPOINTS, KEY_SESSION, LayoutNote, Session};
+use crate::reports;
+use crate::run_controls::run_controls;
 use crate::run_loop::{RunLoop, StepKind, speed_label};
 use crate::run_state::{RunView, SnapshotKey};
 use crate::settings::Settings;
 use crate::shortcuts::{self, ShellKey};
-use crate::status_bar::{self, Note, NoteKind, StatusBarInfo, StatusKind};
-use crate::toolbar;
-use crate::workbench::Workbench;
+use crate::status_bar::{self, Note, NoteKind, StatusClick, StatusKind};
+use crate::theme::palette_ctx;
+use crate::toasts::{self, ToastAnchor};
+use crate::wb;
+use crate::workbench::{LayoutMode, Stage, Workbench};
+use crate::{assemble_stage, write_stage};
 use eframe::egui;
 use mips_core::program::SourceFile;
 use mips_core::{Machine, SourceLoc, Status};
@@ -55,9 +66,42 @@ use std::time::{Instant, SystemTime};
 /// Window title suffix.
 const APP_TITLE: &str = "MIPS Assembly Simulator";
 
+/// How long the "Layout reset" Undo toast lives (SS §9.4).
+const UNDO_SECONDS: f64 = 10.0;
+
+/// Gap between toast cards (design px, scaled).
+const TOAST_GAP: f32 = 10.0;
+
+/// The one-time note after an old single-dock layout was reset (SS §5.8 rule 3, PLAN §9.1 R8).
+pub const LEGACY_LAYOUT_NOTE: &str =
+    "Panel layout reset for the new Write · Assemble · Run workbench. View ▸ Reset layout restores it any time.";
+
 /// `"<file> - MIPS Assembly Simulator"`.
 pub fn window_title(doc_title: &str) -> String {
     format!("{doc_title} - {APP_TITLE}")
+}
+
+/// The stage tabs drawn greyed (SS §6.6): Assemble and Run while the document
+/// is blank, Run also after a failed assembly. Greyed tabs stay clickable.
+pub fn greyed_stages(state: &UiState) -> [bool; 3] {
+    let failed = matches!(state.asm, AsmState::Failed { .. });
+    [false, state.doc_empty, state.doc_empty || failed]
+}
+
+/// The commands that execute the program: given in Write or Assemble, they
+/// show the Run stage once they did something (SS §5.7).
+fn is_run_command(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Run
+            | Action::RunTo(_)
+            | Action::Step
+            | Action::StepOver
+            | Action::StepOut
+            | Action::StepBack
+            | Action::Reset
+            | Action::RunAgain
+    )
 }
 
 /// Shell state that the panels never see.
@@ -75,7 +119,7 @@ pub struct Shell {
     pub discard_draft: bool,
     pub style_key: Option<StyleKey>,
     pub title: String,
-    /// Status notes (and, once NOTIFY lands, toasts).
+    /// Status notes and toasts.
     pub notifier: Notifier,
     /// A halt was already written to the log.
     pub halt_reported: bool,
@@ -107,9 +151,11 @@ pub struct Shell {
     pub frame_ui: UiState,
     /// This frame's status note.
     pub frame_note: Option<Note>,
-    /// Header button rects (the transitional frame loop draws no header: none).
+    /// The header's button rects this frame (windows anchor under them).
     pub anchors: HeaderAnchors,
-    /// The workspace rect of the last frame (between the top and bottom chrome).
+    /// The header's logo (the app menu button) this frame.
+    pub logo: egui::Rect,
+    /// The workspace rect of the last frame (between the header and the bottom chrome).
     pub workspace: egui::Rect,
     /// Debugger edits so far (`chrome.state_edited`), for `snapshot_gen`.
     pub state_edits: u64,
@@ -117,6 +163,13 @@ pub struct Shell {
     pub loads: u64,
     /// The observable state `snapshot_gen` last changed for.
     pub snapshot_key: Option<SnapshotKey>,
+    /// While a run command given in Write or Assemble executes: `Some(true)`
+    /// until an automatic assembly fails. Its stops count as stops in Run,
+    /// because the command shows the Run stage (SS §5.7).
+    pub run_command: Option<bool>,
+    /// The settings as last applied (`apply_settings_changes`): taken at the
+    /// start of each frame, and again whenever changes are applied mid-frame.
+    pub settings_seen: Settings,
 }
 
 impl Shell {
@@ -146,10 +199,13 @@ impl Shell {
             frame_ui: UiState::default(),
             frame_note: None,
             anchors: HeaderAnchors::default(),
+            logo: egui::Rect::NOTHING,
             workspace: egui::Rect::NOTHING,
             state_edits: 0,
             loads: 0,
             snapshot_key: None,
+            run_command: None,
+            settings_seen: Settings::default(),
         }
     }
 }
@@ -219,20 +275,22 @@ impl MipsApp {
         app.shell.bp_store = bp_store;
         app.restore_session(session);
         for note in layout_notes {
-            let text = match note {
-                LayoutNote::StageReset(stage) => {
-                    format!("The {} layout could not be read and was reset.", stage.label())
+            match note {
+                LayoutNote::StageReset(stage) => app
+                    .log
+                    .push(LogKind::Info, format!("The {} layout could not be read and was reset.", stage.label())),
+                LayoutNote::LegacyReset => {
+                    app.log.push(LogKind::Info, LEGACY_LAYOUT_NOTE);
+                    // Shown once at startup (SS §5.8 rule 3).
+                    app.shell.notifier.push(0.0, NoticeBuilder::new(NoticeKind::Info, LEGACY_LAYOUT_NOTE).toast());
                 }
-                LayoutNote::LegacyReset => "Panel layout reset for the new Write · Assemble · Run workbench. View › \
-                                            Reset layout restores it any time."
-                    .to_string(),
-            };
-            app.log.push(LogKind::Info, text);
+            }
         }
         app.shell.windows.show_welcome = app.settings.show_welcome;
         let key = StyleKey::of(&app.settings);
         appearance::apply(&cc.egui_ctx, key);
         app.shell.style_key = Some(key);
+        app.shell.settings_seen = app.settings.clone();
         app
     }
 
@@ -253,10 +311,16 @@ impl MipsApp {
         }
     }
 
-    /// Show a status note (through the notifier).
+    /// Show a status note (through the notifier, which applies the toast policy).
     pub(in crate::app) fn note(&mut self, ctx: &egui::Context, kind: NoteKind, text: impl Into<String>) {
         let now = ctx.input(|i| i.time);
         self.shell.notifier.note(now, kind, &text.into());
+    }
+
+    /// Show a notice built in full (a toast with an action, an Undo, …).
+    pub(in crate::app) fn notify(&mut self, ctx: &egui::Context, notice: NoticeBuilder) {
+        let now = ctx.input(|i| i.time);
+        self.shell.notifier.push(now, notice);
     }
 
     /// 1-based line and column of the editor's text cursor, once known.
@@ -266,8 +330,8 @@ impl MipsApp {
         Some((clamp(line), clamp(col)))
     }
 
-    /// Forward an Edit-menu command to the editor. The editor carries it out
-    /// the next time it is drawn, so bring its tab to the front.
+    /// Forward an Edit command to the editor (D58, D62). The editor carries it
+    /// out the next time it is drawn, so show Write with the editor in front.
     fn editor_command(&mut self, cmd: EditorCommand) {
         self.workbench.focus(Tab::Editor);
         self.panels.editor.request(cmd.request());
@@ -279,7 +343,37 @@ impl MipsApp {
         ctx.memory_mut(|m| m.request_focus(console::ConsolePanel::input_id()));
     }
 
+    /// What tells whether a run command did something: running, the step
+    /// count, loads and resets, the machine status and the PC.
+    fn run_signature(&self) -> (bool, u64, u64, Status, u32) {
+        let m = &self.machine;
+        (self.run.running, m.stats.instructions, self.shell.loads, m.status.clone(), m.cpu.pc)
+    }
+
+    /// Handle one action with the stage routing of SS §5.7: a run command
+    /// given in Write or Assemble shows Run once it did something (after a
+    /// successful automatic assembly), and entering Assemble assembles a stale
+    /// or missing build (D14).
     fn handle_action(&mut self, ctx: &egui::Context, frame: &eframe::Frame, action: Action) {
+        let from = self.workbench.stage;
+        if from != Stage::Run && is_run_command(&action) {
+            let before = self.run_signature();
+            let outer = self.shell.run_command.replace(true);
+            self.dispatch_action(ctx, frame, action);
+            let go = std::mem::replace(&mut self.shell.run_command, outer) == Some(true);
+            if go && self.machine.status != Status::Idle && self.run_signature() != before {
+                self.workbench.switch(Stage::Run);
+            }
+            return;
+        }
+        let navigation = matches!(action, Action::SwitchStage(_) | Action::Focus(_));
+        self.dispatch_action(ctx, frame, action);
+        if navigation && from != Stage::Assemble && self.workbench.stage == Stage::Assemble {
+            self.assemble_on_entry(ctx);
+        }
+    }
+
+    fn dispatch_action(&mut self, ctx: &egui::Context, frame: &eframe::Frame, action: Action) {
         match action {
             Action::NewFile => self.request_file_op(ctx, frame, PendingOp::New),
             Action::OpenFile => self.request_file_op(ctx, frame, PendingOp::Open),
@@ -294,6 +388,8 @@ impl MipsApp {
             Action::Assemble => {
                 self.assemble(ctx, true);
             }
+            // F5 on a finished program runs it again (D4).
+            Action::Run if self.machine.is_halted() && !self.run.running => self.run_again(ctx),
             Action::Run => self.start_run(ctx, None),
             Action::Pause => self.pause(ctx),
             Action::Step => self.step(ctx),
@@ -314,20 +410,29 @@ impl MipsApp {
                 self.workbench.focus(Tab::Memory);
                 self.nav.memory_addr = Some(addr);
             }
+            // Write → Assemble's Listing; Assemble → the Listing; Run → the Code view in place.
             Action::ShowInText(addr) => {
                 self.workbench.focus(Tab::TextSegment);
                 self.nav.text_addr = Some(addr);
             }
+            // D10: the Write dock's Reference card in Write, the Reference window elsewhere.
             Action::ShowReference(target) => {
-                self.workbench.focus(Tab::Reference);
-                self.nav.reference = Some(target);
+                if self.workbench.stage == Stage::Write {
+                    self.workbench.focus(Tab::Reference);
+                    self.nav.reference = Some(target);
+                } else {
+                    self.shell.windows.reference_window.open(Some(target));
+                }
             }
             Action::SwitchStage(stage) => self.workbench.switch(stage),
             Action::RunAgain => self.run_again(ctx),
             Action::JumpToLatest => self.jump_to_latest(ctx),
             Action::RewindTo(step) => self.rewind_to(ctx, step),
             Action::FocusConsoleInput => self.focus_console_input(ctx),
-            Action::PopOut(tab) => self.workbench.pop_out(tab, ctx.content_rect()),
+            Action::PopOut(tab) => {
+                let body = if self.shell.workspace.is_positive() { self.shell.workspace } else { ctx.content_rect() };
+                self.workbench.pop_out(tab, body);
+            }
             Action::ShowInPipeline(addr) => {
                 self.workbench.focus(Tab::Pipeline);
                 self.nav.pipeline_select = Some(addr);
@@ -337,7 +442,7 @@ impl MipsApp {
                 self.nav.stack_addr = Some(addr);
             }
             Action::SetBreakpointEnabled(addr, on) => self.set_breakpoint_enabled(ctx, addr, on),
-            Action::OpenSettingsAt(focus) => self.shell.windows.settings_ui.open(None, Some(focus)),
+            Action::OpenSettingsAt(focus) => self.shell.windows.settings_ui.open(Some(focus.page()), Some(focus)),
             Action::Note(kind, text) => self.note(ctx, kind, text),
             Action::LocateInclude(loc) => self.locate_include(ctx, loc),
             Action::OpenExportSheet(kind) => self.shell.windows.export_sheet.open(kind),
@@ -345,8 +450,25 @@ impl MipsApp {
         }
     }
 
-    /// Show a source line: in the editor for the main file, in the read-only
-    /// "Included file" window for an `.include`d one (the program stays loaded).
+    /// Entering the Assemble stage with a stale or missing build assembles it,
+    /// routed like an explicit F3 (D14), when the source is not blank,
+    /// auto-assemble is on and no program is running. Otherwise the stage
+    /// shows the stale state.
+    fn assemble_on_entry(&mut self, ctx: &egui::Context) {
+        if !self.settings.auto_assemble || self.run.running || self.doc.text.trim().is_empty() {
+            return;
+        }
+        self.check_includes_now();
+        let current = !self.doc.includes_changed
+            && self.doc.last_build.as_ref().is_some_and(|build| build.revision == self.doc.revision);
+        if !current {
+            self.assemble(ctx, true);
+        }
+    }
+
+    /// Show a source line: in the editor for the main file (switching to
+    /// Write), in the read-only "Included file" window for an `.include`d one
+    /// (the program stays loaded, the stage stays).
     fn goto_source(&mut self, ctx: &egui::Context, loc: SourceLoc) {
         if loc.file == 0 {
             self.workbench.focus(Tab::Editor);
@@ -375,8 +497,11 @@ impl MipsApp {
             Command::Exit => self.request_file_op(ctx, frame, PendingOp::Exit),
             Command::Export(kind) => self.shell.windows.export_sheet.open(Some(kind)),
             Command::ResetLayout => {
+                let before = self.workbench.snapshot();
                 self.workbench.reset(None);
-                self.note(ctx, NoteKind::Info, "Layout reset");
+                let undo = NoticeAction::Undo(UndoToken::Layout(Box::new(before)));
+                let notice = NoticeBuilder::new(NoticeKind::Info, "Layout reset").toast().action(undo);
+                self.notify(ctx, notice.ttl(Ttl::Secs(UNDO_SECONDS)));
             }
             Command::ToggleTab(tab) => self.workbench.toggle_tab(tab),
             Command::ToggleGroup(group) => self.workbench.toggle_group(group),
@@ -419,14 +544,43 @@ impl MipsApp {
         }
     }
 
+    /// A toast's action button was pressed.
+    fn handle_notice_action(&mut self, ctx: &egui::Context, frame: &eframe::Frame, action: NoticeAction) {
+        match action {
+            NoticeAction::OpenMessages => self.handle_action(ctx, frame, Action::Focus(Tab::Messages)),
+            NoticeAction::Undo(token) => self.undo(ctx, token),
+            NoticeAction::Dismiss => {}
+            NoticeAction::Assemble => self.handle_action(ctx, frame, Action::Assemble),
+            NoticeAction::ShowStage(stage) => self.handle_action(ctx, frame, Action::SwitchStage(stage)),
+            NoticeAction::GoToConsole => self.handle_action(ctx, frame, Action::FocusConsoleInput),
+        }
+    }
+
+    /// Put back what an Undo toast captured (SS §9.4): the layouts, the
+    /// breakpoints, or the settings (applied at once).
+    pub(in crate::app) fn undo(&mut self, ctx: &egui::Context, token: UndoToken) {
+        match token {
+            UndoToken::Layout(snapshot) => self.workbench.restore(*snapshot),
+            UndoToken::Breakpoints(book) => self.restore_breakpoints(*book),
+            UndoToken::Settings(settings) => {
+                self.settings = *settings;
+                self.apply_pending_settings(ctx);
+            }
+        }
+    }
+
     /// Process everything queued during this frame.
     fn process(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         // Handling one item can queue more (e.g. a welcome choice); a few rounds suffice.
         for _ in 0..4 {
+            let notices = self.shell.notifier.take_triggered();
             let actions = std::mem::take(&mut self.actions);
             let commands = std::mem::take(&mut self.shell.commands);
-            if actions.is_empty() && commands.is_empty() {
+            if notices.is_empty() && actions.is_empty() && commands.is_empty() {
                 return;
+            }
+            for notice in notices {
+                self.handle_notice_action(ctx, frame, notice);
             }
             for action in actions {
                 self.handle_action(ctx, frame, action);
@@ -436,6 +590,12 @@ impl MipsApp {
             }
             ctx.request_repaint();
         }
+    }
+
+    /// Apply the settings changed since they were last applied.
+    fn apply_pending_settings(&mut self, ctx: &egui::Context) {
+        let before = std::mem::replace(&mut self.shell.settings_seen, self.settings.clone());
+        self.apply_settings_changes(ctx, &before);
     }
 
     /// React to settings changed this frame (by the settings window, menus or panels).
@@ -471,6 +631,10 @@ impl MipsApp {
         }
     }
 
+    /// The shell's shortcuts (SS §10), unless a modal window is open (D61).
+    /// Outside Write, the editor's Ctrl+F / Ctrl+H / Ctrl+G / Ctrl+/ switch
+    /// to Write and go to the editor, and F1 opens the Reference window (D62,
+    /// D10); in Write the editor handles them.
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if self.modal_open() {
             return;
@@ -478,6 +642,7 @@ impl MipsApp {
         for key in ctx.input_mut(shortcuts::consume) {
             let cmd = match key {
                 ShellKey::Assemble => Command::Act(Action::Assemble),
+                // On a finished program this runs it again (D4, `handle_action`).
                 ShellKey::Run => Command::Act(Action::Run),
                 ShellKey::Pause => Command::Act(Action::Pause),
                 ShellKey::Step => Command::Act(Action::Step),
@@ -490,8 +655,19 @@ impl MipsApp {
                 ShellKey::Open => Command::Act(Action::OpenFile),
                 ShellKey::Save => Command::Act(Action::Save),
                 ShellKey::SaveAs => Command::Act(Action::SaveAs),
+                ShellKey::StageWrite => Command::Act(Action::SwitchStage(Stage::Write)),
+                ShellKey::StageAssemble => Command::Act(Action::SwitchStage(Stage::Assemble)),
+                ShellKey::StageRun => Command::Act(Action::SwitchStage(Stage::Run)),
             };
             self.shell.commands.push(cmd);
+        }
+        if self.workbench.stage != Stage::Write {
+            for cmd in ctx.input_mut(shortcuts::consume_editor_keys) {
+                self.shell.commands.push(Command::Editor(cmd));
+            }
+            if ctx.input_mut(|i| shortcuts::consume_exact(i, &shortcuts::REFERENCE)) {
+                self.shell.commands.push(Command::OpenWindow(ShellWindow::Reference(None)));
+            }
         }
     }
 
@@ -556,27 +732,8 @@ impl MipsApp {
         }
     }
 
-    fn status_info(&mut self, ctx: &egui::Context, state: &UiState) -> StatusBarInfo {
-        let loaded = self.machine.status != Status::Idle;
-        let now = ctx.input(|i| i.time);
-        StatusBarInfo {
-            kind: Some(state.status),
-            pc: loaded.then_some(self.machine.cpu.pc),
-            instruction: status_bar::pc_instruction(&self.machine, self.settings.reg_names),
-            executed: self.machine.stats.instructions,
-            history: self.machine.history.len(),
-            history_limit: self.machine.history.limit(),
-            file_title: self.display_title(),
-            cursor: self.editor_cursor(),
-            note: self.shell.notifier.status_note(now),
-        }
-    }
-
     /// What the header and status models read (C13), with the document
     /// values precomputed so header and status code never call `Document` methods.
-    ///
-    /// `pub` (not `pub(in crate::app)`): nothing calls it until SHELL draws the
-    /// header and status bar, and rule 10 forbids dead-code allows.
     pub fn stage_inputs(&self, now: SystemTime) -> StageInputs<'_> {
         let problems = self.doc.problems();
         StageInputs {
@@ -599,54 +756,230 @@ impl MipsApp {
         }
     }
 
-    /// Stage and tab routing after an assembly (SS §5.7). `assemble()` itself
-    /// never focuses a tab. Stub → SHELL: today's focus (the Text Segment
-    /// after an explicit success when the setting asks for it, Messages after
-    /// a failure).
+    /// Stage and tab routing after an assembly (SS §5.7, WA §6.1); `assemble()`
+    /// itself never focuses a tab.
+    ///
+    /// * explicit success → Assemble when "show the Listing after assembling"
+    ///   is on (or Assemble is shown already), with the Report in front when
+    ///   there are warnings;
+    /// * explicit failure → Assemble with the Report (the failure view);
+    /// * automatic success → stay;
+    /// * automatic failure → stay, with an Error notice that opens Messages.
     pub(in crate::app) fn after_assemble(&mut self, ctx: &egui::Context, outcome: AssembleOutcome) {
-        // stub → SHELL
-        let _ = ctx;
-        if outcome.ok {
-            if outcome.explicit && self.settings.show_text_after_assemble {
-                self.workbench.focus(Tab::TextSegment);
+        if !outcome.ok
+            && let Some(go) = &mut self.shell.run_command
+        {
+            // A run command whose automatic assembly failed stays where it was given.
+            *go = false;
+        }
+        match (outcome.explicit, outcome.ok) {
+            (true, true) => {
+                if self.settings.show_text_after_assemble || self.workbench.stage == Stage::Assemble {
+                    self.workbench.switch(Stage::Assemble);
+                    if outcome.warnings > 0 {
+                        self.workbench.focus(Tab::Report);
+                    }
+                }
             }
-        } else {
-            self.workbench.focus(Tab::Messages);
+            (true, false) => {
+                self.workbench.switch(Stage::Assemble);
+                self.workbench.focus(Tab::Report);
+            }
+            (false, true) => {}
+            (false, false) => {
+                let s = if outcome.errors == 1 { "" } else { "s" };
+                let title = format!("Assembly failed: {} error{s}", outcome.errors);
+                let notice = NoticeBuilder::new(NoticeKind::Error, title)
+                    .detail("(see Messages)")
+                    .toast()
+                    .action(NoticeAction::OpenMessages);
+                self.notify(ctx, notice);
+            }
         }
     }
 
     /// Every stage, tab and notice reaction to a stop or an input wait (SS
-    /// §5.7, D66); `app/run.rs` never focuses a tab. Stub → SHELL: today's
-    /// focus (the Text Segment on a breakpoint, Messages on a runtime error,
-    /// the console input on a wait).
+    /// §5.7, D66); `app/run.rs` never focuses a tab.
+    ///
+    /// * In Run: stay; a breakpoint brings the Code view to the front, a
+    ///   runtime error the Messages tab, an input wait the Console's input
+    ///   (in Compact the drawer opens through `set_input_waiting`).
+    /// * In Assemble: show Run, then as in Run.
+    /// * In Write: never leave the editor; a notice offers **Show** (Run) or,
+    ///   for an input wait, **Go to console**.
+    ///
+    /// The stops of a run command given in Write or Assemble count as stops
+    /// in Run, since that command shows Run.
     pub(in crate::app) fn after_stop(&mut self, ctx: &egui::Context, ev: StopEvent) {
-        // stub → SHELL
-        match ev {
-            StopEvent::Breakpoint { .. } => self.workbench.focus(Tab::TextSegment),
-            StopEvent::RuntimeError => self.workbench.focus(Tab::Messages),
-            StopEvent::InputWait => self.focus_console_input(ctx),
-            StopEvent::Halted => {}
+        let stage = if self.shell.run_command == Some(true) { Stage::Run } else { self.workbench.stage };
+        match stage {
+            Stage::Run => self.stop_in_run(ctx, ev),
+            Stage::Assemble => {
+                self.workbench.switch(Stage::Run);
+                self.stop_in_run(ctx, ev);
+            }
+            Stage::Write => self.stop_in_write(ctx, ev),
         }
     }
 
-    fn show_dock(&mut self, ui: &mut egui::Ui) {
-        self.shell.workspace = ui.available_rect_before_wrap();
-        let mut cx = PanelCtx {
-            machine: &mut self.machine,
-            doc: &mut self.doc,
-            settings: &mut self.settings,
-            log: &mut self.log,
-            run: &self.run,
-            nav: &mut self.nav,
-            actions: &mut self.actions,
-            stage: self.workbench.stage,
-            mode: self.workbench.mode,
-            ui: &self.shell.frame_ui,
-            run_view: &self.run_view,
-            breakpoints: &self.shell.breakpoints,
-            chrome: &mut self.shell.chrome,
+    fn stop_in_run(&mut self, ctx: &egui::Context, ev: StopEvent) {
+        match ev {
+            StopEvent::Breakpoint { .. } => self.workbench.focus(Tab::Code),
+            StopEvent::RuntimeError => self.workbench.focus(Tab::Messages),
+            StopEvent::InputWait => self.focus_console_input(ctx),
+            StopEvent::Halted => self.workbench.switch(Stage::Run),
+        }
+    }
+
+    fn stop_in_write(&mut self, ctx: &egui::Context, ev: StopEvent) {
+        if let Some(notice) = self.stop_notice(ev) {
+            self.notify(ctx, notice);
+        }
+    }
+
+    /// The notice for a stop while the user is in Write (SS §5.7): **Show**
+    /// switches to Run; an input wait offers **Go to console** (once per wait).
+    pub(in crate::app) fn stop_notice(&self, ev: StopEvent) -> Option<NoticeBuilder> {
+        let show = NoticeAction::ShowStage(Stage::Run);
+        let notice = match ev {
+            StopEvent::Breakpoint { .. } => NoticeBuilder::new(NoticeKind::Info, "Paused at breakpoint").action(show),
+            StopEvent::RuntimeError => {
+                NoticeBuilder::new(NoticeKind::Error, "Runtime error").detail("(see Messages)").action(show)
+            }
+            StopEvent::Halted => {
+                let (kind, text) = match &self.machine.status {
+                    Status::Halted(halt) => reports::halt_message(halt),
+                    _ => (LogKind::Success, "The program finished.".to_string()),
+                };
+                let kind = if kind == LogKind::Success { NoticeKind::Success } else { NoticeKind::Warning };
+                NoticeBuilder::new(kind, text).action(show)
+            }
+            StopEvent::InputWait => {
+                // Once per wait (stepping again while it waits says it in the status bar).
+                let req = self.machine.pending_request().filter(|_| !self.shell.was_waiting)?;
+                let text = reports::input_wait_note(req);
+                NoticeBuilder::new(NoticeKind::Warning, text).action(NoticeAction::GoToConsole)
+            }
         };
-        self.workbench.show(ui, &mut self.panels, &mut cx);
+        Some(notice.toast())
+    }
+
+    /// The header, the status bar and (Run) the history bar (SS §4.1, §4.4 steps 5–7).
+    fn show_chrome(&mut self, ui: &mut egui::Ui, mode: LayoutMode) {
+        let ctx = ui.ctx().clone();
+        let m = wb::metrics::metrics_ctx(&ctx);
+        let p = palette_ctx(&ctx);
+        let stage = self.workbench.stage;
+        let state = &self.shell.frame_ui;
+        let inputs = self.stage_inputs(SystemTime::now());
+        let write = write_stage::header(&inputs);
+        let assemble = assemble_stage::header(&inputs);
+        let breakpoints = self.shell.breakpoints.total();
+        let run = run_controls(state, &self.run_view.situation, self.settings.run_speed, breakpoints);
+        let menu = MenuCtx { state, settings: &self.settings, workbench: &self.workbench, breakpoints };
+        let cx = HeaderCtx {
+            inputs: &inputs,
+            stage,
+            mode,
+            greyed: greyed_stages(state),
+            write: &write,
+            assemble: &assemble,
+            run: &run,
+            menu: &menu,
+        };
+        let mut commands = Vec::new();
+        let header = egui::Panel::top("wb-header")
+            .exact_size(m.header_h)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(p.panel))
+            .show(ui, |ui| header::show(ui, &cx, &mut commands));
+        let rect = header.response.rect;
+        let rule = p.header_rule;
+        ui.painter().hline(rect.x_range(), rect.bottom() - rule.width / 2.0, rule);
+
+        let line = status_bar::line_for(stage, &inputs);
+        let clicked = egui::Panel::bottom("wb-status")
+            .exact_size(m.status_h)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(p.status_bg))
+            .show(ui, |ui| status_bar::show(ui, &line))
+            .inner;
+
+        let rewind = (stage == Stage::Run)
+            .then(|| {
+                let history =
+                    HistoryBarCtx { machine: &self.machine, run_view: &self.run_view, settings: &self.settings };
+                egui::Panel::bottom("wb-history")
+                    .exact_size(m.history_h)
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| history_bar::show(ui, &history))
+                    .inner
+            })
+            .flatten();
+
+        self.shell.anchors = header.inner.anchors;
+        self.shell.logo = header.inner.logo.rect;
+        self.shell.commands.extend(commands);
+        match clicked {
+            Some(StatusClick::Statistics) => self.actions.push(Action::ShowStatistics),
+            Some(StatusClick::Machine) => self.actions.push(Action::Focus(Tab::Machine)),
+            None => {}
+        }
+        self.actions.extend(rewind);
+    }
+
+    /// The body (SS §4.4 step 8): the canvas grid over the whole workspace,
+    /// then exactly one `Workbench::show` for the stage's dock, inset by the
+    /// gutter. Afterwards a debugger edit made by a panel drops the recorded
+    /// future (`on_state_edited`).
+    fn show_body(&mut self, ui: &mut egui::Ui, mode: LayoutMode) {
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            let workspace = ui.max_rect();
+            self.shell.workspace = workspace;
+            wb::canvas::grid(ui.painter(), workspace, &palette_ctx(ui.ctx()));
+            let body = Self::dock_body(workspace, mode);
+            self.workbench.prepare(body, mode);
+            let mut dock_ui = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(*ui.layout()));
+            let mut cx = PanelCtx {
+                machine: &mut self.machine,
+                doc: &mut self.doc,
+                settings: &mut self.settings,
+                log: &mut self.log,
+                run: &self.run,
+                nav: &mut self.nav,
+                actions: &mut self.actions,
+                stage: self.workbench.stage,
+                mode,
+                ui: &self.shell.frame_ui,
+                run_view: &self.run_view,
+                breakpoints: &self.shell.breakpoints,
+                chrome: &mut self.shell.chrome,
+            };
+            self.workbench.show(&mut dock_ui, &mut self.panels, &mut cx);
+        });
+        if std::mem::take(&mut self.shell.chrome.state_edited) {
+            self.on_state_edited();
+        }
+    }
+
+    /// The dock's rect in the workspace: inset by the gutter at the sides
+    /// (20 / 16 / 16) and by the dock gap from the header and the bottom
+    /// chrome (16 / 12 / 12), as on the boards (SS §4.1, §11.1).
+    pub fn dock_body(workspace: egui::Rect, mode: LayoutMode) -> egui::Rect {
+        workspace.shrink2(egui::vec2(mode.gutter(), mode.gap()))
+    }
+
+    /// The toast cards, over the workspace and above the bottom chrome (SS §9.3).
+    fn show_toasts(&mut self, ctx: &egui::Context, time: f64) {
+        let m = wb::metrics::metrics_ctx(ctx);
+        let history = if self.workbench.stage == Stage::Run { m.history_h } else { 0.0 };
+        let anchor =
+            ToastAnchor { workspace: self.shell.workspace, bottom_chrome: m.status_h + history, gap: TOAST_GAP * m.s };
+        toasts::show(ctx, &mut self.shell.notifier, anchor, time);
     }
 
     fn update_title(&mut self, ctx: &egui::Context) {
@@ -672,49 +1005,48 @@ impl eframe::App for MipsApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let now = Instant::now();
+        // 1. Style and keyboard-navigation tracking.
         self.apply_style(&ctx);
-        let settings_before = self.settings.clone();
+        wb::focus::track(&ctx);
+        self.shell.settings_seen = self.settings.clone();
 
+        // 2. Window close, dropped files and shortcuts.
         self.handle_close_request(&ctx);
         self.handle_dropped_files(&ctx);
         self.handle_shortcuts(&ctx);
 
-        // Execute first so every panel draws this frame's state.
+        // 3. Execute first so every surface draws this frame's state.
         self.tick_run_loop(&ctx, now);
         self.drain_events(&ctx);
         self.track_waiting(&ctx);
         self.update_run_view(now);
         self.tick_live_check(&ctx);
 
+        // 4. This frame's state.
         let time = ctx.input(|i| i.time);
         self.shell.notifier.tick(time, None);
-        let state = self.ui_state(&ctx, now);
-        self.shell.frame_ui = state.clone();
+        self.shell.frame_ui = self.ui_state(&ctx, now);
         self.shell.frame_note = self.shell.notifier.status_note(time);
-        let menu = MenuCtx {
-            state: &state,
-            settings: &self.settings,
-            workbench: &self.workbench,
-            breakpoints: self.shell.breakpoints.total(),
-        };
-        let commands = &mut self.shell.commands;
-        egui::Panel::top("mips-menu-bar").show(ui, |ui| menus::menu_bar(ui, &menu, commands));
-        egui::Panel::top("mips-toolbar").show(ui, |ui| toolbar::toolbar(ui, &state, commands));
-        let info = self.status_info(&ctx, &state);
-        if egui::Panel::bottom("mips-status-bar").show(ui, |ui| status_bar::show_legacy(ui, &info)).inner {
-            self.actions.push(Action::ShowStatistics);
-        }
-        self.show_dock(ui);
-        if std::mem::take(&mut self.shell.chrome.state_edited) {
-            self.on_state_edited();
-        }
+        let mode = LayoutMode::of(ctx.content_rect().width());
+        let waiting = self.machine.pending_request().is_some_and(|r| r.is_console());
+        self.workbench.set_input_waiting(waiting);
+
+        // 5–8. Header, status bar, history bar, then the stage's dock.
+        self.show_chrome(ui, mode);
+        self.show_body(ui, mode);
+
+        // 9–10. Windows, toasts, Phosphor's scanlines (over windows and popups) and the drop hint.
         self.show_windows(&ctx, frame);
+        self.show_toasts(&ctx, time);
+        wb::canvas::scanlines(&ctx, ctx.content_rect());
         self.paint_drop_hint(&ctx);
 
+        // 11. What the frame asked for, then the frame's upkeep.
         self.process(&ctx, frame);
-        self.apply_settings_changes(&ctx, &settings_before);
+        self.apply_pending_settings(&ctx);
         self.sync_breakpoint_lines();
         self.watch_includes(&ctx);
+        self.workbench.after_frame();
         self.update_title(&ctx);
         self.schedule_repaint(&ctx, now);
     }
@@ -728,6 +1060,10 @@ impl eframe::App for MipsApp {
             self.shell.discard_draft,
         );
         self.breakpoints_into_session(&mut session);
+        if session.dirty {
+            // "auto-saved draft {hh:mm}" in the editor's file tab (WA §9).
+            self.doc.draft_saved_at = Some(SystemTime::now());
+        }
         persist::save(storage, &self.settings, &session, &self.shell.bp_store);
         persist::save_workbench(storage, &self.workbench);
     }

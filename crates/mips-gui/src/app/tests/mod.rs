@@ -41,7 +41,16 @@ struct Harness {
 }
 
 impl Harness {
+    /// A fresh app with the Welcome window closed (it is modal and would block
+    /// every shortcut, D61); [`Harness::with_welcome`] keeps it open.
     fn new() -> Self {
+        let mut h = Self::with_welcome();
+        h.app.shell.windows.show_welcome = false;
+        h
+    }
+
+    /// A fresh app as it starts for a user: the Welcome window open.
+    fn with_welcome() -> Self {
         let ctx = egui::Context::default();
         let app = MipsApp::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
         Self { ctx, frame: eframe::Frame::_new_kittest(), app, time: 0.0 }

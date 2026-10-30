@@ -20,6 +20,10 @@ pub const NEW: KeyboardShortcut = KeyboardShortcut::new(CTRL, Key::N);
 pub const OPEN: KeyboardShortcut = KeyboardShortcut::new(CTRL, Key::O);
 pub const SAVE: KeyboardShortcut = KeyboardShortcut::new(CTRL, Key::S);
 pub const SAVE_AS: KeyboardShortcut = KeyboardShortcut::new(CTRL_SHIFT, Key::S);
+/// Ctrl+1 / Ctrl+2 / Ctrl+3: show the Write, Assemble or Run stage (PLAN D8).
+pub const STAGE_WRITE: KeyboardShortcut = KeyboardShortcut::new(CTRL, Key::Num1);
+pub const STAGE_ASSEMBLE: KeyboardShortcut = KeyboardShortcut::new(CTRL, Key::Num2);
+pub const STAGE_RUN: KeyboardShortcut = KeyboardShortcut::new(CTRL, Key::Num3);
 
 // Handled by the editor panel (listed for the menus and the help window).
 pub const UNDO: KeyboardShortcut = KeyboardShortcut::new(CTRL, Key::Z);
@@ -31,6 +35,9 @@ pub const FIND: KeyboardShortcut = KeyboardShortcut::new(CTRL, Key::F);
 pub const REPLACE: KeyboardShortcut = KeyboardShortcut::new(CTRL, Key::H);
 pub const GOTO_LINE: KeyboardShortcut = KeyboardShortcut::new(CTRL, Key::G);
 pub const TOGGLE_COMMENT: KeyboardShortcut = KeyboardShortcut::new(CTRL, Key::Slash);
+/// F1: the reference for the word at the editor's caret (in Write, the editor
+/// handles it); in Assemble and Run the shell opens the Reference window (D10, D62).
+pub const REFERENCE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F1);
 
 /// Editor shortcuts the shell sends to the editor when the stage is not Write
 /// (PLAN D62; SHELL wires them). They are not in [`SHELL`]: in Write the editor
@@ -58,11 +65,14 @@ pub enum ShellKey {
     Open,
     Save,
     SaveAs,
+    StageWrite,
+    StageAssemble,
+    StageRun,
 }
 
 /// Shell shortcuts, in the order their commands run when several are pressed
 /// in one frame. Modifiers must match exactly (see [`consume`]).
-pub const SHELL: [(ShellKey, KeyboardShortcut); 13] = [
+pub const SHELL: [(ShellKey, KeyboardShortcut); 16] = [
     (ShellKey::SaveAs, SAVE_AS),
     (ShellKey::Save, SAVE),
     (ShellKey::New, NEW),
@@ -76,6 +86,9 @@ pub const SHELL: [(ShellKey, KeyboardShortcut); 13] = [
     (ShellKey::StepBack, STEP_BACK),
     (ShellKey::ToggleBreakpoint, TOGGLE_BREAKPOINT),
     (ShellKey::Reset, RESET),
+    (ShellKey::StageWrite, STAGE_WRITE),
+    (ShellKey::StageAssemble, STAGE_ASSEMBLE),
+    (ShellKey::StageRun, STAGE_RUN),
 ];
 
 /// Remove the shell's shortcuts from this frame's input and return the
@@ -86,18 +99,26 @@ pub const SHELL: [(ShellKey, KeyboardShortcut); 13] = [
 /// Assemble, and Ctrl+Shift+N is not New. (Ctrl and Cmd still match
 /// [`Modifiers::COMMAND`] as usual.)
 pub fn consume(input: &mut InputState) -> Vec<ShellKey> {
-    SHELL
-        .iter()
-        .filter(|(_, sc)| {
-            let before = input.events.len();
-            input.events.retain(|e| {
-                !matches!(e, Event::Key { key, modifiers, pressed: true, .. }
-                    if *key == sc.logical_key && modifiers.matches_exact(sc.modifiers))
-            });
-            input.events.len() < before
-        })
-        .map(|(k, _)| *k)
-        .collect()
+    SHELL.iter().filter(|(_, sc)| consume_exact(input, sc)).map(|(k, _)| *k).collect()
+}
+
+/// Remove the editor shortcuts of [`EDITOR_KEYS`] (Ctrl+F, Ctrl+H, Ctrl+G,
+/// Ctrl+/) from this frame's input and return their commands, in that order.
+/// The shell calls it only outside the Write stage (PLAN D62): there it
+/// switches to Write and sends the request; in Write the editor handles the
+/// keys itself. Modifiers must match exactly, as in [`consume`].
+pub fn consume_editor_keys(input: &mut InputState) -> Vec<EditorCommand> {
+    EDITOR_KEYS.iter().filter(|(sc, _)| consume_exact(input, sc)).map(|(_, c)| *c).collect()
+}
+
+/// Remove every press of `sc` (exact modifiers) from the input; whether there was one.
+pub fn consume_exact(input: &mut InputState, sc: &KeyboardShortcut) -> bool {
+    let before = input.events.len();
+    input.events.retain(|e| {
+        !matches!(e, Event::Key { key, modifiers, pressed: true, .. }
+            if *key == sc.logical_key && modifiers.matches_exact(sc.modifiers))
+    });
+    input.events.len() < before
 }
 
 /// Display text such as `Ctrl+Shift+S`, `Ctrl+/` or `F5`, using the platform's
@@ -116,7 +137,7 @@ pub struct HelpSection {
 }
 
 /// Everything listed in Help ▸ Keyboard shortcuts.
-pub const HELP: [HelpSection; 3] = [
+pub const HELP: [HelpSection; 4] = [
     HelpSection {
         title: "Running programs",
         rows: &[
@@ -136,6 +157,14 @@ pub const HELP: [HelpSection; 3] = [
         ],
     },
     HelpSection {
+        title: "Stages",
+        rows: &[
+            (STAGE_WRITE, "Switch to Write (stage 1)"),
+            (STAGE_ASSEMBLE, "Switch to Assemble (stage 2)"),
+            (STAGE_RUN, "Switch to Run (stage 3)"),
+        ],
+    },
+    HelpSection {
         title: "Files",
         rows: &[(NEW, "New file"), (OPEN, "Open a file"), (SAVE, "Save"), (SAVE_AS, "Save under a new name")],
     },
@@ -148,6 +177,7 @@ pub const HELP: [HelpSection; 3] = [
             (REPLACE, "Find and replace"),
             (GOTO_LINE, "Go to line"),
             (TOGGLE_COMMENT, "Comment / uncomment the selected lines"),
+            (REFERENCE, "Reference for the word at the cursor (in Assemble and Run: the Reference window)"),
         ],
     },
 ];
@@ -208,6 +238,48 @@ mod tests {
         }
         let unique: HashSet<_> = listed.iter().collect();
         assert_eq!(unique.len(), listed.len(), "help rows must not repeat");
+    }
+
+    #[test]
+    fn stage_keys_are_ctrl_digits_with_exact_modifiers() {
+        let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+        let mut input = InputState::default();
+        input.events = vec![
+            press(Key::Num3, ctrl),
+            press(Key::Num1, Modifiers { shift: true, ..ctrl }),
+            press(Key::Num2, Modifiers { alt: true, ..ctrl }),
+            press(Key::Num2, Modifiers::NONE),
+            press(Key::Num1, ctrl),
+        ];
+        assert_eq!(consume(&mut input), vec![ShellKey::StageWrite, ShellKey::StageRun]);
+        assert_eq!(input.events.len(), 3, "Ctrl+Shift+1, Ctrl+Alt+2 and a bare 2 are left alone");
+        let stages = HELP.iter().find(|s| s.title == "Stages").expect("a Stages section");
+        let rows: Vec<&str> = stages.rows.iter().map(|r| r.1).collect();
+        assert_eq!(rows, ["Switch to Write (stage 1)", "Switch to Assemble (stage 2)", "Switch to Run (stage 3)"]);
+        assert_eq!(text(&Context::default(), &STAGE_ASSEMBLE), "Ctrl+2");
+    }
+
+    #[test]
+    fn editor_keys_are_consumed_only_when_asked() {
+        let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+        let mut input = InputState::default();
+        input.events = vec![
+            press(Key::Slash, ctrl),
+            press(Key::F, Modifiers { shift: true, ..ctrl }),
+            press(Key::G, ctrl),
+            press(Key::Z, ctrl),
+            press(Key::F, ctrl),
+            press(Key::H, ctrl),
+        ];
+        // The shell keys never include them.
+        assert!(consume(&mut input).is_empty());
+        assert_eq!(input.events.len(), 6);
+        let got = consume_editor_keys(&mut input);
+        assert_eq!(
+            got,
+            vec![EditorCommand::Find, EditorCommand::Replace, EditorCommand::GotoLine, EditorCommand::ToggleComment]
+        );
+        assert_eq!(input.events.len(), 2, "Ctrl+Shift+F and Ctrl+Z stay for the panels");
     }
 
     #[test]
