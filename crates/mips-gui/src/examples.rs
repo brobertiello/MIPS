@@ -4,6 +4,8 @@
 //! Every program starts with a header comment explaining what it teaches,
 //! which panels to watch and any settings it needs.
 
+use std::sync::OnceLock;
+
 /// One example program shown in File ▸ Examples.
 #[derive(Debug)]
 pub struct Example {
@@ -182,6 +184,103 @@ pub fn default_program() -> &'static str {
     EXAMPLES.iter().find(|e| e.file_name == "hello.asm").unwrap_or(&EXAMPLES[0]).source
 }
 
+/// The tag the Examples tab shows for an example (WA §4.4), computed once
+/// per bundled example: see [`derive_tag`].
+pub fn tags(example: &Example) -> &'static str {
+    static TAGS: OnceLock<Vec<&'static str>> = OnceLock::new();
+    let all = TAGS.get_or_init(|| EXAMPLES.iter().map(|e| derive_tag(e.source)).collect());
+    match EXAMPLES.iter().position(|e| std::ptr::eq(e, example)) {
+        Some(i) => all[i],
+        None => derive_tag(example.source),
+    }
+}
+
+/// The most telling keyword a program's code uses, in this order:
+/// `MMIO` (the device registers at `0xffff0000`, or the Bitmap Display),
+/// `CP0` (`mfc0`, `mtc0`, `eret`, `.ktext`), `FPU` (three or more
+/// floating-point statements), `jal/jr` (a procedure that saves `$ra` on the
+/// stack), `lb/sb` or `lw/sw` (whichever is used more), `branch`, `syscall`;
+/// empty when none is found. Every example makes syscalls, so the rarer
+/// keywords win.
+pub fn derive_tag(source: &str) -> &'static str {
+    use crate::panels::editor::highlight::{TokenKind, classify_line};
+    let mut mmio = source.to_ascii_lowercase().contains("bitmap display");
+    let (mut cp0, mut fpu, mut saves_ra, mut words, mut bytes, mut branch, mut syscall) =
+        (false, 0usize, false, 0usize, 0usize, false, false);
+    let number = |t: &str| -> Option<u64> {
+        match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+            Some(hex) => u64::from_str_radix(hex, 16).ok(),
+            None => t.parse().ok(),
+        }
+    };
+    for line in source.lines() {
+        let tokens = classify_line(line, None);
+        let mut sig = tokens
+            .iter()
+            .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment | TokenKind::Punct))
+            .map(|t| (t.kind, &line[t.range.clone()]))
+            .skip_while(|(k, _)| *k == TokenKind::LabelDef);
+        let Some((kind, mnemonic)) = sig.next() else { continue };
+        let m = mnemonic.to_ascii_lowercase();
+        let ops: Vec<(TokenKind, &str)> = sig.collect();
+        if kind == TokenKind::Directive {
+            cp0 |= m == ".ktext" || m == ".kdata";
+            continue;
+        }
+        if !matches!(kind, TokenKind::Instruction | TokenKind::Pseudo) {
+            continue;
+        }
+        let regs: Vec<&str> = ops.iter().filter(|(k, _)| *k == TokenKind::Register).map(|(_, t)| *t).collect();
+        let numbers: Vec<u64> =
+            ops.iter().filter(|(k, _)| *k == TokenKind::Number).filter_map(|(_, t)| number(t)).collect();
+        mmio |= (m == "lui" && numbers.contains(&0xffff))
+            || numbers.iter().any(|n| (0xffff_0000..=0xffff_00ff).contains(n));
+        cp0 |= matches!(m.as_str(), "mfc0" | "mtc0" | "eret");
+        let fp_op = m.ends_with(".s") || m.ends_with(".d") || m.ends_with(".w") || m.ends_with("c1");
+        if fp_op
+            || regs
+                .iter()
+                .any(|r| r.starts_with("$f") && r.len() > 2 && r[2..].starts_with(|c: char| c.is_ascii_digit()))
+        {
+            fpu += 1;
+        }
+        match m.as_str() {
+            "sw" if regs.first().is_some_and(|r| *r == "$ra" || *r == "$31") => {
+                saves_ra = true;
+                words += 1;
+            }
+            "lw" | "sw" => words += 1,
+            "lb" | "lbu" | "sb" => bytes += 1,
+            "syscall" => syscall = true,
+            _ => {}
+        }
+        branch |= matches!(
+            m.as_str(),
+            "b" | "beqz" | "bnez" | "blt" | "bltu" | "bgt" | "bgtu" | "ble" | "bleu" | "bge" | "bgeu"
+        ) || (m.starts_with('b')
+            && mips_core::isa::Op::from_mnemonic(&m).is_some_and(|op| op.has_delay_slot()));
+    }
+    if mmio {
+        "MMIO"
+    } else if cp0 {
+        "CP0"
+    } else if fpu >= 3 {
+        "FPU"
+    } else if saves_ra {
+        "jal/jr"
+    } else if bytes > words {
+        "lb/sb"
+    } else if words > 0 {
+        "lw/sw"
+    } else if branch {
+        "branch"
+    } else if syscall {
+        "syscall"
+    } else {
+        ""
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +412,85 @@ mod tests {
     fn string_literals_are_found() {
         let src = "let a = \"Delay slots\"; let q = '\"'; f(\"All settings…\", \"say \\\"hi\\\"\");";
         assert_eq!(string_literals(src), vec!["Delay slots", "All settings…", "say hi"]);
+    }
+
+    #[test]
+    fn example_tags_name_what_each_program_is_about() {
+        let tag = |file: &str| tags(EXAMPLES.iter().find(|e| e.file_name == file).expect(file));
+        assert_eq!(tag("hello.asm"), "syscall");
+        assert_eq!(tag("loops.asm"), "branch");
+        assert_eq!(tag("arrays.asm"), "lw/sw");
+        assert_eq!(tag("factorial.asm"), "jal/jr");
+        assert_eq!(tag("floating_point.asm"), "FPU");
+        assert_eq!(tag("bitmap_demo.asm"), "MMIO");
+        assert_eq!(tag("keyboard_echo.asm"), "MMIO");
+        assert_eq!(tag("exception_handler.asm"), "CP0");
+        // Every bundled example gets a tag, from the fixed set.
+        for e in EXAMPLES {
+            let t = tags(e);
+            assert!(
+                ["MMIO", "CP0", "FPU", "jal/jr", "lb/sb", "lw/sw", "branch", "syscall"].contains(&t),
+                "{}: {t:?}",
+                e.file_name
+            );
+            assert_eq!(t, derive_tag(e.source), "cached");
+        }
+        // Rules on small programs: comments never count.
+        assert_eq!(
+            derive_tag(
+                "main: li $v0, 10
+ syscall
+"
+            ),
+            "syscall"
+        );
+        assert_eq!(
+            derive_tag(
+                "# mfc0 lui 0xffff
+main: beq $t0, $t1, main
+"
+            ),
+            "branch"
+        );
+        assert_eq!(
+            derive_tag(
+                "main: lb $t0, 0($a0)
+ sb $t0, 1($a0)
+ lw $t1, 0($a0)
+"
+            ),
+            "lb/sb"
+        );
+        assert_eq!(
+            derive_tag(
+                "main: lui $t0, 0xffff
+"
+            ),
+            "MMIO"
+        );
+        assert_eq!(
+            derive_tag(
+                "main: li $t0, 0xffffffff
+"
+            ),
+            ""
+        );
+        assert_eq!(
+            derive_tag(
+                "main: mtc0 $t0, $12
+"
+            ),
+            "CP0"
+        );
+        assert_eq!(
+            derive_tag(
+                "f: sw $ra, 0($sp)
+ jr $ra
+"
+            ),
+            "jal/jr"
+        );
+        assert_eq!(derive_tag(""), "");
     }
 
     #[test]
