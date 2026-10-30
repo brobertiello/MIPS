@@ -1,9 +1,9 @@
-//! Pure (GUI-free) logic of the Labels table: filtering, sorting and previews.
+//! Pure (GUI-free) logic of Labels & Variables: filtering, sorting and previews.
 
 use mips_core::program::Symbol;
 use std::cmp::Ordering;
 
-/// Column the table is sorted by.
+/// What the lists are sorted by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SortKey {
     Name,
@@ -16,14 +16,11 @@ pub enum SortKey {
 }
 
 impl SortKey {
-    /// Every sortable column, in display order (the Value column, between
-    /// Type and Segment, cannot be sorted). The table lays its columns out
-    /// in `symbols::COLUMNS`.
-    #[cfg(test)]
+    /// Every sort order, as the Sort chip's menu lists them.
     pub const ALL: [SortKey; 6] =
         [SortKey::Name, SortKey::Address, SortKey::Type, SortKey::Segment, SortKey::Global, SortKey::Line];
 
-    /// Column title.
+    /// Its name in the Sort menu (and, lower-cased, on the chip).
     pub fn title(self) -> &'static str {
         match self {
             SortKey::Name => "Name",
@@ -35,7 +32,7 @@ impl SortKey {
         }
     }
 
-    /// What the column shows.
+    /// What the order sorts by.
     pub fn tooltip(self) -> &'static str {
         match self {
             SortKey::Name => "The label's name, as written before the colon.",
@@ -50,7 +47,7 @@ impl SortKey {
     }
 }
 
-/// Which labels to list.
+/// Which labels to list (the DATA and CODE sections).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KindFilter {
     All,
@@ -61,16 +58,6 @@ pub enum KindFilter {
 }
 
 impl KindFilter {
-    pub const ALL: [KindFilter; 3] = [KindFilter::All, KindFilter::Code, KindFilter::Data];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            KindFilter::All => "All labels",
-            KindFilter::Code => "Code labels",
-            KindFilter::Data => "Variables (data labels)",
-        }
-    }
-
     pub fn accepts(self, sym: &Symbol) -> bool {
         match self {
             KindFilter::All => true,
