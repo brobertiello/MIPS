@@ -1,13 +1,26 @@
-//! The status bar at the bottom of the window, and the colour-coded status
-//! chip shared with the toolbar.
+//! The status bar at the bottom of the window (SS §8), and the colour-coded
+//! status chip shared with the toolbar.
+//!
+//! [`line_for`] builds the [`StatusLine`] of a stage (Run: [`run::line`], the
+//! SS §8.2 table; Write and Assemble: their stage models), and [`show`] draws
+//! it as the 34·s caps bar.
+
+pub mod run;
+
+#[cfg(test)]
+mod render_tests;
+#[cfg(test)]
+mod run_tests;
 
 use crate::header::StageInputs;
 use crate::run_loop::group_thousands;
-use crate::theme::{Palette, palette};
-use crate::wb::Icon;
-use crate::workbench::Stage;
+use crate::theme::{Palette, ThemeId, palette};
+use crate::wb::text::{self as wb_text, GlyphText, Weight};
+use crate::wb::{Icon, TypeRole, focus, icons, metrics};
+use crate::workbench::{LayoutMode, Stage};
 use crate::{assemble_stage, write_stage};
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::text::TextWrapping;
+use eframe::egui::{self, Color32, CursorIcon, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use mips_core::isa::{DisasmOptions, disassemble};
 use mips_core::layout::TEXT_BASE;
 use mips_core::{Halt, Machine, Status};
@@ -312,9 +325,8 @@ pub fn show_legacy(ui: &mut egui::Ui, info: &StatusBarInfo) -> bool {
     open_statistics
 }
 
-// ---- The workbench status bar (PLAN §3 C13). SHELL-STATUS implements the
-// Run-state table and the rendering; the transitional line below maps today's
-// status chip, PC and step count (stub → SHELL-STATUS).
+// ---- The workbench status bar (PLAN §3 C13): the line model, the Run-state
+// table ([`run`]) and the rendering.
 
 /// The colour role of the status bar's lead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -368,16 +380,15 @@ pub fn line_for(stage: Stage, inputs: &StageInputs) -> StatusLine {
     match stage {
         Stage::Write => write_stage::status(inputs),
         Stage::Assemble => assemble_stage::status(inputs),
-        // stub → SHELL-STATUS: the SS §8.2 table.
-        Stage::Run => transitional_line(inputs),
+        Stage::Run => run::line(inputs),
     }
 }
 
 /// Today's status data as a status line: the status chip, PC, step count and
-/// the note or file name. Stub → SHELL-STATUS (and SHELL-HEADER for Write and
-/// Assemble), which replace it with the designed tables.
+/// the note or file name. The Run stage no longer uses it; it stays only for
+/// the transitional Write / Assemble stage models until SHELL-HEADER replaces
+/// them (INTEGRATION deletes it with `show_legacy`).
 pub fn transitional_line(inputs: &StageInputs) -> StatusLine {
-    // stub → SHELL-STATUS
     let kind = inputs.ui.status;
     let role = match kind {
         StatusKind::Idle => StatusRole::Fg,
@@ -409,59 +420,172 @@ pub fn transitional_line(inputs: &StageInputs) -> StatusLine {
     StatusLine { lead: Some(lead), items, right, right_tooltip: None, right_is_note }
 }
 
-/// Draw a status line; returns the item clicked.
-pub fn show(ui: &mut egui::Ui, line: &StatusLine) -> Option<StatusClick> {
-    // stub → SHELL-STATUS: the designed bar (34·s, status tokens, caps, icon).
+/// The text colour of a lead role (SS §8.1).
+pub fn role_color(p: &Palette, role: StatusRole) -> Color32 {
+    match role {
+        StatusRole::Fg => p.status_fg,
+        StatusRole::Ok => p.status_ok,
+        StatusRole::Warn => p.status_warn,
+        StatusRole::Error => p.status_error,
+        StatusRole::Info => p.status_info,
+    }
+}
+
+/// Size of the lead's painted icon, in em of the status font: about 10 px at
+/// the board's 12 px, each sized so its ink matches the board's glyph (the
+/// bullet 5 px, ■ 7 px, ❚❚ 9 px tall, ⚡ 5 × 8 px).
+pub fn lead_icon_em(icon: Icon) -> f32 {
+    match icon {
+        Icon::Dot => 0.38,
+        Icon::Bolt => 0.68,
+        Icon::QuarterDot | Icon::CheckRound => 0.7,
+        Icon::Stop => 0.76,
+        Icon::Pause => 0.9,
+        _ => 0.8,
+    }
+}
+
+/// The weight of the lead's text: regular as on the Light boards (`WbRun*`),
+/// semibold as on the Dark and Phosphor boards (`SysRunDark`,
+/// `SysRunPhosphor`); on Phosphor every role is #050805, so the weight is what
+/// sets the state apart.
+pub fn lead_weight(p: &Palette) -> Weight {
+    match p.id {
+        ThemeId::Light => Weight::Regular,
+        ThemeId::Dark | ThemeId::Phosphor => Weight::SemiBold,
+    }
+}
+
+/// The layout of the status bar at a content width (SS §8.1): the side
+/// padding and the gap between items, in points.
+pub fn spacing(mode: LayoutMode) -> (f32, f32) {
+    match mode {
+        LayoutMode::Wide => (20.0, 22.0),
+        LayoutMode::Medium | LayoutMode::Compact => (16.0, 20.0),
+    }
+}
+
+/// One run of status text, laid out in the `Status` role (no case change: the
+/// line's texts are already cased, SS §8.4).
+fn status_text(ui: &Ui, text: &str, color: Color32, wrap: TextWrapping) -> GlyphText {
+    wb_text::layout_glyphs(ui.ctx(), &[(text, wb_text::format(ui, TypeRole::Status, color))], wrap)
+}
+
+/// Paint `laid` with its left edge at `left`, centred on `mid`; returns its rect.
+fn paint_text(painter: &egui::Painter, laid: &GlyphText, left: f32, mid: f32, color: Color32) -> Rect {
+    let rect = Rect::from_min_size(pos2(left, mid - laid.size().y / 2.0), laid.size());
+    laid.paint(painter, rect.min - laid.galley.rect.min.to_vec2(), color);
+    rect
+}
+
+/// Draw a status line (SS §8.1) across the available width: the 34·s bar in
+/// `status_bg` (it paints its own background, so the shell's panel needs no
+/// frame), padding 0 20 (16 below Wide), items 22 apart (20); the lead's
+/// painted icon and text in the role colour, items and right text in
+/// `status_fg`. The left side never truncates; the right text shrinks first
+/// (cut with "…", the full text on hover). Returns the item clicked: `STEP` /
+/// `STEPS` → Statistics, `PC` → Machine (also by keyboard: the clickable items
+/// take Tab focus).
+pub fn show(ui: &mut Ui, line: &StatusLine) -> Option<StatusClick> {
     let p = palette(ui);
+    let m = metrics(ui);
+    let (pad, gap) = spacing(LayoutMode::of(ui.ctx().content_rect().width()));
+    let (bar, bar_response) = ui.allocate_exact_size(vec2(ui.available_width(), m.status_h), Sense::hover());
+    let painter = ui.painter_at(bar);
+    painter.rect_filled(bar, 0.0, p.status_bg);
+    let font = wb_text::font(ui, TypeRole::Status);
+    let (space, digit) = ui.ctx().fonts_mut(|f| (f.glyph_width(&font, ' '), f.glyph_width(&font, '0')));
+    let mid = bar.center().y;
+    let id = bar_response.id;
+    let mut x = bar.left() + pad;
     let mut clicked = None;
-    egui::Sides::new().shrink_left().truncate().show(
-        ui,
-        |ui| {
-            if let Some(lead) = &line.lead {
-                let color = match lead.role {
-                    StatusRole::Fg => p.status_fg,
-                    StatusRole::Ok => p.status_ok,
-                    StatusRole::Warn => p.status_warn,
-                    StatusRole::Error => p.status_error,
-                    StatusRole::Info => p.status_info,
-                };
-                ui.label(RichText::new(&lead.text).monospace().color(color));
+
+    if let Some(lead) = &line.lead {
+        let color = role_color(&p, lead.role);
+        let side = lead_icon_em(lead.icon) * font.size;
+        let slot = side.max(digit);
+        let format = wb_text::format_with(
+            wb_text::font_weighted(ui, TypeRole::Status, lead_weight(&p)),
+            TypeRole::Status,
+            color,
+        );
+        let laid = wb_text::layout_glyphs(ui.ctx(), &[(&lead.text, format)], TextWrapping::no_max_width());
+        let text = paint_text(&painter, &laid, x + slot + space, mid, color);
+        // On the capitals' centre line, half a point below the line box's centre.
+        let icon_mid = text.center().y + 0.5;
+        icons::paint(
+            &painter,
+            Rect::from_center_size(pos2(x + slot / 2.0, icon_mid), vec2(side, side)),
+            lead.icon,
+            color,
+        );
+        let lead_rect = Rect::from_min_max(pos2(x, text.top()), text.max);
+        let response = ui.interact(lead_rect, id.with("lead"), Sense::hover());
+        if let Some(tip) = run::lead_explanation(lead) {
+            response.on_hover_text(tip);
+        }
+        x = text.right() + gap;
+    }
+
+    for (i, item) in line.items.iter().enumerate() {
+        let laid = status_text(ui, &item.text, p.status_fg, TextWrapping::no_max_width());
+        let text = paint_text(&painter, &laid, x, mid, p.status_fg);
+        let hit = text.expand2(vec2(4.0, 4.0)).intersect(bar);
+        let sense = if item.click.is_some() { Sense::click() } else { Sense::hover() };
+        let mut response = ui.interact(hit, id.with(i), sense);
+        let kind = if item.click.is_some() { egui::WidgetType::Button } else { egui::WidgetType::Label };
+        response.widget_info(|| egui::WidgetInfo::labeled(kind, true, &item.text));
+        if item.click.is_some() {
+            if response.hovered() {
+                let y = text.bottom() + 1.0;
+                painter.line_segment([pos2(text.left(), y), pos2(text.right(), y)], Stroke::new(1.0, p.status_fg));
             }
-            for item in &line.items {
-                ui.separator();
-                let mut label = egui::Label::new(RichText::new(&item.text).monospace());
-                if item.click.is_some() {
-                    label = label.sense(egui::Sense::click());
-                }
-                let mut response = ui.add(label);
-                if let Some(tip) = &item.tooltip {
-                    response = response.on_hover_text(tip);
-                }
-                if response.clicked() {
-                    clicked = item.click;
-                }
-            }
-        },
-        |ui| {
-            let response = ui.label(&line.right);
-            if let Some(tip) = &line.right_tooltip {
-                response.on_hover_text(tip);
-            }
-        },
-    );
+            focus::ring(ui, &response);
+            response = response.on_hover_cursor(CursorIcon::PointingHand);
+        }
+        if let Some(tip) = &item.tooltip {
+            response = response.on_hover_text(tip);
+        }
+        if response.clicked() {
+            clicked = item.click;
+        }
+        x = text.right() + gap;
+    }
+
+    let right_edge = bar.right() - pad;
+    let room = right_edge - x;
+    if !line.right.is_empty() && room > digit {
+        let full = status_text(ui, &line.right, p.status_fg, TextWrapping::no_max_width());
+        let truncated = full.size().x > room;
+        let laid = if truncated {
+            status_text(ui, &line.right, p.status_fg, TextWrapping::truncate_at_width(room))
+        } else {
+            full
+        };
+        let text = paint_text(&painter, &laid, right_edge - laid.size().x, mid, p.status_fg);
+        if truncated || line.right_tooltip.is_some() {
+            let response = ui.interact(text, id.with("right"), Sense::hover());
+            response.on_hover_text(line.right_tooltip.as_deref().unwrap_or(&line.right));
+        }
+    }
     clicked
 }
 
 /// Exception mnemonics that keep their case in the caps status text.
 const MNEMONICS: [&str; 12] = ["Int", "AdEL", "AdES", "IBE", "DBE", "Sys", "Bp", "RI", "CpU", "Ov", "Tr", "FPE"];
 
+/// A hex literal (`0x0040`): kept as written, like the bar's `PC 0x00400068`.
+fn is_hex_literal(word: &str) -> bool {
+    word.strip_prefix("0x").is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 /// The status bar's caps: every word in capitals except exception mnemonics
-/// (`Int AdEL AdES IBE DBE Sys Bp RI CpU Ov Tr FPE`).
+/// (`Int AdEL AdES IBE DBE Sys Bp RI CpU Ov Tr FPE`) and hex literals.
 pub fn status_caps(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut word = String::new();
     let flush = |word: &mut String, out: &mut String| {
-        if MNEMONICS.contains(&word.as_str()) {
+        if MNEMONICS.contains(&word.as_str()) || is_hex_literal(word) {
             out.push_str(word);
         } else {
             out.push_str(&word.to_uppercase());
@@ -573,7 +697,15 @@ mod tests {
     #[test]
     fn status_caps_keeps_mnemonics() {
         assert_eq!(status_caps("Paused at breakpoint"), "PAUSED AT BREAKPOINT");
-        assert_eq!(status_caps("stopped: AdEL at 0x0040_0010 (Ov, Tr)"), "STOPPED: AdEL AT 0X0040_0010 (Ov, Tr)");
+        // Hex literals keep their case, like the bar's own `PC 0x00400068`.
+        assert_eq!(status_caps("stopped: AdEL at 0x0040_0010 (Ov, Tr)"), "STOPPED: AdEL AT 0x0040_0010 (Ov, Tr)");
+        assert_eq!(status_caps("breakpoint set at 0x004000ac."), "BREAKPOINT SET AT 0x004000ac.");
+        assert_eq!(status_caps("0x is no number, 0xg neither"), "0X IS NO NUMBER, 0XG NEITHER");
+        assert_eq!(
+            status_caps("every Int, AdES, IBE, DBE, Sys, Bp, RI, CpU and FPE"),
+            "EVERY Int, AdES, IBE, DBE, Sys, Bp, RI, CpU AND FPE"
+        );
+        assert_eq!(status_caps("ints and adel are words"), "INTS AND ADEL ARE WORDS");
         assert_eq!(status_caps(""), "");
     }
 
