@@ -193,7 +193,7 @@ mod tests {
     #[test]
     fn the_breakpoint_counter_names_real_menu_items() {
         let tip = super::breakpoints_tooltip();
-        assert!(tip.contains("Run › Clear All Breakpoints removes them"), "{tip}");
+        assert!(tip.contains("Run › Clear all breakpoints removes them"), "{tip}");
         assert!(tip.contains("Run › Breakpoints"), "{tip}");
     }
 }
