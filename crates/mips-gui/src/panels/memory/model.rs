@@ -1,17 +1,21 @@
 //! Pure logic behind the Memory panel: the virtual window over the 4 GiB
 //! address space, reading rows of 16 bytes, cell text in each format,
-//! go-to target resolution (addresses, labels, registers), label lookup,
-//! pointer descriptions and the stack-view layout.
+//! go-to target resolution (addresses, labels, segment names, registers)
+//! with short and long errors, label lookup, pointer descriptions, the
+//! faulting access behind a BadVAddr, and the stack-view layout.
 
 use crate::format::{self, NumFormat};
 use mips_core::cpu::CpuState;
 use mips_core::isa::registers::{GPR_NAMES, parse_gpr};
+use mips_core::isa::{Op, decode};
 use mips_core::layout::{
     DATA_BASE, EXTERN_BASE, HEAP_BASE, KDATA_BASE, KTEXT_BASE, MMIO_BASE, SP_INIT, STACK_REGION, Segment, TEXT_BASE,
 };
+use mips_core::machine::{Halt, Status};
 use mips_core::memory::Memory;
 use mips_core::mmio::Devices;
 use mips_core::program::{Program, Symbol};
+use mips_core::{ExceptionCause, Machine};
 
 /// Bytes shown per row in the word and byte views.
 pub const ROW_BYTES: u32 = 16;
@@ -168,9 +172,6 @@ pub fn word_cell_chars(fmt: NumFormat) -> usize {
     }
 }
 
-/// Width of a double cell in characters (`-1.2345678901234567e-100`).
-pub const DOUBLE_CELL_CHARS: usize = 24;
-
 /// Text of a double cell: the 64-bit pattern as an IEEE-754 double.
 pub fn double_cell_text(bits: u64) -> String {
     format::double_text(f64::from_bits(bits))
@@ -270,15 +271,52 @@ pub fn describe_pointer(program: Option<&Program>, value: u32, heap_ptr: u32) ->
     }
 }
 
+/// A go-to text that names no address: a short note for the Go to row
+/// ("needs 8 hex digits or fewer") and the full explanation for its tooltip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GotoError {
+    pub short: String,
+    pub long: String,
+}
+
+impl GotoError {
+    fn new(short: impl Into<String>, long: impl Into<String>) -> Self {
+        Self { short: short.into(), long: long.into() }
+    }
+
+    /// Text that is neither an address, a label nor a register.
+    fn other(long: impl Into<String>) -> Self {
+        Self::new("not an address, label or $register", long)
+    }
+}
+
+/// The base address of a segment name the go-to box accepts (`.data`,
+/// `.text`, `.ktext`, `.kdata`, `.extern`, `heap`, `mmio`; any case), so the
+/// jump chips can write their label into the field.
+pub fn segment_base(name: &str) -> Option<u32> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        ".data" => DATA_BASE,
+        ".text" => TEXT_BASE,
+        ".ktext" => KTEXT_BASE,
+        ".kdata" => KDATA_BASE,
+        ".extern" => EXTERN_BASE,
+        "heap" => HEAP_BASE,
+        "mmio" => MMIO_BASE,
+        _ => return None,
+    })
+}
+
 /// Resolve the go-to box text into an address. Accepts:
 /// * addresses: `0x10010000`, `10010000` (bare digits are hex);
-/// * labels: `msg` (case-sensitive; labels win over bare hex like `add`);
+/// * labels: `msg` (case-sensitive; labels win over bare hex like `add` and
+///   over segment names);
+/// * segment names: `.data`, `.text`, `.ktext`, `.kdata`, `.extern`, `heap`, `mmio`;
 /// * registers: `$sp`, `$29`, `$t0`, `pc`;
-/// * any of these plus or minus an offset: `msg+8`, `$sp - 0x10`.
-pub fn resolve_target(input: &str, program: Option<&Program>, cpu: &CpuState) -> Result<u32, String> {
+/// * any of these plus or minus an offset: `msg+8`, `$sp - 0x10`, `.data+16`.
+pub fn resolve_target(input: &str, program: Option<&Program>, cpu: &CpuState) -> Result<u32, GotoError> {
     let t = input.trim();
     if t.is_empty() {
-        return Err("Enter an address (0x10010000), a label (msg), a register ($sp) or e.g. msg+8.".to_string());
+        return Err(GotoError::other("Enter an address (0x10010000), a label (msg), a register ($sp) or e.g. msg+8."));
     }
     // Split off a trailing `+ offset` / `- offset` (not a leading sign).
     if let Some(pos) = t.char_indices().skip(1).filter(|&(_, c)| c == '+' || c == '-').map(|(i, _)| i).last() {
@@ -286,8 +324,12 @@ pub fn resolve_target(input: &str, program: Option<&Program>, cpu: &CpuState) ->
         let offset_text = rest[1..].trim();
         if !base_text.trim().is_empty() && !offset_text.is_empty() {
             let base = resolve_base(base_text.trim(), program, cpu)?;
-            let offset = format::parse_value(offset_text)
-                .ok_or_else(|| format!("'{offset_text}' is not a valid offset (e.g. 8, 0x10)."))?;
+            let offset = format::parse_value(offset_text).ok_or_else(|| {
+                GotoError::new(
+                    format!("bad offset '{offset_text}'"),
+                    format!("'{offset_text}' is not a valid offset (e.g. 8, 0x10)."),
+                )
+            })?;
             return Ok(if rest.starts_with('+') { base.wrapping_add(offset) } else { base.wrapping_sub(offset) });
         }
     }
@@ -300,34 +342,139 @@ fn is_identifier(t: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$')
 }
 
-fn resolve_base(t: &str, program: Option<&Program>, cpu: &CpuState) -> Result<u32, String> {
+/// Hex digits (with or without `0x`), more of them than fit in 32 bits.
+fn too_many_hex_digits(t: &str) -> bool {
+    let digits = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t);
+    digits.len() > 8 && digits.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn could_not_understand(t: &str) -> String {
+    format!("Could not understand '{t}'. Enter an address (0x10010000), a label (msg), a register ($sp) or e.g. msg+8.")
+}
+
+fn resolve_base(t: &str, program: Option<&Program>, cpu: &CpuState) -> Result<u32, GotoError> {
     if let Some(sym) = program.and_then(|p| p.symbol(t)) {
         return Ok(sym.addr);
+    }
+    if let Some(base) = segment_base(t) {
+        return Ok(base);
     }
     let lower = t.to_ascii_lowercase();
     if lower == "pc" || lower == "$pc" {
         return Ok(cpu.pc);
     }
     if t.starts_with('$') {
-        return parse_gpr(t)
-            .map(|i| cpu.reg(i))
-            .ok_or_else(|| format!("'{t}' is not a register. Try $sp, $fp, $gp, $t0 ... or a number like $29."));
+        return parse_gpr(t).map(|i| cpu.reg(i)).ok_or_else(|| {
+            GotoError::new(
+                "not a register",
+                format!("'{t}' is not a register. Try $sp, $fp, $gp, $t0 ... or a number like $29."),
+            )
+        });
     }
     if let Some(a) = format::parse_address(t) {
         return Ok(a);
     }
+    if too_many_hex_digits(t) {
+        return Err(GotoError::new("needs 8 hex digits or fewer", could_not_understand(t)));
+    }
     if GPR_NAMES.contains(&lower.as_str()) {
-        return Err(format!("Registers need a '$': did you mean ${lower}?"));
+        return Err(GotoError::new(
+            format!("did you mean ${lower}?"),
+            format!("Registers need a '$': did you mean ${lower}?"),
+        ));
     }
     if is_identifier(t) {
         return Err(match program {
-            None => format!("No program is assembled, so the label '{t}' is unknown. Assemble first (F3)."),
-            Some(_) => format!("There is no label named '{t}'. Label names are case-sensitive."),
+            None => GotoError::new(
+                "assemble first (F3)",
+                format!("No program is assembled, so the label '{t}' is unknown. Assemble first (F3)."),
+            ),
+            Some(_) => GotoError::new(
+                format!("no label named '{t}'"),
+                format!("There is no label named '{t}'. Label names are case-sensitive."),
+            ),
         });
     }
-    Err(format!(
-        "Could not understand '{t}'. Enter an address (0x10010000), a label (msg), a register ($sp) or e.g. msg+8."
-    ))
+    Err(GotoError::other(could_not_understand(t)))
+}
+
+/// A load, store or fetch that stopped the program with an address error
+/// (AdEL / AdES): BadVAddr and what the instruction at EPC tried to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BadAccess {
+    /// BadVAddr.
+    pub addr: u32,
+    /// Bytes the access covers (1, 2, 4 or 8).
+    pub width: u32,
+    pub store: bool,
+    /// The instruction fetch itself faulted (the PC was BadVAddr).
+    pub fetch: bool,
+}
+
+impl BadAccess {
+    /// The access that halted `machine`, when it halted with AdEL / AdES.
+    pub fn from_machine(machine: &Machine) -> Option<BadAccess> {
+        let Status::Halted(Halt::Error(e)) = &machine.status else { return None };
+        let word = (e.pc % 4 == 0).then(|| machine.mem.peek_u32(e.pc));
+        BadAccess::of(e.cause?, e.bad_addr?, e.pc, word)
+    }
+
+    /// The access of an address error `cause` at BadVAddr `bad`, raised by
+    /// the instruction `word` at `pc` (its width from the instruction:
+    /// byte, halfword, word or doubleword).
+    pub fn of(cause: ExceptionCause, bad: u32, pc: u32, word: Option<u32>) -> Option<BadAccess> {
+        let store = match cause {
+            ExceptionCause::AddressLoad => false,
+            ExceptionCause::AddressStore => true,
+            _ => return None,
+        };
+        let op = word.and_then(decode).map(|i| i.op).filter(|op| op.is_load() || op.is_store());
+        let Some(op) = op.filter(|_| bad != pc) else {
+            return Some(BadAccess { addr: bad, width: 4, store, fetch: !store && bad == pc });
+        };
+        let width = match op {
+            Op::Lb | Op::Lbu | Op::Sb => 1,
+            Op::Lh | Op::Lhu | Op::Sh => 2,
+            Op::Ldc1 | Op::Sdc1 => 8,
+            _ => 4,
+        };
+        Some(BadAccess { addr: bad, width, store, fetch: false })
+    }
+
+    /// Whether the access overlaps the `len` bytes from `start`.
+    pub fn overlaps(&self, start: u32, len: u32) -> bool {
+        let (a, b) = (u64::from(self.addr), u64::from(self.addr) + u64::from(self.width));
+        let (s, e) = (u64::from(start), u64::from(start) + u64::from(len));
+        a < e && s < b
+    }
+
+    /// Whether the access crosses a word boundary.
+    pub fn straddles(&self) -> bool {
+        self.addr % 4 + self.width.min(4) > 4
+    }
+
+    /// The Memory footer while BadVAddr is on screen (RB §6.5): "red = BadVAddr
+    /// 0x7fffeffa straddles two words · word stores must start at an address
+    /// ending in 0, 4, 8 or c".
+    pub fn footer(&self) -> String {
+        let bad = format::hex32(self.addr);
+        let verb = if self.store { "stores" } else { "loads" };
+        let rule = if self.fetch {
+            "instructions must start at an address ending in 0, 4, 8 or c".to_string()
+        } else {
+            match self.width {
+                2 => format!("halfword {verb} must start at an even address"),
+                8 => format!("doubleword {verb} must start at an address ending in 0 or 8"),
+                _ => format!("word {verb} must start at an address ending in 0, 4, 8 or c"),
+            }
+        };
+        if !self.fetch && self.addr.is_multiple_of(self.width.max(1)) {
+            let what = if self.store { "store" } else { "load" };
+            return format!("red = BadVAddr {bad} · the {what} was refused at this address");
+        }
+        let how = if self.straddles() { "straddles two words" } else { "is not aligned" };
+        format!("red = BadVAddr {bad} {how} · {rule}")
+    }
 }
 
 /// Which words the stack view lists.
@@ -375,6 +522,9 @@ pub fn offset_label(reg: &str, addr: u32, base: u32) -> String {
 mod tests {
     use super::*;
     use mips_core::program::{SourceLoc, TextEntry};
+
+    /// The longest double text in characters (`-1.2345678901234567e-100`).
+    const DOUBLE_CELL_CHARS: usize = 24;
 
     fn sym(name: &str, addr: u32) -> Symbol {
         Symbol { name: name.to_string(), addr, global: false, loc: SourceLoc::new(0, 1) }
@@ -558,15 +708,117 @@ mod tests {
         assert_eq!(r("$gp"), Ok(GP_TEST));
         assert_eq!(r("pc"), Ok(TEXT_BASE));
         assert_eq!(r("main"), Ok(TEXT_BASE));
-        assert!(r("").unwrap_err().contains("Enter an address"));
-        assert!(r("$xyz").unwrap_err().contains("not a register"));
-        assert!(r("sp").unwrap_err().contains("$sp"));
-        assert!(r("Msg").unwrap_err().contains("case-sensitive"));
-        assert!(r("msg+zz").unwrap_err().contains("offset"));
-        assert!(r("1.5.6!").unwrap_err().contains("Could not understand"));
+        assert!(r("").unwrap_err().long.contains("Enter an address"));
+        assert!(r("$xyz").unwrap_err().long.contains("not a register"));
+        assert!(r("sp").unwrap_err().long.contains("$sp"));
+        assert!(r("Msg").unwrap_err().long.contains("case-sensitive"));
+        assert!(r("msg+zz").unwrap_err().long.contains("offset"));
+        assert!(r("1.5.6!").unwrap_err().long.contains("Could not understand"));
         let none = resolve_target("msg", None, &cpu);
-        assert!(none.unwrap_err().contains("Assemble"));
+        assert!(none.unwrap_err().long.contains("Assemble"));
         assert_eq!(resolve_target("0x10", None, &cpu), Ok(0x10));
+    }
+
+    #[test]
+    fn goto_errors_have_short_notes_for_the_go_to_row() {
+        let p = program();
+        let cpu = CpuState::reset(TEXT_BASE);
+        let short = |s: &str| resolve_target(s, Some(&p), &cpu).unwrap_err().short;
+        assert_eq!(short("0x1234567890"), "needs 8 hex digits or fewer");
+        assert_eq!(short("1234567890"), "needs 8 hex digits or fewer");
+        assert!(resolve_target("0x1234567890", Some(&p), &cpu).unwrap_err().long.contains("Could not understand"));
+        assert_eq!(short("results"), "no label named 'results'");
+        assert_eq!(
+            resolve_target("results", Some(&p), &cpu).unwrap_err().long,
+            "There is no label named 'results'. Label names are case-sensitive."
+        );
+        assert_eq!(resolve_target("results", None, &cpu).unwrap_err().short, "assemble first (F3)");
+        assert_eq!(short("$xyz"), "not a register");
+        assert_eq!(short("sp"), "did you mean $sp?");
+        assert_eq!(short("msg+zz"), "bad offset 'zz'");
+        assert_eq!(short("1.5.6!"), "not an address, label or $register");
+        assert_eq!(short(""), "not an address, label or $register");
+    }
+
+    #[test]
+    fn segment_names_resolve_to_their_bases() {
+        let p = program();
+        let cpu = CpuState::reset(TEXT_BASE);
+        let r = |s: &str| resolve_target(s, Some(&p), &cpu);
+        for (name, base) in [
+            (".data", DATA_BASE),
+            (".text", TEXT_BASE),
+            (".ktext", KTEXT_BASE),
+            (".kdata", KDATA_BASE),
+            (".extern", EXTERN_BASE),
+            ("heap", HEAP_BASE),
+            ("mmio", MMIO_BASE),
+            ("MMIO", MMIO_BASE),
+            (".DATA", DATA_BASE),
+        ] {
+            assert_eq!(r(name), Ok(base), "{name}");
+        }
+        assert_eq!(r(".data+16"), Ok(DATA_BASE + 16));
+        assert_eq!(segment_base("stack"), None);
+        // A label of the same name wins over the segment.
+        let mut p = program();
+        p.symbols.push(sym("heap", DATA_BASE + 0x80));
+        assert_eq!(resolve_target("heap", Some(&p), &cpu), Ok(DATA_BASE + 0x80));
+    }
+
+    #[test]
+    fn bad_accesses_from_the_faulting_instruction() {
+        use mips_core::isa::{Fields, encode};
+        let sw = encode(Op::Sw, &Fields { rt: 31, rs: 29, imm: 4, ..Fields::default() });
+        let lh = encode(Op::Lh, &Fields { rt: 8, rs: 29, imm: 1, ..Fields::default() });
+        let sdc1 = encode(Op::Sdc1, &Fields { ft: 2, rs: 29, imm: 4, ..Fields::default() });
+        let pc = TEXT_BASE + 0x44;
+        let store = BadAccess::of(ExceptionCause::AddressStore, 0x7fff_effa, pc, Some(sw)).unwrap();
+        assert_eq!((store.width, store.store, store.fetch), (4, true, false));
+        assert!(store.straddles());
+        assert!(store.overlaps(0x7fff_eff8, 4) && store.overlaps(0x7fff_effc, 4));
+        assert!(!store.overlaps(0x7fff_eff4, 4) && !store.overlaps(0x7fff_f000, 4));
+        assert_eq!(
+            store.footer(),
+            "red = BadVAddr 0x7fffeffa straddles two words · word stores must start at an address ending in 0, 4, 8 or c"
+        );
+        let unaligned = BadAccess::of(ExceptionCause::AddressStore, 0x7fff_eff9, pc, Some(sw)).unwrap();
+        assert!(unaligned.straddles(), "1 + 4 bytes cross the boundary");
+        let half = BadAccess::of(ExceptionCause::AddressLoad, 0x7fff_eff1, pc, Some(lh)).unwrap();
+        assert_eq!((half.width, half.store), (2, false));
+        assert!(!half.straddles());
+        assert_eq!(
+            half.footer(),
+            "red = BadVAddr 0x7fffeff1 is not aligned · halfword loads must start at an even address"
+        );
+        let double = BadAccess::of(ExceptionCause::AddressStore, 0x7fff_eff4, pc, Some(sdc1)).unwrap();
+        assert_eq!(double.width, 8);
+        assert!(double.footer().ends_with("doubleword stores must start at an address ending in 0 or 8"));
+        let fetch = BadAccess::of(ExceptionCause::AddressLoad, 0x0040_0002, 0x0040_0002, None).unwrap();
+        assert!(fetch.fetch);
+        assert!(fetch.footer().ends_with("instructions must start at an address ending in 0, 4, 8 or c"));
+        assert_eq!(BadAccess::of(ExceptionCause::Overflow, 0, pc, Some(sw)), None);
+    }
+
+    #[test]
+    fn a_halted_machine_reports_its_bad_access() {
+        use mips_core::{MachineConfig, RuntimeError};
+        let mut machine = Machine::new(MachineConfig::default());
+        assert_eq!(BadAccess::from_machine(&machine), None);
+        let pc = TEXT_BASE;
+        let sw = mips_core::isa::encode(
+            Op::Sw,
+            &mips_core::isa::Fields { rt: 31, rs: 29, imm: 4, ..mips_core::isa::Fields::default() },
+        );
+        machine.mem.poke_u32(pc, sw);
+        machine.status = Status::Halted(Halt::Error(RuntimeError {
+            pc,
+            cause: Some(ExceptionCause::AddressStore),
+            bad_addr: Some(0x7fff_effa),
+            message: "store address not aligned".into(),
+        }));
+        let bad = BadAccess::from_machine(&machine).unwrap();
+        assert_eq!((bad.addr, bad.width, bad.store), (0x7fff_effa, 4, true));
     }
 
     #[test]
