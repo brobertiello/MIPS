@@ -1,175 +1,148 @@
-//! Dock layout helpers: focusing, closing and re-opening tabs.
+//! Dock helpers: focusing, closing and re-opening tabs. They take the
+//! [`Workbench`] and delegate to its per-stage docks (SS §5.1).
 
 use crate::panels::Tab;
-use crate::workbench::layout::default_layout;
-use egui_dock::DockState;
+use crate::workbench::Workbench;
+use crate::workbench::layout::group_tabs;
 
-/// Whether `tab` is currently open somewhere in the dock.
-pub fn is_open(dock: &DockState<Tab>, tab: Tab) -> bool {
-    dock.find_tab(&tab).is_some()
+/// Whether `tab` is open in its home stage's dock.
+pub fn is_open(wb: &Workbench, tab: Tab) -> bool {
+    wb.is_open(tab)
 }
 
-/// Whether `tab` is open and the front (active) tab of its tab group, i.e. it
-/// is being drawn.
-pub fn is_active(dock: &DockState<Tab>, tab: Tab) -> bool {
-    dock.find_tab(&tab).is_some_and(|path| dock.leaf(path.node_path()).is_ok_and(|leaf| leaf.active == path.tab))
+/// Whether `tab` is drawn: its stage is shown and it is the front tab of its leaf.
+pub fn is_active(wb: &Workbench, tab: Tab) -> bool {
+    wb.is_active(tab)
 }
 
-/// Bring `tab` to the front of its tab group and focus that group,
-/// re-opening it first if it was closed.
-pub fn focus(dock: &mut DockState<Tab>, tab: Tab) {
-    if !is_open(dock, tab) {
-        reopen(dock, tab);
-    }
-    if let Some(path) = dock.find_tab(&tab) {
-        let _ = dock.set_active_tab(path);
-        dock.set_focused_node_and_surface(path.node_path());
-    }
+/// Bring `tab` to the front (its alias in the current stage when there is
+/// one), re-opening it first if it was hidden.
+pub fn focus(wb: &mut Workbench, tab: Tab) {
+    wb.focus(tab);
 }
 
-/// Close `tab` if it is open.
-pub fn close(dock: &mut DockState<Tab>, tab: Tab) {
-    if let Some(path) = dock.find_tab(&tab) {
-        dock.remove_tab(path);
+/// Hide `tab` if it is open (it stays hidden until it is focused again).
+pub fn close(wb: &mut Workbench, tab: Tab) {
+    if wb.is_open(tab) {
+        wb.toggle_tab(tab);
     }
 }
 
-/// Close an open tab, or open (and focus) a closed one.
-pub fn toggle(dock: &mut DockState<Tab>, tab: Tab) {
-    if is_open(dock, tab) { close(dock, tab) } else { focus(dock, tab) }
+/// Hide an open tab, or show a hidden one in its home group.
+pub fn toggle(wb: &mut Workbench, tab: Tab) {
+    wb.toggle_tab(tab);
 }
 
-/// The tab of the default layout whose group a tab joins. The thirteen tabs
-/// added for the workbench are not in today's layout: each joins the group of
-/// its nearest original tab, so Go to panel can open it.
-fn anchor(tab: Tab) -> Tab {
-    match tab {
-        Tab::Outline | Tab::Problems | Tab::Examples => Tab::Reference,
-        Tab::Report | Tab::MemoryLayout | Tab::Stack | Tab::Variables => Tab::Symbols,
-        Tab::Encoding | Tab::Machine | Tab::Devices => Tab::Inspector,
-        Tab::Code => Tab::TextSegment,
-        Tab::Fpu | Tab::Cp0 => Tab::Registers,
-        other => other,
-    }
-}
-
-/// The tabs that share a group with `tab` in the default layout (for a tab
-/// that is not in it, the group of its nearest original tab).
+/// The tabs of `tab`'s home group in the default layout (optional tabs join
+/// the group they belong to).
 pub fn default_group(tab: Tab) -> Vec<Tab> {
-    let anchor = anchor(tab);
-    let layout = default_layout();
-    layout
-        .iter_leaves()
-        .map(|(_, leaf)| leaf.tabs().to_vec())
-        .find(|tabs| tabs.contains(&anchor))
-        .unwrap_or_else(|| vec![tab])
-}
-
-/// Put a closed tab back where it belongs: next to a tab of its default
-/// group if one is open, otherwise in the focused (or first) group.
-fn reopen(dock: &mut DockState<Tab>, tab: Tab) {
-    for sibling in default_group(tab) {
-        if sibling == tab {
-            continue;
-        }
-        if let Some(path) = dock.find_tab(&sibling)
-            && let Ok(leaf) = dock.leaf_mut(path.node_path())
-        {
-            leaf.append_tab(tab);
-            return;
-        }
+    let mut tabs = group_tabs(tab.group()).to_vec();
+    if !tabs.contains(&tab) {
+        tabs.push(tab);
     }
-    dock.push_to_focused_leaf(tab);
+    tabs
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workbench::Stage;
 
-    fn leaf_of(dock: &DockState<Tab>, tab: Tab) -> Vec<Tab> {
+    fn leaf_of(wb: &Workbench, tab: Tab) -> Vec<Tab> {
+        let dock = &wb.kind_layout(wb.kind_of(tab.stage())).dock;
         let path = dock.find_tab(&tab).expect("tab open");
-        dock.leaf(path.node_path()).unwrap().tabs().to_vec()
+        dock.leaf(path.node_path()).unwrap().tabs.clone()
     }
 
     #[test]
-    fn default_layout_has_every_tab_once() {
-        // The transitional layout holds the twelve original tabs; the
-        // workbench's new tabs open beside their nearest group.
-        let dock = default_layout();
-        let original = &Tab::ALL[..12];
-        for &tab in original {
-            assert!(is_open(&dock, tab), "{tab:?} missing from default layout");
+    fn default_layouts_hold_every_tab_once() {
+        let mut wb = Workbench::new();
+        for tab in Tab::ALL {
+            assert_eq!(is_open(&wb, tab), !tab.is_optional(), "{tab:?}");
         }
-        assert_eq!(dock.iter_all_tabs().count(), original.len());
-        let mut dock = default_layout();
-        for &tab in &Tab::ALL[12..] {
-            focus(&mut dock, tab);
-            assert!(is_active(&dock, tab), "{tab:?} opens");
+        for stage in Stage::ALL {
+            let dock = &wb.kind_layout(wb.kind_of(stage)).dock;
+            assert!(dock.iter_all_tabs().all(|(_, t)| t.stage() == stage), "{stage:?} holds only its own tabs");
         }
-        assert!(leaf_of(&dock, Tab::Fpu).contains(&Tab::Registers));
-        assert!(leaf_of(&dock, Tab::Code).contains(&Tab::TextSegment));
-        assert_eq!(dock.iter_all_tabs().count(), Tab::ALL.len());
+        for tab in [Tab::Bitmap, Tab::Keyboard] {
+            focus(&mut wb, tab);
+            assert!(is_active(&wb, tab), "{tab:?} opens");
+            assert!(leaf_of(&wb, tab).contains(&Tab::Machine), "{tab:?} joins the top dock");
+        }
     }
 
     #[test]
     fn groups_match_design() {
-        assert_eq!(default_group(Tab::Editor), vec![Tab::Editor, Tab::TextSegment]);
-        assert_eq!(default_group(Tab::Messages), vec![Tab::Console, Tab::Messages, Tab::Pipeline]);
-        assert_eq!(default_group(Tab::Registers), vec![Tab::Registers]);
-        assert_eq!(default_group(Tab::Symbols), vec![Tab::Memory, Tab::Symbols]);
-        assert_eq!(default_group(Tab::Keyboard), vec![Tab::Inspector, Tab::Reference, Tab::Bitmap, Tab::Keyboard]);
+        assert_eq!(default_group(Tab::Editor), vec![Tab::Editor]);
+        assert_eq!(default_group(Tab::Messages), vec![Tab::Console, Tab::Messages]);
+        assert_eq!(
+            default_group(Tab::Registers),
+            vec![Tab::Registers, Tab::Fpu, Tab::Cp0, Tab::Memory, Tab::Stack, Tab::Variables]
+        );
+        assert_eq!(default_group(Tab::Symbols), vec![Tab::Report, Tab::Symbols, Tab::MemoryLayout, Tab::Encoding]);
+        assert_eq!(
+            default_group(Tab::Keyboard),
+            vec![Tab::Machine, Tab::Pipeline, Tab::Devices, Tab::Inspector, Tab::Keyboard]
+        );
+        assert_eq!(default_group(Tab::Problems), vec![Tab::Reference, Tab::Outline, Tab::Problems, Tab::Examples]);
     }
 
     #[test]
     fn closed_tab_reopens_beside_its_group() {
-        let mut dock = default_layout();
-        close(&mut dock, Tab::Messages);
-        assert!(!is_open(&dock, Tab::Messages));
-        focus(&mut dock, Tab::Messages);
-        assert!(leaf_of(&dock, Tab::Messages).contains(&Tab::Console));
+        let mut wb = Workbench::new();
+        close(&mut wb, Tab::Messages);
+        assert!(!is_open(&wb, Tab::Messages));
+        focus(&mut wb, Tab::Messages);
+        assert_eq!(leaf_of(&wb, Tab::Messages), vec![Tab::Console, Tab::Messages]);
         // It is the active tab of that group.
-        let path = dock.find_tab(&Tab::Messages).unwrap();
-        let leaf = dock.leaf(path.node_path()).unwrap();
-        assert_eq!(leaf.tabs()[leaf.active.0], Tab::Messages);
+        assert!(is_active(&wb, Tab::Messages));
     }
 
     #[test]
     fn focus_selects_open_tab() {
-        let mut dock = default_layout();
-        focus(&mut dock, Tab::TextSegment);
-        let path = dock.find_tab(&Tab::TextSegment).unwrap();
-        let leaf = dock.leaf(path.node_path()).unwrap();
-        assert_eq!(leaf.tabs()[leaf.active.0], Tab::TextSegment);
-        assert_eq!(dock.focused_leaf(), Some(path.node_path()));
+        let mut wb = Workbench::new();
+        focus(&mut wb, Tab::TextSegment);
+        assert_eq!(wb.stage, Stage::Assemble);
+        let path = wb.dock().find_tab(&Tab::TextSegment).unwrap();
+        let leaf = wb.dock().leaf(path.node_path()).unwrap();
+        assert_eq!(leaf.tabs[leaf.active.0], Tab::TextSegment);
+        assert_eq!(wb.dock().focused_leaf(), Some(path.node_path()));
     }
 
     #[test]
     fn active_tabs() {
-        let mut dock = default_layout();
-        // The first tab of every group is in front by default.
-        assert!(is_active(&dock, Tab::Editor) && is_active(&dock, Tab::Registers));
-        assert!(!is_active(&dock, Tab::TextSegment));
-        focus(&mut dock, Tab::TextSegment);
-        assert!(is_active(&dock, Tab::TextSegment) && !is_active(&dock, Tab::Editor));
-        close(&mut dock, Tab::Editor);
-        assert!(!is_active(&dock, Tab::Editor));
+        let mut wb = Workbench::new();
+        // The first tab of every group is in front by default, in the stage shown.
+        assert!(is_active(&wb, Tab::Editor) && is_active(&wb, Tab::Reference));
+        assert!(!is_active(&wb, Tab::Outline) && !is_active(&wb, Tab::Registers), "behind / not shown");
+        focus(&mut wb, Tab::Outline);
+        assert!(is_active(&wb, Tab::Outline) && !is_active(&wb, Tab::Reference) && is_active(&wb, Tab::Editor));
+        focus(&mut wb, Tab::Registers);
+        assert!(is_active(&wb, Tab::Registers) && !is_active(&wb, Tab::Editor));
+        close(&mut wb, Tab::Registers);
+        assert!(!is_active(&wb, Tab::Registers) && is_active(&wb, Tab::Fpu));
     }
 
     #[test]
     fn toggle_and_lonely_tabs() {
-        let mut dock = default_layout();
-        toggle(&mut dock, Tab::Registers);
-        assert!(!is_open(&dock, Tab::Registers));
-        // Registers has no siblings: it goes to the focused/first group.
-        toggle(&mut dock, Tab::Registers);
-        assert!(is_open(&dock, Tab::Registers));
-        // Closing everything and re-opening still works.
-        for tab in Tab::ALL {
-            close(&mut dock, tab);
+        let mut wb = Workbench::new();
+        toggle(&mut wb, Tab::Reference);
+        assert!(!is_open(&wb, Tab::Reference));
+        toggle(&mut wb, Tab::Reference);
+        assert!(is_open(&wb, Tab::Reference));
+        assert_eq!(leaf_of(&wb, Tab::Reference)[0], Tab::Reference, "back in its place");
+        // Hiding a whole group and showing one tab again builds its leaf beside the main view.
+        for tab in group_tabs(crate::workbench::DockGroup::WriteSide) {
+            close(&mut wb, *tab);
         }
-        assert_eq!(dock.iter_all_tabs().count(), 0);
-        focus(&mut dock, Tab::Editor);
-        focus(&mut dock, Tab::TextSegment);
-        assert_eq!(leaf_of(&dock, Tab::Editor), vec![Tab::Editor, Tab::TextSegment]);
+        assert_eq!(wb.write.dock.iter_all_tabs().count(), 1, "only the editor is left");
+        focus(&mut wb, Tab::Examples);
+        assert_eq!(leaf_of(&wb, Tab::Examples), vec![Tab::Examples]);
+        assert_eq!(leaf_of(&wb, Tab::Editor), vec![Tab::Editor]);
+        focus(&mut wb, Tab::Outline);
+        assert_eq!(leaf_of(&wb, Tab::Outline), vec![Tab::Outline, Tab::Examples]);
+        // The main view is never closed.
+        close(&mut wb, Tab::Editor);
+        assert!(is_open(&wb, Tab::Editor));
     }
 }
