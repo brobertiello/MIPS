@@ -184,11 +184,11 @@ fn focus_ring_only_for_keyboard() {
         frame(vec![], true);
         let pointer = frame(vec![], true);
         assert!(!focus::keyboard_nav(&ctx));
-        let without = ring_strokes(&pointer, p.focus);
+        assert_eq!(ring_strokes(&pointer, p.focus), 0, "{theme:?}: no ring for a focus the pointer gave");
         frame(vec![key(Key::Tab)], true);
         assert!(focus::keyboard_nav(&ctx), "Tab turns keyboard navigation on");
         let keyboard = frame(vec![], true);
-        assert!(ring_strokes(&keyboard, p.focus) > without, "{theme:?}: the ring shows for keyboard focus");
+        assert!(ring_strokes(&keyboard, p.focus) > 0, "{theme:?}: the ring shows for keyboard focus");
         // A pointer press turns it off again.
         frame(
             vec![Event::PointerButton {
@@ -200,6 +200,8 @@ fn focus_ring_only_for_keyboard() {
             true,
         );
         assert!(!focus::keyboard_nav(&ctx));
+        let after = frame(vec![], true);
+        assert_eq!(ring_strokes(&after, p.focus), 0, "{theme:?}: the ring goes with the pointer press");
     }
 }
 
@@ -525,4 +527,77 @@ fn kit_widgets_render_in_three_themes() {
         });
         assert!(out.shapes.len() > 100, "{theme:?}: {} shapes", out.shapes.len());
     }
+}
+
+/// The rect of every visible area other than the background layer.
+fn popup_rects(ctx: &Context) -> Vec<Rect> {
+    ctx.memory(|m| {
+        m.areas()
+            .visible_layer_ids()
+            .into_iter()
+            .filter(|l| l.order != egui::Order::Background)
+            .filter_map(|l| m.area_rect(l.id))
+            .collect()
+    })
+}
+
+/// WN §3: a context menu is as wide as its widest row, never less than its
+/// minimum width, and never as wide as the room egui offers while measuring
+/// a popup on its first frame (its sizing pass).
+#[test]
+fn context_menus_fit_their_widest_row() {
+    use super::menu::{self, MenuItem};
+    let ctx = themed(ThemeChoice::Light);
+    let frame = |events: Vec<Event>, long: bool| {
+        let mut target = Rect::NOTHING;
+        let mut rows = Vec::new();
+        let _ = run(&ctx, with_events(events), |ui| {
+            let response = ui.add(egui::Label::new("row").sense(egui::Sense::click()));
+            target = response.rect;
+            menu::context_menu(&response, 260.0, |ui| {
+                menu::title(ui, "0x00400050  beq $t0, $zero, recurse, and a title much longer than any row");
+                rows.push(menu::item(ui, MenuItem::new("Inspect this instruction")).rect);
+                rows.push(menu::item(ui, MenuItem::new("Set breakpoint").key("F9")).rect);
+                menu::rule(ui);
+                let label = if long { "Copy basic instruction and its source line, all of it" } else { "Copy address" };
+                rows.push(menu::item(ui, MenuItem::new(label)).rect);
+            });
+        });
+        (target, rows)
+    };
+    let at = frame(vec![], false).0.center();
+    let press = |pressed| Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(vec![Event::PointerMoved(at)], false);
+    frame(vec![press(true)], false);
+    frame(vec![press(false)], false);
+    let mut rows = Vec::new();
+    for _ in 0..3 {
+        rows = frame(vec![], false).1;
+    }
+    let menus = popup_rects(&ctx);
+    assert_eq!(menus.len(), 1, "the context menu is open: {menus:?}");
+    let width = menus[0].width();
+    assert!((260.0..300.0).contains(&width), "the minimum width, not the sizing room: {width}");
+    assert!(rows.iter().all(|r| (r.width() - rows[0].width()).abs() < 0.5), "rows fill the menu: {rows:?}");
+
+    // A wider row widens the menu (closed and opened again, so it is measured again).
+    let close =
+        Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    frame(vec![close], true);
+    frame(vec![], true);
+    frame(vec![press(true)], true);
+    frame(vec![press(false)], true);
+    for _ in 0..3 {
+        rows = frame(vec![], true).1;
+    }
+    let menus = popup_rects(&ctx);
+    assert_eq!(menus.len(), 1, "{menus:?}");
+    let widest = rows[2].width();
+    assert!(menus[0].width() > 300.0 && menus[0].width() < 600.0, "{menus:?}");
+    assert!((menus[0].width() - widest).abs() < 12.0, "the widest row sets the width: {menus:?} {rows:?}");
 }

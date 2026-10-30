@@ -107,6 +107,15 @@ impl<'a> MenuItem<'a> {
     }
 }
 
+/// The width of a full-width menu part whose content needs `natural`: the
+/// ui's width, but never less than `natural`. In a sizing pass (a popup's
+/// first frame, when egui measures it) only `natural`, so a menu is as wide as
+/// its widest row or its minimum width (WN §3), not as wide as the room egui
+/// offers while measuring.
+pub fn fill_width(ui: &Ui, natural: f32) -> f32 {
+    if ui.is_sizing_pass() { natural } else { ui.available_width().max(natural) }
+}
+
 /// Horizontal geometry of a row (px, × chrome scale).
 struct RowGeometry {
     pad_left: f32,
@@ -155,13 +164,16 @@ pub fn item(ui: &mut Ui, item: MenuItem<'_>) -> Response {
     let arrow_w = if item.submenu { g.arrow_w } else { 0.0 };
     let fixed = g.pad_left + g.check_w + g.gap + key_w + arrow_w + g.pad_right;
     let full = text::glyph_text(ui, role, item.label, Color32::PLACEHOLDER, TextWrapping::no_max_width());
-    let width = ui.available_width().max(fixed + full.size().x);
-    // The label is cut with "…" when the menu is narrower than the row wants.
+    // A row is as wide as its ui (a menu column, or the popup egui measured in
+    // its sizing pass from the rows' natural widths), and its label is cut
+    // with "…" when that is too narrow (the full label is then its tooltip).
+    let width = if ui.is_sizing_pass() { fixed + full.size().x } else { ui.available_width().max(fixed) };
     let room = (width - fixed).max(1.0);
-    let label: GlyphText = if full.size().x <= room {
-        full
-    } else {
+    let cut = full.size().x > room + 0.5;
+    let label: GlyphText = if cut {
         text::glyph_text(ui, role, item.label, Color32::PLACEHOLDER, TextWrapping::truncate_at_width(room))
+    } else {
+        full
     };
 
     let (rect, response) = allocate(ui, vec2(width, height), item.enabled, Sense::click());
@@ -203,11 +215,12 @@ pub fn item(ui: &mut Ui, item: MenuItem<'_>) -> Response {
         }
     }
     let mut response = response;
+    let full_label = cut.then_some(item.label);
     if item.enabled {
-        if let Some(tip) = item.tooltip {
+        if let Some(tip) = item.tooltip.or(full_label) {
             response = response.on_hover_text(tip);
         }
-    } else if let Some(tip) = item.disabled_tooltip.or(item.tooltip) {
+    } else if let Some(tip) = item.disabled_tooltip.or(item.tooltip).or(full_label) {
         response = response.on_disabled_hover_text(tip);
     }
     response
@@ -218,12 +231,13 @@ pub fn item(ui: &mut Ui, item: MenuItem<'_>) -> Response {
 pub fn title(ui: &mut Ui, text: &str) {
     let p = palette(ui);
     let s = metrics(ui).s;
-    let width = ui.available_width();
     let pad = Margin { left: (12.0 * s) as i8, right: (12.0 * s) as i8, top: (4.0 * s) as i8, bottom: (6.0 * s) as i8 };
-    let room = (width - f32::from(pad.left) - f32::from(pad.right)).max(1.0);
+    let pad_x = f32::from(pad.left) + f32::from(pad.right);
+    // The title never widens the menu: it is cut to the rows' width.
+    let width = fill_width(ui, pad_x);
+    let room = (width - pad_x).max(1.0);
     let laid = text::glyph_text(ui, TypeRole::Key, text, Color32::PLACEHOLDER, TextWrapping::truncate_at_width(room));
     let height = laid.size().y + f32::from(pad.top) + f32::from(pad.bottom) + 1.0;
-    let width = width.max(laid.size().x + f32::from(pad.left) + f32::from(pad.right));
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     if ui.is_rect_visible(rect) {
         laid.paint(ui.painter(), pos2(rect.left() + f32::from(pad.left), rect.top() + f32::from(pad.top)), p.faint);
@@ -237,7 +251,7 @@ pub fn group_title(ui: &mut Ui, text: &str) {
     let s = metrics(ui).s;
     let laid = text::glyph_text(ui, TypeRole::MenuGroup, text, Color32::PLACEHOLDER, TextWrapping::no_max_width());
     let pad_x = 14.0 * s;
-    let width = ui.available_width().max(laid.size().x + 2.0 * pad_x);
+    let width = fill_width(ui, laid.size().x + 2.0 * pad_x);
     let (rect, _) = ui.allocate_exact_size(vec2(width, laid.size().y + 6.0 * s), Sense::hover());
     if ui.is_rect_visible(rect) {
         laid.paint(ui.painter(), pos2(rect.left() + pad_x, rect.top()), p.label);
@@ -247,7 +261,7 @@ pub fn group_title(ui: &mut Ui, text: &str) {
 /// A rule between menu groups: a 1 px `cell_border` line.
 pub fn rule(ui: &mut Ui) {
     let p = palette(ui);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(fill_width(ui, 0.0), 1.0), Sense::hover());
     ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, p.cell_border));
 }
 
@@ -294,6 +308,23 @@ mod tests {
             assert!(!off.enabled());
             assert_eq!(geometry(1.0, false).pad_left + geometry(1.0, false).check_w + geometry(1.0, false).gap, 36.0);
             assert_eq!(geometry(1.0, true).pad_left + geometry(1.0, true).check_w + geometry(1.0, true).gap, 58.0);
+        });
+    }
+
+    #[test]
+    fn rows_in_a_narrow_column_cut_their_label_instead_of_overflowing() {
+        let ctx = egui::Context::default();
+        crate::panels::testing::install(&ctx);
+        let _ = crate::wb::tests::run(&ctx, egui::RawInput::default(), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.allocate_ui_with_layout(vec2(160.0, 200.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(160.0);
+                let long = item(ui, MenuItem::new("Listing (address, code, source)…").sub(true));
+                let short = item(ui, MenuItem::new("New").key("Ctrl+N"));
+                assert_eq!(long.rect.width(), 160.0, "the row keeps the column's width");
+                assert_eq!(short.rect.width(), 160.0);
+                assert!(ui.min_rect().width() <= 160.5, "nothing spills past the column: {:?}", ui.min_rect());
+            });
         });
     }
 }

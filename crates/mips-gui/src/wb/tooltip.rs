@@ -31,11 +31,16 @@ pub fn dark_colors(p: &Palette) -> (Color32, Color32, Color32) {
     (p.status_bg, p.status_fg, note)
 }
 
-/// Where the tip goes: below `anchor`, centred on it, kept inside `screen`.
-/// Returns the card's top-left corner and the arrow's tip.
+/// Where the tip goes: below `anchor`, its left edge under the control's left
+/// edge (board `WbRun state=histstart`), slid left when it would leave
+/// `screen`; the arrow points up at the control's centre. Returns the card's
+/// top-left corner and the arrow's tip.
 pub fn dark_position(anchor: Rect, size: eframe::egui::Vec2, screen: Rect) -> (Pos2, Pos2) {
-    let tip = pos2(anchor.center().x, anchor.bottom() + 2.0);
-    let x = (tip.x - size.x / 2.0).clamp(screen.left() + 4.0, (screen.right() - size.x - 4.0).max(screen.left()));
+    let x = anchor.left().clamp(screen.left() + 4.0, (screen.right() - size.x - 4.0).max(screen.left()));
+    // The arrow stays on the card (a control wider than the card gets it near the card's right end).
+    let reach = 2.0 * ARROW;
+    let tip_x = anchor.center().x.clamp(x + reach, (x + size.x - reach).max(x + reach));
+    let tip = pos2(tip_x, anchor.bottom() + 2.0);
     (pos2(x, tip.y + ARROW), tip)
 }
 
@@ -112,11 +117,16 @@ mod tests {
         let size = Vec2::new(300.0, 50.0);
         let (pos, tip) = dark_position(Rect::from_min_size(pos2(400.0, 10.0), vec2(60.0, 36.0)), size, screen);
         assert_eq!(tip, pos2(430.0, 48.0));
-        assert_eq!(pos, pos2(280.0, 54.0));
+        // The card starts under the control's left edge, below the arrow.
+        assert_eq!(pos, pos2(400.0, 54.0));
         // Near the right edge the card slides left but the arrow stays on the control.
         let (pos, tip) = dark_position(Rect::from_min_size(pos2(760.0, 10.0), vec2(36.0, 36.0)), size, screen);
         assert_eq!(pos.x, 800.0 - 300.0 - 4.0);
         assert_eq!(tip.x, 778.0);
+        // Under a control wider than the card the arrow stays on the card.
+        let (pos, tip) = dark_position(Rect::from_min_size(pos2(10.0, 10.0), vec2(500.0, 36.0)), size, screen);
+        assert_eq!(pos.x, 10.0);
+        assert!(tip.x <= pos.x + size.x - ARROW, "{tip:?}");
     }
 
     #[test]

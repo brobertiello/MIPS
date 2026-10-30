@@ -6,10 +6,12 @@
 //!
 //! * `components_{light,dark,phosphor}.png`: the COMPONENTS block of
 //!   `2-system/SysDesign{Light,Dark,Phosphor}.png`.
-//! * `modal_settings.png`: the modal chrome of `5-windows/WinSettings.png`.
-//! * `menu_panel.png`: the menu rows and frame of `5-windows/WbWindow.png`.
-//! * `tool_window_tip.png`: a tool window, cards with icon discs (as the toasts
-//!   of `5-windows/WinToasts.png`) and the dark disabled-button tip.
+//! * `modal_settings_{theme}.png`: the modal chrome of `5-windows/WinSettings.png`.
+//! * `menu_panel_{theme}.png`: the menu rows and frame of `5-windows/WbWindow.png`.
+//! * `tool_window_tip_{theme}.png`: a tool window, cards with icon discs (as the
+//!   toasts of `5-windows/WinToasts.png`) and the dark disabled-button tip.
+//!
+//! The window galleries render in Light, Dark and Phosphor (the boards are Light).
 
 use super::banner::{banner, notice};
 use super::bitfields::{BitFieldsStyle, FieldBox, FieldTone, bit_fields};
@@ -482,7 +484,9 @@ fn components(ui: &mut Ui, marks: &Marks) {
     ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
     let p = palette(ui);
     ui.horizontal(|ui| {
-        line(ui, TypeRole::MenuGroup, None, "components", p.label);
+        let laid = text::glyph_text(ui, TypeRole::MenuGroup, "components", p.label, TextWrapping::no_max_width());
+        let (r, _) = ui.allocate_exact_size(laid.size(), Sense::hover());
+        laid.paint(ui.painter(), r.min, p.label);
         let name = match p.id {
             ThemeId::Light => "Light · Blueprint",
             ThemeId::Dark => "Dark · warm graphite",
@@ -530,15 +534,10 @@ fn shots_kit_components() {
 fn settings_rows(ui: &mut Ui, rows: &[(bool, &str, &str, Option<&str>)], toggles: &mut [bool]) {
     let p = palette(ui);
     for (i, &(boxed, label, help, control)) in rows.iter().enumerate() {
-        let top = ui.cursor().top();
         ui.add_space(7.0);
-        ui.horizontal(|ui| {
+        let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let (r, _) = ui.allocate_exact_size(vec2(26.0, 32.0), Sense::hover());
-            if boxed {
-                let mut child = ui.new_child(UiBuilder::new().max_rect(r));
-                super::button::checkbox16(&mut child, &mut toggles[i], "");
-            }
+            let (cell, _) = ui.allocate_exact_size(vec2(26.0, 16.0), Sense::hover());
             ui.allocate_ui_with_layout(vec2(ui.available_width() - 210.0, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 line(ui, TypeRole::MenuItem, Some(Weight::SemiBold), label, p.ink);
@@ -563,10 +562,16 @@ fn settings_rows(ui: &mut Ui, rows: &[(bool, &str, &str, Option<&str>)], toggles
                     );
                 });
             }
+            cell
         });
+        if boxed {
+            // The box sits centred on the row's text block, as on the board.
+            let at = Rect::from_min_size(pos2(row.inner.left(), row.response.rect.center().y - 8.0), vec2(16.0, 16.0));
+            let mut child = ui.new_child(UiBuilder::new().max_rect(at));
+            super::button::checkbox16(&mut child, &mut toggles[i], "");
+        }
         ui.add_space(7.0);
         let bottom = ui.cursor().top();
-        let _ = top;
         table::dashed_rule(ui.painter(), bottom - 0.5, ui.max_rect().x_range(), p.cell_border);
     }
 }
@@ -686,7 +691,9 @@ fn settings_modal(ui: &mut Ui, _marks: &Marks) {
 #[test]
 #[ignore = "renders with wgpu; run with `cargo test -p mips-gui -- --ignored shots_`"]
 fn shots_kit_modal() {
-    for (theme, name) in [(ThemeChoice::Light, "light"), (ThemeChoice::Dark, "dark")] {
+    for (theme, name) in
+        [(ThemeChoice::Light, "light"), (ThemeChoice::Dark, "dark"), (ThemeChoice::Phosphor, "phosphor")]
+    {
         let mut gallery = Gallery::new(vec2(1440.0, 900.0), theme, settings_modal);
         gallery.save(&format!("modal_settings_{name}.png"));
     }
@@ -818,7 +825,9 @@ fn menu_panel(ui: &mut Ui, marks: &Marks) {
 #[test]
 #[ignore = "renders with wgpu; run with `cargo test -p mips-gui -- --ignored shots_`"]
 fn shots_kit_menu() {
-    for (theme, name) in [(ThemeChoice::Light, "light"), (ThemeChoice::Dark, "dark")] {
+    for (theme, name) in
+        [(ThemeChoice::Light, "light"), (ThemeChoice::Dark, "dark"), (ThemeChoice::Phosphor, "phosphor")]
+    {
         let mut gallery = Gallery::new(vec2(1440.0, 900.0), theme, menu_panel);
         gallery.hover("context-row");
         gallery.save(&format!("menu_panel_{name}.png"));
@@ -922,25 +931,28 @@ fn tool_and_tip(ui: &mut Ui, marks: &Marks) {
             .enumerate()
             {
                 let (r, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
-                if i == 0 {
-                    table::row_bg(ui.painter(), r, RowState::Hot, &p);
-                }
+                let state = if i == 0 { RowState::Hot } else { RowState::Normal };
+                table::row_bg(ui.painter(), r, state, &p);
+                // Phosphor's inverted highlight takes one ink for everything on it.
+                let ink = table::row_ink(state, &p);
                 ui.painter().circle_filled(pos2(r.left() + 20.0, r.center().y), 6.0, p.bp);
                 let cells = [
-                    (48.0, addr, TypeRole::Values, p.muted),
-                    (134.0, at, TypeRole::Values, p.syn_label),
-                    (398.0, stmt, TypeRole::Values, p.ink),
-                    (690.0, hits, TypeRole::Values, p.ink),
+                    (48.0, addr, TypeRole::Values, ink.unwrap_or(p.muted)),
+                    (134.0, at, TypeRole::Values, ink.unwrap_or(p.syn_label)),
+                    (398.0, stmt, TypeRole::Values, ink.unwrap_or(p.ink)),
+                    (690.0, hits, TypeRole::Values, ink.unwrap_or(p.ink)),
                 ];
                 for (x, t, role, c) in cells {
                     let laid = text::glyph_text(ui, role, t, c, TextWrapping::no_max_width());
                     laid.paint(ui.painter(), pos2(r.left() + x, r.center().y - laid.size().y / 2.0), c);
                 }
-                let mut c = ui.new_child(
-                    UiBuilder::new()
-                        .max_rect(Rect::from_min_size(pos2(r.left() + 238.0, r.top() + 8.0), vec2(150.0, 20.0))),
-                );
-                link(&mut c, loc);
+                let at = Rect::from_min_size(pos2(r.left() + 238.0, r.top() + 8.0), vec2(150.0, 20.0));
+                if let Some(ink) = ink {
+                    let laid = text::glyph_text(ui, TypeRole::Body, loc, ink, TextWrapping::no_max_width());
+                    laid.paint(ui.painter(), at.min, ink);
+                } else {
+                    link(&mut ui.new_child(UiBuilder::new().max_rect(at)), loc);
+                }
                 table::dashed_rule(ui.painter(), r.bottom(), r.x_range(), p.cell_border);
             }
             ui.add_space(8.0);
@@ -1011,7 +1023,9 @@ fn tool_and_tip(ui: &mut Ui, marks: &Marks) {
 #[test]
 #[ignore = "renders with wgpu; run with `cargo test -p mips-gui -- --ignored shots_`"]
 fn shots_kit_tool_window() {
-    for (theme, name) in [(ThemeChoice::Light, "light"), (ThemeChoice::Dark, "dark")] {
+    for (theme, name) in
+        [(ThemeChoice::Light, "light"), (ThemeChoice::Dark, "dark"), (ThemeChoice::Phosphor, "phosphor")]
+    {
         let mut gallery = Gallery::new(vec2(1440.0, 900.0), theme, tool_and_tip);
         gallery.hover("back");
         gallery.save(&format!("tool_window_tip_{name}.png"));

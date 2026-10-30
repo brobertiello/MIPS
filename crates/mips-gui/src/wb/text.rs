@@ -213,7 +213,9 @@ pub fn spec(role: TypeRole) -> RoleSpec {
         R::MnemonicXL => plain(true, Bold, 20.0),
         R::BasicL => plain(true, Bold, 18.0),
         R::HexXL => RoleSpec { tracking_em: 0.04, ..plain(true, Regular, 22.0) },
-        R::SectionSmall => capital(false, Bold, 11.0, 0.08),
+        // RC §1: 12 px (BITMAP DISPLAY, KEYBOARD & DISPLAY); the 11 px DECODE /
+        // ASSEMBLE labels of the Inspector use Eyebrow-size text.
+        R::SectionSmall => capital(false, Bold, 12.0, 0.08),
         R::CodeHint => plain(true, Regular, 12.0),
         R::Display => plain(true, SemiBold, 18.0),
         R::Grid => plain(true, SemiBold, 10.5),
@@ -724,9 +726,10 @@ mod tests {
         let (first, second) = (laid.icons[0].0, laid.icons[1].0);
         assert!(first.right() < second.left());
         assert!(first.top() >= 0.0 && first.bottom() <= laid.size().y + 0.5);
-        // The label painted more than its text: one icon shape at least.
-        let shapes = out.shapes.len();
-        assert!(shapes >= 2, "{shapes} shapes");
+        // The label painted its text once and the ⋯ as the three dots of Icon::Ellipsis.
+        let count = |f: fn(&eframe::egui::Shape) -> bool| out.shapes.iter().filter(|c| f(&c.shape)).count();
+        assert_eq!(count(|s| matches!(s, eframe::egui::Shape::Text(_))), 1);
+        assert_eq!(count(|s| matches!(s, eframe::egui::Shape::Circle(_))), 3);
     }
 
     #[test]

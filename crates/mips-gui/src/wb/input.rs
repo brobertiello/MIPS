@@ -49,12 +49,21 @@ pub fn field_look(state: FieldState, p: &Palette) -> (Color32, Stroke, Color32) 
     }
 }
 
+/// Height of a field in a dialog (WN §1.4: 32–34 px; px, × chrome scale).
+pub const DIALOG_FIELD_H: f32 = 32.0;
+
 /// Draw a field (`Normal` shows the Focus styling while focused).
 pub fn text_field(ui: &mut Ui, field: Field<'_>) -> Response {
+    text_field_h(ui, field, FIELD_H)
+}
+
+/// [`text_field`] `height` board px high (× chrome scale), e.g.
+/// [`DIALOG_FIELD_H`] for the fields of dialogs and windows (WN §1.4).
+pub fn text_field_h(ui: &mut Ui, field: Field<'_>, height: f32) -> Response {
     let p = palette(ui);
     let s = metrics(ui).s;
     let font = super::text::font(ui, field.role);
-    let height = FIELD_H * s;
+    let height = height * s;
     let width = field.width.unwrap_or_else(|| ui.available_width()).max(height);
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let disabled = field.state == FieldState::Disabled || !ui.is_enabled();
@@ -129,8 +138,20 @@ mod tests {
             });
             (response.unwrap(), out)
         };
-        let (response, _) = run(&ctx, &mut text);
+        let (response, out) = run(&ctx, &mut text);
         assert_eq!(response.rect.width().round(), 150.0 - 16.0);
+        // The box is FIELD_H high (its 1 px border is the outermost rect).
+        let border = Stroke::new(1.0, crate::theme::palette_ctx(&ctx).border);
+        let boxes: Vec<Rect> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.stroke == border => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(boxes.len(), 1, "{boxes:?}");
+        assert_eq!((boxes[0].width(), boxes[0].height()), (150.0, FIELD_H));
         response.request_focus();
         let (response, out) = run(&ctx, &mut text);
         assert!(response.has_focus());
