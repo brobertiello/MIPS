@@ -13,6 +13,23 @@ fn report_behind(h: &mut Harness) {
     h.app.workbench.switch(Stage::Write);
 }
 
+/// The actions of the notices shown now, read by pressing every one of them
+/// (which closes them; the actions are taken here, so none runs). Notice ids
+/// only grow, so a probe notice bounds them.
+fn press_every_notice(h: &mut Harness) -> Vec<NoticeAction> {
+    let notifier = &mut h.app.shell.notifier;
+    let probe = notifier.push(h.time, NoticeBuilder::new(NoticeKind::Info, "probe"));
+    for id in 0..probe {
+        notifier.trigger(id);
+    }
+    notifier.dismiss(probe);
+    notifier.take_triggered()
+}
+
+fn offers_show_run(actions: &[NoticeAction]) -> bool {
+    actions.iter().any(|a| matches!(a, NoticeAction::ShowStage(Stage::Run)))
+}
+
 #[test]
 fn title_format() {
     assert_eq!(window_title("hello.asm •"), "hello.asm • - MIPS Assembly Simulator");
@@ -341,7 +358,7 @@ fn stage_routing_follows_the_table() {
     act(&mut h, Action::Focus(Tab::MemoryLayout));
     assert!(h.app.workbench.stage == Stage::Assemble && h.app.workbench.is_active(Tab::MemoryLayout));
     assert!(!h.app.doc.needs_assemble(), "the edit was assembled on entry");
-    // ... and never with auto-assemble off (the stale state shows instead).
+    // ... and never with auto-assemble off (the stale state shows instead) ...
     act(&mut h, Action::SwitchStage(Stage::Write));
     h.app.doc.text.push_str("        nop\n");
     h.app.doc.mark_edited();
@@ -350,6 +367,23 @@ fn stage_routing_follows_the_table() {
     assert!(h.app.doc.needs_assemble());
     h.app.settings.auto_assemble = true;
     act(&mut h, Action::Assemble);
+    // ... or for a blank document (its empty state shows).
+    let mut blank = Harness::with_source("  \n");
+    blank.act(Action::SwitchStage(Stage::Assemble));
+    assert_eq!(blank.app.workbench.stage, Stage::Assemble);
+    assert!(blank.app.doc.last_build.is_none() && blank.app.machine.program.is_none(), "nothing assembled");
+
+    // View ▸ Console / Machine dock / Registers dock change the Run stage and show it (SS §7.2).
+    act(&mut h, Action::SwitchStage(Stage::Write));
+    h.app.shell.commands.push(Command::ToggleGroup(crate::workbench::DockGroup::RunConsole));
+    h.frame();
+    assert_eq!(h.app.workbench.stage, Stage::Run, "hiding the console shows Run");
+    assert!(!h.app.workbench.is_open(Tab::Console));
+    act(&mut h, Action::SwitchStage(Stage::Assemble));
+    h.app.shell.commands.push(Command::ToggleGroup(crate::workbench::DockGroup::RunConsole));
+    h.frame();
+    assert_eq!(h.app.workbench.stage, Stage::Run, "showing it again too");
+    assert!(h.app.workbench.is_open(Tab::Console));
 
     for from in Stage::ALL {
         act(&mut h, Action::SwitchStage(from));
@@ -420,6 +454,8 @@ fn auto_switch_rules() {
     assert_eq!(h.app.workbench.stage, Stage::Write);
     let note = h.status_note().expect("a notice");
     assert!(note.kind == NoteKind::Error && note.text.starts_with("Assembly failed: 1 error"), "{note:?}");
+    let actions = press_every_notice(&mut h);
+    assert!(actions.iter().any(|a| matches!(a, NoticeAction::OpenMessages)), "the notice opens Messages");
     // Run commands from Write and Assemble show Run once they did something.
     for (from, action) in [
         (Stage::Write, Action::Step),
@@ -427,6 +463,8 @@ fn auto_switch_rules() {
         (Stage::Write, Action::Run),
         (Stage::Assemble, Action::Reset),
         (Stage::Write, Action::StepOver),
+        (Stage::Assemble, Action::StepOut),
+        (Stage::Write, Action::RunTo(0x0040_0008)),
     ] {
         let mut h = Harness::with_source(PROGRAM);
         h.act(Action::Assemble);
@@ -434,6 +472,22 @@ fn auto_switch_rules() {
         h.act(action.clone());
         assert_eq!(h.app.workbench.stage, Stage::Run, "{action:?} from {from:?}");
     }
+    // Back, once there is a step to undo.
+    let mut h = Harness::with_source(PROGRAM);
+    h.act(Action::Assemble);
+    h.act(Action::SwitchStage(Stage::Run));
+    h.act(Action::Step);
+    h.act(Action::SwitchStage(Stage::Write));
+    h.act(Action::StepBack);
+    assert_eq!(h.app.workbench.stage, Stage::Run, "Back from Write");
+    assert_eq!(h.app.machine.stats.instructions, 0);
+    // Run ▸ Run to cursor from Write (assembling first).
+    let mut h = Harness::with_source(PROGRAM);
+    h.put_cursor_on_line(5);
+    h.app.shell.commands.push(Command::RunToCursor);
+    h.frame();
+    assert_eq!(h.app.workbench.stage, Stage::Run, "Run to cursor from Write");
+    assert!(h.app.run.running && h.app.shell.runner.run_to.is_some());
     // ... also when they assembled first (F7 in Write stops at the entry point), but not when
     // nothing happened.
     let mut h = Harness::with_source(PROGRAM);
@@ -479,10 +533,11 @@ fn breakpoint_stop_focuses_code_only_in_run() {
     let h = running_into_a_breakpoint(Stage::Assemble);
     assert_eq!(h.app.workbench.stage, Stage::Run, "Assemble: shown in Run");
     assert!(h.app.workbench.is_active(Tab::Code));
-    let h = running_into_a_breakpoint(Stage::Write);
+    let mut h = running_into_a_breakpoint(Stage::Write);
     assert_eq!(h.app.workbench.stage, Stage::Write, "Write: never yanked");
     assert!(h.app.workbench.is_active(Tab::Editor));
     assert_eq!(h.status_note().map(|n| n.kind), Some(NoteKind::Info));
+    assert!(offers_show_run(&press_every_notice(&mut h)), "a notice offers Show (Run)");
 }
 
 /// Stops while the user is in Write leave the stage alone and offer a way
@@ -532,6 +587,13 @@ fn stops_in_write_notify_instead_of_switching() {
                 let n = h.app.stop_notice(event).expect("a notice");
                 assert!(matches!(n.action, Some(NoticeAction::GoToConsole)));
             }
+        }
+        // The notice the stop really pushed: Show (Run), or Go to console for an input wait.
+        let pushed = press_every_notice(&mut h);
+        if event == StopEvent::InputWait {
+            assert!(pushed.iter().any(|a| matches!(a, NoticeAction::GoToConsole)), "{event:?}: Go to console");
+        } else {
+            assert!(offers_show_run(&pushed), "{event:?}: Show");
         }
         // The same stop in Assemble shows Run.
         h.app.workbench.switch(Stage::Assemble);
@@ -720,6 +782,10 @@ fn stage_tabs_grey_and_the_frame_has_its_bands() {
         assert!((ws.top() - m.header_h).abs() < 0.5, "{stage:?}: the workspace starts under the header");
         assert!((900.0 - ws.bottom() - bottom).abs() < 0.5, "{stage:?}: and ends over the bottom chrome");
         assert!(h.app.shell.logo.is_positive(), "the logo is drawn");
+        // Toasts: over the workspace, 12 px above the history bar in Run, 16 px above the status bar elsewhere.
+        let anchor = h.app.toast_anchor(&m);
+        let lift = if stage == Stage::Run { 12.0 } else { 16.0 };
+        assert_eq!((anchor.workspace, anchor.bottom_chrome, anchor.gap), (ws, bottom, lift * m.s), "{stage:?}");
     }
     // The dock sits 20 / 16 px in from the sides and 16 / 12 px from the bands (boards WbRun, SysNarrow1280).
     let ws = egui::Rect::from_min_max(egui::pos2(0.0, 56.0), egui::pos2(1440.0, 836.0));

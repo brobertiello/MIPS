@@ -69,8 +69,11 @@ const APP_TITLE: &str = "MIPS Assembly Simulator";
 /// How long the "Layout reset" Undo toast lives (SS §9.4).
 const UNDO_SECONDS: f64 = 10.0;
 
-/// Gap between toast cards (design px, scaled).
-const TOAST_GAP: f32 = 10.0;
+/// How far the toast stack sits above the bottom chrome (design px, scaled;
+/// SS §9.3, WN §4.2): 12 over the Run stage's history bar, 16 over the
+/// status bar in Write and Assemble.
+const TOAST_LIFT_RUN: f32 = 12.0;
+const TOAST_LIFT: f32 = 16.0;
 
 /// The one-time note after an old single-dock layout was reset (SS §5.8 rule 3, PLAN §9.1 R8).
 pub const LEGACY_LAYOUT_NOTE: &str =
@@ -504,7 +507,11 @@ impl MipsApp {
                 self.notify(ctx, notice.ttl(Ttl::Secs(UNDO_SECONDS)));
             }
             Command::ToggleTab(tab) => self.workbench.toggle_tab(tab),
-            Command::ToggleGroup(group) => self.workbench.toggle_group(group),
+            // View ▸ Console / Machine dock / Registers dock show the stage they change (SS §7.2).
+            Command::ToggleGroup(group) => {
+                self.workbench.toggle_group(group);
+                self.workbench.switch(crate::workbench::layout::group_stage(group));
+            }
             Command::OpenWindow(window) => match window {
                 ShellWindow::Settings(page) => self.shell.windows.settings_ui.open(page, None),
                 ShellWindow::About => self.shell.windows.show_about = true,
@@ -973,12 +980,18 @@ impl MipsApp {
         workspace.shrink2(egui::vec2(mode.gutter(), mode.gap()))
     }
 
+    /// Where the toast stack sits (SS §9.3): over the workspace, 12 px above
+    /// the history bar in Run and 16 px above the status bar elsewhere.
+    pub(in crate::app) fn toast_anchor(&self, m: &wb::metrics::Metrics) -> ToastAnchor {
+        let run = self.workbench.stage == Stage::Run;
+        let history = if run { m.history_h } else { 0.0 };
+        let lift = if run { TOAST_LIFT_RUN } else { TOAST_LIFT };
+        ToastAnchor { workspace: self.shell.workspace, bottom_chrome: m.status_h + history, gap: lift * m.s }
+    }
+
     /// The toast cards, over the workspace and above the bottom chrome (SS §9.3).
     fn show_toasts(&mut self, ctx: &egui::Context, time: f64) {
-        let m = wb::metrics::metrics_ctx(ctx);
-        let history = if self.workbench.stage == Stage::Run { m.history_h } else { 0.0 };
-        let anchor =
-            ToastAnchor { workspace: self.shell.workspace, bottom_chrome: m.status_h + history, gap: TOAST_GAP * m.s };
+        let anchor = self.toast_anchor(&wb::metrics::metrics_ctx(ctx));
         toasts::show(ctx, &mut self.shell.notifier, anchor, time);
     }
 
