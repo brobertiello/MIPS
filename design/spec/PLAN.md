@@ -2836,6 +2836,19 @@ here with the final state.
 | R32 | **POLISH-KIT**: a disabled Primary, Pause or SuccessPrimary button uses the `raised` fill with `disabled_border` (SS §6.2); the Phosphor 120 px vignette is drawn; the ⮩ step-over icon follows the board. |
 | R33 | **Optional contract changes are declined** to avoid churn: no `StatusLead.tooltip`, the LiveChecker stays in `Document`, `BuildReport::build` keeps its signature (callers use `.with_source(text)`). |
 
+### 9.4 Orchestrator rulings after wave 4
+
+| # | Ruling |
+|---|---|
+| R34 | **C20 `MemEdit::with_format(key, &Machine, NumFormat)`** (B-MEMORY) is accepted into the contract; `new(key, machine)` keeps today's format default. |
+| R35 | `panels::editor::ui_tests::typing_in_a_large_file_after_an_idle_frame_is_fast` is `#[ignore]` (rule 13: 100 ms wall-clock assert, failed under parallel load). |
+| R36 | **R-CODE** (wave 5) uses R-STORY's `story::banner_with_selection`, `HintEngine::hints`, `focus_line`, `crumb` and `row_overrides`, and caches the banner by `snapshot_gen` (uncached history scans cost 1-2 ms per frame). |
+| R37 | **B-CP0** (wave 5) fills `cp0::badge` and `cp0_notes.rs` (still stubs; the CP0 view is the old one moved over). |
+| R38 | **W-CHROME** (wave 6) removes the old editor toolbar (including its "1 lines" label), find and go-to bars, banners and `help_tooltip` from `editor.rs`; `code_area.rs` already passes `help::Help` and the hovered `DiagMark`s to the hover-card call site. |
+| R39 | **MENU** updates `menus::tab_description(Tab::Memory)` (no stack view any more; that is the Stack tab). |
+| R40 | **POLISH-KIT** aligns the kit with the boards: `dropdown_chip` uses the panel fill, an ink border and regular weight; chip text 11 px; painted ▲ and → sized as on the boards; popover Mini buttons regular weight; and it removes the `KNOWN_ELSEWHERE` entries that no longer match (W-EDITOR cur_bg, A-LISTING text segment, B-MEMORY changed values). |
+| R41 | **INTEGRATION**: the Step Over crumb counts one frame too few when stepping over a recursive call from inside the same recursion; `GoalInfo` records the call depth. |
+
 ---
 
 ## 10. Review resolution (PLAN-critique.md → revision 2)

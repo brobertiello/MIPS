@@ -302,6 +302,7 @@ fn large_documents_stay_fast() {
 /// layout cache has dropped everything not used that frame; a keystroke must
 /// still cost about one line of work, not a re-layout of the whole file.
 #[test]
+#[ignore = "wall-clock: asserts a 100 ms limit (PLAN §0 rule 13); run with --ignored"]
 fn typing_in_a_large_file_after_an_idle_frame_is_fast() {
     let src: String = (0..20_000).map(|i| format!("L{i}:  addi $t0, $t0, 1  # count {i}\n")).collect();
     let mut h = Harness::new(&src);
