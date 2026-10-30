@@ -4,12 +4,16 @@
 use crate::appearance::{MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::format::NumFormat;
 use crate::run_loop::{SPEED_PRESETS, speed_label};
-use crate::settings::{Settings, ThemePref};
+use crate::settings::{Settings, ThemeChoice};
 use eframe::egui::{self, Id, RichText};
 
 /// Theme choices with labels.
-pub const THEMES: [(ThemePref, &str); 3] =
-    [(ThemePref::Dark, "Dark"), (ThemePref::Light, "Light"), (ThemePref::System, "Follow system")];
+pub const THEMES: [(ThemeChoice, &str); 4] = [
+    (ThemeChoice::Dark, "Dark"),
+    (ThemeChoice::Light, "Light"),
+    (ThemeChoice::System, "Follow system"),
+    (ThemeChoice::Phosphor, "Phosphor"),
+];
 
 /// Largest step-back history the settings allow (about 0.7 GB when full).
 pub const MAX_HISTORY_LIMIT: usize = 1_000_000;
@@ -103,11 +107,13 @@ impl SettingsUi {
 }
 
 /// The settings window's context: what the loaded program started with.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct LoadedState<'a> {
     /// Program arguments the loaded program received at its last load/reset
     /// (`None`: no program loaded).
     pub program_args: Option<&'a [String]>,
+    /// Why the program was last reassembled by a settings change, if it was.
+    pub last_reassemble_reason: Option<String>,
 }
 
 /// Draw the settings window (when `open`).
@@ -116,7 +122,7 @@ pub fn settings_window(
     open: &mut bool,
     settings: &mut Settings,
     state: &mut SettingsUi,
-    loaded: LoadedState,
+    loaded: &LoadedState,
 ) {
     let mut close = false;
     egui::Window::new("Settings")
@@ -163,7 +169,7 @@ const ARGS_HINT: &str = "Arguments passed to the program, as in MARS: the progra
                          quotes. They are passed when the program is assembled or reset (F12).";
 
 /// The "Program arguments" row: a one-line field split like a shell command line.
-fn program_args_row(ui: &mut egui::Ui, s: &mut Settings, state: &mut SettingsUi, loaded: LoadedState) {
+fn program_args_row(ui: &mut egui::Ui, s: &mut Settings, state: &mut SettingsUi, loaded: &LoadedState) {
     ui.label("Program arguments").on_hover_text(ARGS_HINT);
     ui.vertical(|ui| {
         state.sync_args(&s.machine.program_args);
@@ -194,7 +200,7 @@ fn program_args_row(ui: &mut egui::Ui, s: &mut Settings, state: &mut SettingsUi,
     ui.end_row();
 }
 
-fn contents(ui: &mut egui::Ui, s: &mut Settings, state: &mut SettingsUi, loaded: LoadedState) {
+fn contents(ui: &mut egui::Ui, s: &mut Settings, state: &mut SettingsUi, loaded: &LoadedState) {
     section(ui, "Execution");
     grid(ui, "machine", |ui| {
         ui.label("Branch delay slots");
@@ -332,7 +338,9 @@ fn contents(ui: &mut egui::Ui, s: &mut Settings, state: &mut SettingsUi, loaded:
         ui.label("Theme");
         ui.horizontal(|ui| {
             for (theme, label) in THEMES {
-                ui.radio_value(&mut s.theme, theme, label);
+                if ui.radio(s.theme_choice() == theme, label).clicked() {
+                    s.set_theme_choice(theme);
+                }
             }
         });
         ui.end_row();
@@ -420,8 +428,8 @@ mod tests {
         for _ in 0..2 {
             let mut open = true;
             let mut out = ctx.run_ui(egui::RawInput::default(), |_| {
-                let loaded = LoadedState { program_args: Some(&started) };
-                settings_window(&ctx, &mut open, &mut settings, &mut state, loaded);
+                let loaded = LoadedState { program_args: Some(&started), last_reassemble_reason: None };
+                settings_window(&ctx, &mut open, &mut settings, &mut state, &loaded);
             });
             out.textures_delta.clear();
         }
@@ -431,9 +439,10 @@ mod tests {
 
     #[test]
     fn theme_list_covers_all() {
-        let themes: Vec<ThemePref> = THEMES.iter().map(|t| t.0).collect();
-        assert!(themes.contains(&ThemePref::Dark));
-        assert!(themes.contains(&ThemePref::Light));
-        assert!(themes.contains(&ThemePref::System));
+        let themes: Vec<ThemeChoice> = THEMES.iter().map(|t| t.0).collect();
+        assert!(themes.contains(&ThemeChoice::Dark));
+        assert!(themes.contains(&ThemeChoice::Light));
+        assert!(themes.contains(&ThemeChoice::System));
+        assert!(themes.contains(&ThemeChoice::Phosphor));
     }
 }

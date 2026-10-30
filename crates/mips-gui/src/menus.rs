@@ -301,7 +301,7 @@ fn view_menu(ui: &mut egui::Ui, m: &MenuCtx, out: &mut Vec<Command>) {
         ui.separator();
         ui.menu_button("Theme", |ui| {
             for (theme, label) in THEMES {
-                if ui.radio(m.settings.theme == theme, label).clicked() {
+                if ui.radio(m.settings.theme_choice() == theme, label).clicked() {
                     out.push(Command::SetTheme(theme));
                 }
             }

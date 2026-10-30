@@ -1,6 +1,7 @@
 //! Applying the theme and font sizes from [`Settings`] to the egui style.
 
-use crate::settings::{Settings, ThemePref};
+use crate::settings::{Settings, ThemeChoice};
+use crate::theme::ThemeId;
 use eframe::egui::{self, FontFamily, FontId, TextStyle};
 use std::collections::BTreeMap;
 
@@ -30,26 +31,48 @@ pub fn text_styles(body: f32, mono: f32) -> BTreeMap<TextStyle, FontId> {
     .into()
 }
 
-/// The egui theme preference for a settings value.
-pub fn theme_preference(pref: ThemePref) -> egui::ThemePreference {
-    match pref {
-        ThemePref::Dark => egui::ThemePreference::Dark,
-        ThemePref::Light => egui::ThemePreference::Light,
-        ThemePref::System => egui::ThemePreference::System,
+/// The egui theme preference for a theme choice (Phosphor lives in the dark style).
+pub fn theme_preference(choice: ThemeChoice) -> egui::ThemePreference {
+    match choice {
+        ThemeChoice::Dark | ThemeChoice::Phosphor => egui::ThemePreference::Dark,
+        ThemeChoice::Light => egui::ThemePreference::Light,
+        ThemeChoice::System => egui::ThemePreference::System,
+    }
+}
+
+/// The egui visuals of a theme. Stub → TOKENS: today's egui visuals (Phosphor
+/// draws as Dark) until they are built from the palette (SS §1.4).
+pub fn visuals(id: ThemeId) -> egui::Visuals {
+    match id {
+        ThemeId::Light => egui::Visuals::light(),
+        ThemeId::Dark | ThemeId::Phosphor => egui::Visuals::dark(),
+    }
+}
+
+/// The theme a choice shows: System follows `ctx.system_theme()` (Dark when unknown).
+pub fn theme_id(choice: ThemeChoice, ctx: &egui::Context) -> ThemeId {
+    match choice {
+        ThemeChoice::Light => ThemeId::Light,
+        ThemeChoice::Dark => ThemeId::Dark,
+        ThemeChoice::Phosphor => ThemeId::Phosphor,
+        ThemeChoice::System => match ctx.system_theme() {
+            Some(egui::Theme::Light) => ThemeId::Light,
+            _ => ThemeId::Dark,
+        },
     }
 }
 
 /// The style-relevant part of the settings, to detect when it changes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StyleKey {
-    pub theme: ThemePref,
+    pub theme: ThemeChoice,
     pub body: f32,
     pub mono: f32,
 }
 
 impl StyleKey {
     pub fn of(settings: &Settings) -> Self {
-        Self { theme: settings.theme, body: settings.font_size, mono: settings.code_font_size }
+        Self { theme: settings.theme_choice(), body: settings.font_size, mono: settings.code_font_size }
     }
 }
 
@@ -106,15 +129,20 @@ mod tests {
 
     #[test]
     fn themes_map() {
-        assert_eq!(theme_preference(ThemePref::Dark), egui::ThemePreference::Dark);
-        assert_eq!(theme_preference(ThemePref::Light), egui::ThemePreference::Light);
-        assert_eq!(theme_preference(ThemePref::System), egui::ThemePreference::System);
+        assert_eq!(theme_preference(ThemeChoice::Dark), egui::ThemePreference::Dark);
+        assert_eq!(theme_preference(ThemeChoice::Light), egui::ThemePreference::Light);
+        assert_eq!(theme_preference(ThemeChoice::System), egui::ThemePreference::System);
+        assert_eq!(theme_preference(ThemeChoice::Phosphor), egui::ThemePreference::Dark);
+        let ctx = egui::Context::default();
+        assert_eq!(theme_id(ThemeChoice::Phosphor, &ctx), ThemeId::Phosphor);
+        assert_eq!(theme_id(ThemeChoice::Light, &ctx), ThemeId::Light);
+        assert!(!visuals(ThemeId::Light).dark_mode && visuals(ThemeId::Dark).dark_mode);
     }
 
     #[test]
     fn apply_sets_context_style() {
         let ctx = egui::Context::default();
-        apply(&ctx, StyleKey { theme: ThemePref::Light, body: 18.0, mono: 15.0 });
+        apply(&ctx, StyleKey { theme: ThemeChoice::Light, body: 18.0, mono: 15.0 });
         let style = ctx.global_style();
         assert_eq!(style.text_styles[&TextStyle::Body].size, 18.0);
         assert_eq!(style.text_styles[&TextStyle::Monospace].size, 15.0);

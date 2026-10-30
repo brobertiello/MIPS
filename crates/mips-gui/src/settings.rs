@@ -10,12 +10,96 @@ use mips_core::layout::DATA_BASE;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// The stored theme. It keeps its three serialized variants (PLAN D60), so an
+/// older build still reads the file; Phosphor is stored as `theme: Dark` plus
+/// [`Settings::phosphor`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ThemePref {
     #[default]
     Dark,
     Light,
     System,
+}
+
+/// The theme the user picks (menus, the Settings cards, appearance): the
+/// three stored preferences plus Phosphor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ThemeChoice {
+    Light,
+    Dark,
+    System,
+    Phosphor,
+}
+
+/// A page of the Settings window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SettingsPage {
+    Machine,
+    ProgramArguments,
+    Assembler,
+    Editor,
+    Display,
+}
+
+/// One option of the Settings window that a banner or link can point at
+/// (`Action::OpenSettingsAt`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SettingsFocus {
+    DelaySlots,
+    StartAtMain,
+    SelfModifyingCode,
+    RandomSeed,
+    StepBackHistory,
+    PipelineTrace,
+    FileIo,
+    EchoInput,
+    ProgramArguments,
+    AllowPseudo,
+    AutoAssemble,
+    ShowTextAfterAssemble,
+    ClearLogOnAssemble,
+    LiveCheck,
+    LintHints,
+    TextSize,
+    CodeSize,
+    TabWidth,
+    LineNumbers,
+    Theme,
+    RegNames,
+    HighlightChanges,
+    RegisterFormat,
+    MemoryFormat,
+    ShowWelcome,
+    KeyQueueCap,
+}
+
+impl SettingsFocus {
+    /// The page the option is on.
+    pub fn page(self) -> SettingsPage {
+        use SettingsFocus as F;
+        match self {
+            F::DelaySlots
+            | F::StartAtMain
+            | F::SelfModifyingCode
+            | F::RandomSeed
+            | F::StepBackHistory
+            | F::PipelineTrace
+            | F::FileIo
+            | F::EchoInput
+            | F::KeyQueueCap => SettingsPage::Machine,
+            F::ProgramArguments => SettingsPage::ProgramArguments,
+            F::AllowPseudo
+            | F::AutoAssemble
+            | F::ShowTextAfterAssemble
+            | F::ClearLogOnAssemble
+            | F::LiveCheck
+            | F::LintHints => SettingsPage::Assembler,
+            F::TextSize | F::CodeSize | F::TabWidth | F::LineNumbers => SettingsPage::Editor,
+            F::Theme | F::RegNames | F::HighlightChanges | F::RegisterFormat | F::MemoryFormat | F::ShowWelcome => {
+                SettingsPage::Display
+            }
+        }
+    }
 }
 
 /// MARS-style bitmap display configuration.
@@ -93,6 +177,15 @@ pub struct Settings {
     pub show_text_after_assemble: bool,
     /// Clear the Messages panel at the start of every assembly.
     pub clear_log_on_assemble: bool,
+    /// The Phosphor theme (stored next to `theme: Dark`, PLAN D60).
+    #[serde(default)]
+    pub phosphor: bool,
+    /// Check the source for errors while typing.
+    pub live_check: bool,
+    /// Show the lint hints (unused labels, delay slots, kernel registers).
+    pub lint_hints: bool,
+    /// Show the expansions of pseudo-instructions in the Listing.
+    pub listing_show_expansions: bool,
 }
 
 impl Default for Settings {
@@ -118,15 +211,64 @@ impl Default for Settings {
             show_welcome: true,
             show_text_after_assemble: true,
             clear_log_on_assemble: true,
+            phosphor: false,
+            live_check: true,
+            lint_hints: true,
+            listing_show_expansions: true,
         }
     }
 }
 
 impl Settings {
+    /// The theme as the user picked it.
+    pub fn theme_choice(&self) -> ThemeChoice {
+        match self.theme {
+            ThemePref::Dark if self.phosphor => ThemeChoice::Phosphor,
+            ThemePref::Dark => ThemeChoice::Dark,
+            ThemePref::Light => ThemeChoice::Light,
+            ThemePref::System => ThemeChoice::System,
+        }
+    }
+
+    /// Store a theme choice (Phosphor as `theme: Dark` + `phosphor: true`).
+    pub fn set_theme_choice(&mut self, c: ThemeChoice) {
+        (self.theme, self.phosphor) = match c {
+            ThemeChoice::Light => (ThemePref::Light, false),
+            ThemeChoice::Dark => (ThemePref::Dark, false),
+            ThemeChoice::System => (ThemePref::System, false),
+            ThemeChoice::Phosphor => (ThemePref::Dark, true),
+        };
+    }
+
     /// Remember a file as most recently used (keeps 10).
     pub fn add_recent(&mut self, path: PathBuf) {
         self.recent_files.retain(|p| p != &path);
         self.recent_files.insert(0, path);
         self.recent_files.truncate(10);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_choices_round_trip_through_the_stored_fields() {
+        let mut s = Settings::default();
+        for c in [ThemeChoice::Light, ThemeChoice::Dark, ThemeChoice::System, ThemeChoice::Phosphor] {
+            s.set_theme_choice(c);
+            assert_eq!(s.theme_choice(), c);
+        }
+        s.set_theme_choice(ThemeChoice::Phosphor);
+        assert_eq!((s.theme, s.phosphor), (ThemePref::Dark, true), "an older build reads Dark");
+    }
+
+    #[test]
+    fn settings_focus_pages() {
+        assert_eq!(SettingsFocus::StepBackHistory.page(), SettingsPage::Machine);
+        assert_eq!(SettingsFocus::ProgramArguments.page(), SettingsPage::ProgramArguments);
+        assert_eq!(SettingsFocus::LiveCheck.page(), SettingsPage::Assembler);
+        assert_eq!(SettingsFocus::TabWidth.page(), SettingsPage::Editor);
+        assert_eq!(SettingsFocus::Theme.page(), SettingsPage::Display);
     }
 }

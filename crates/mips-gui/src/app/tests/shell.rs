@@ -48,7 +48,7 @@ fn settings_commands() {
     let mut h = Harness::new();
     let size = h.app.settings.font_size;
     h.app.shell.commands.push(Command::FontSize(FontChange::Larger));
-    h.app.shell.commands.push(Command::SetTheme(crate::settings::ThemePref::Light));
+    h.app.shell.commands.push(Command::SetTheme(crate::settings::ThemeChoice::Light));
     h.app.shell.commands.push(Command::SetSpeed(10));
     h.app.shell.commands.push(Command::Toggle(SettingToggle::RegNames));
     h.frames(2);

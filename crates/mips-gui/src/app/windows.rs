@@ -56,13 +56,13 @@ impl MipsApp {
             self.resolve_prompt(ctx, frame, choice);
         }
         if self.shell.windows.show_settings {
-            let loaded = LoadedState { program_args: self.shell.loaded_args.as_deref() };
+            let loaded = LoadedState { program_args: self.shell.loaded_args.as_deref(), last_reassemble_reason: None };
             crate::settings_ui::settings_window(
                 ctx,
                 &mut self.shell.windows.show_settings,
                 &mut self.settings,
                 &mut self.shell.windows.settings_ui,
-                loaded,
+                &loaded,
             );
         }
         if self.shell.windows.show_statistics {

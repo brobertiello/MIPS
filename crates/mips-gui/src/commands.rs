@@ -5,7 +5,7 @@
 use crate::export::ExportKind;
 use crate::panels::editor::EditorRequest;
 use crate::panels::{Action, Tab};
-use crate::settings::ThemePref;
+use crate::settings::ThemeChoice;
 use crate::shortcuts;
 use crate::status_bar::StatusKind;
 use eframe::egui::KeyboardShortcut;
@@ -33,7 +33,7 @@ pub enum Command {
     /// Run › Run to cursor.
     RunToCursor,
     /// View › Theme.
-    SetTheme(ThemePref),
+    SetTheme(ThemeChoice),
     /// View › text size.
     FontSize(FontChange),
     /// File › Open Recent › Clear.

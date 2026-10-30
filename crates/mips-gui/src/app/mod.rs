@@ -310,7 +310,7 @@ impl MipsApp {
             Command::Editor(cmd) => self.editor_command(cmd),
             Command::ToggleBreakpointHere => self.toggle_breakpoint_here(ctx),
             Command::RunToCursor => self.run_to_cursor(ctx),
-            Command::SetTheme(theme) => self.settings.theme = theme,
+            Command::SetTheme(theme) => self.settings.set_theme_choice(theme),
             Command::FontSize(change) => match change {
                 FontChange::Larger => appearance::bump_font_sizes(&mut self.settings, 1.0),
                 FontChange::Smaller => appearance::bump_font_sizes(&mut self.settings, -1.0),
