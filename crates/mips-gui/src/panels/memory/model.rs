@@ -172,9 +172,6 @@ pub fn word_cell_chars(fmt: NumFormat) -> usize {
     }
 }
 
-/// Width of a double cell in characters (`-1.2345678901234567e-100`).
-pub const DOUBLE_CELL_CHARS: usize = 24;
-
 /// Text of a double cell: the 64-bit pattern as an IEEE-754 double.
 pub fn double_cell_text(bits: u64) -> String {
     format::double_text(f64::from_bits(bits))
@@ -525,6 +522,9 @@ pub fn offset_label(reg: &str, addr: u32, base: u32) -> String {
 mod tests {
     use super::*;
     use mips_core::program::{SourceLoc, TextEntry};
+
+    /// The longest double text in characters (`-1.2345678901234567e-100`).
+    const DOUBLE_CELL_CHARS: usize = 24;
 
     fn sym(name: &str, addr: u32) -> Symbol {
         Symbol { name: name.to_string(), addr, global: false, loc: SourceLoc::new(0, 1) }

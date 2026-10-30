@@ -605,6 +605,11 @@ fn bad_vaddr_is_outlined_and_explained() {
 
 /// One frame of the panel in `theme`, returning everything it painted.
 fn painted_frame(h: &mut Harness, panel: &mut MemoryPanel, theme: ThemeChoice) -> egui::FullOutput {
+    painted_at(h, panel, theme, crate::panels::testing::regs::SCREEN)
+}
+
+/// [`painted_frame`] on a screen of `size`.
+fn painted_at(h: &mut Harness, panel: &mut MemoryPanel, theme: ThemeChoice, size: egui::Vec2) -> egui::FullOutput {
     let defaults = Settings::default();
     crate::appearance::apply(
         &h.ctx,
@@ -612,16 +617,77 @@ fn painted_frame(h: &mut Harness, panel: &mut MemoryPanel, theme: ThemeChoice) -
     );
     h.frame(vec![], |ui, cx| panel.ui(ui, cx));
     let ctx = h.ctx.clone();
-    let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, crate::panels::testing::regs::SCREEN)),
-        ..Default::default()
-    };
+    let input =
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
     let mut out = ctx.run_ui(input, |ui| {
         let mut cx = h.t.cx();
         panel.ui(ui, &mut cx);
     });
     out.textures_delta.clear();
     out
+}
+
+/// The rects painted with `stroke`.
+fn stroked_rects(out: &egui::FullOutput, stroke: egui::Stroke) -> Vec<egui::Rect> {
+    out.shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Rect(r) if r.stroke == stroke => Some(r.rect),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Where `text` was painted (the left edge of its first text shape).
+fn text_left(out: &egui::FullOutput, text: &str) -> Option<f32> {
+    out.shapes.iter().find_map(|c| match &c.shape {
+        egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos.x),
+        _ => None,
+    })
+}
+
+/// Board MemDouble: the field over the double being edited stays inside its
+/// cell, so the double beside it stays readable.
+#[test]
+fn a_double_editor_stays_inside_its_cell() {
+    let mut h = Harness::new();
+    let mut panel = MemoryPanel::new();
+    set_double_view(&h.ctx, &mut h.t.settings.mem_format, true);
+    h.frame(vec![], |ui, cx| panel.ui(ui, cx));
+    panel.cells.edit = Some(MemEdit::with_format(MemEditKey::Double(DATA_BASE + 16), &h.machine, NumFormat::Float));
+    // The board's 560 px dock: 532 px of content.
+    let size = egui::vec2(532.0, 402.0);
+    painted_at(&mut h, &mut panel, ThemeChoice::Light, size);
+    let out = painted_at(&mut h, &mut panel, ThemeChoice::Light, size);
+    let accent = theme::palette_ctx(&h.ctx).accent;
+    // The field's outline is the shortest 2 px accent rect (the card's border is the other).
+    let field = stroked_rects(&out, egui::Stroke::new(2.0, accent))
+        .into_iter()
+        .min_by(|a, b| a.height().total_cmp(&b.height()))
+        .expect("the editor's outline");
+    let next = text_left(&out, "+8 (double)").expect("the +8 column's header");
+    assert!(field.right() < next, "the field ({field:?}) ends before the +8 column at {next}");
+}
+
+/// Board MemRunning: while the values are a live snapshot the Go to field's
+/// border is 1 px `cell_border`.
+#[test]
+fn the_go_to_field_steps_back_while_live() {
+    let mut h = Harness::new();
+    let mut panel = MemoryPanel::new();
+    let field_h = |r: &egui::Rect| (20.0..32.0).contains(&r.height());
+    let paused = painted_frame(&mut h, &mut panel, ThemeChoice::Light);
+    let border = egui::Stroke::new(1.0, theme::palette_ctx(&h.ctx).cell_border);
+    let before = stroked_rects(&paused, border).iter().filter(|r| field_h(r)).count();
+    h.run.running = true;
+    h.run_view.live = true;
+    let live = painted_frame(&mut h, &mut panel, ThemeChoice::Light);
+    let after = stroked_rects(&live, border).iter().filter(|r| field_h(r)).count();
+    assert_eq!(after, before + 1, "the field's border is cell_border while live");
+    // A go-to error still shows in red while live.
+    panel.goto_error = Some(model::resolve_target("0x1234567890", None, &h.machine.cpu).unwrap_err());
+    let error = painted_frame(&mut h, &mut panel, ThemeChoice::Light);
+    assert_eq!(stroked_rects(&error, border).iter().filter(|r| field_h(r)).count(), before);
 }
 
 #[test]

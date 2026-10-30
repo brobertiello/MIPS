@@ -484,7 +484,15 @@ impl MemoryPanel {
                 state,
                 role: TypeRole::Values,
             };
-            let resp = text_field_h(ui, field, 24.0).on_hover_text(GOTO_TIP);
+            let placed = ui.scope(|ui| text_field_h(ui, field, 24.0));
+            let resp = placed.inner.on_hover_text(GOTO_TIP);
+            if cx.run_view.live && self.goto_error.is_none() && !resp.has_focus() {
+                // While the values are a live snapshot the field steps back:
+                // its border becomes 1 px `cell_border` (RB §6.1).
+                let radius = egui::CornerRadius::same(p.btn_radius);
+                let stroke = egui::Stroke::new(1.0, p.cell_border);
+                ui.painter().rect_stroke(placed.response.rect, radius, stroke, egui::StrokeKind::Inside);
+            }
             if resp.changed() {
                 self.goto_error = None;
             }

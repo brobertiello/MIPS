@@ -3,8 +3,8 @@
 //! states and the tooltips are shared with the Stack tab (`table.rs`).
 
 use super::model::{
-    DOUBLE_CELL_CHARS, ROW_BYTES, RowData, byte_cell_chars, byte_cell_text, double_cell_text, labels_in_range,
-    right_aligned, row_address, window_rows, word_cell_chars,
+    ROW_BYTES, RowData, byte_cell_chars, byte_cell_text, double_cell_text, labels_in_range, right_aligned, row_address,
+    window_rows, word_cell_chars,
 };
 use super::table::{
     CellState, FrameData, MenuExtras, WordCell, byte_tooltip, double_tooltip, draw_word_cell, paint_cell,
@@ -194,7 +194,8 @@ fn draw_row(
             format::hex32(addr.wrapping_add(15))
         ));
         if sp_row {
-            ui.label(format!("▸ marks the row $sp points into ({}).", format::hex32(fd.cpu.reg(SP))));
+            // Plain text: the tooltip's font has no ▸ (the kit paints it in the row).
+            ui.label(format!("$sp ({}) points into this row.", format::hex32(fd.cpu.reg(SP))));
         }
         if ascii_hidden {
             ui.label(RichText::new(format!("\"{}\"", row.ascii())).monospace());
@@ -304,7 +305,9 @@ fn draw_double_cell(
     let key = MemEditKey::Double(addr);
     let outline = cell.expand2(vec2(fd.m.cw * 0.4, 0.0));
     if panel.cells.edit.as_ref().is_some_and(|e| e.key == key) {
-        let width = outline.width().max(fd.m.cw * DOUBLE_CELL_CHARS as f32);
+        // The field stays inside its cell (board MemDouble), so the double
+        // beside it stays readable; long texts scroll inside the field.
+        let width = outline.width().max(fd.m.cw * DOUBLE_MIN_CHARS as f32);
         return Some(Rect::from_min_size(outline.min, vec2(width, outline.height())));
     }
     let st = CellState {
