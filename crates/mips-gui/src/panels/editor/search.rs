@@ -1,4 +1,5 @@
-//! Find / replace over the document text (plain text, not regular expressions).
+//! Find / replace over the document text: plain text, or a regular
+//! expression (`regex-lite`, PLAN D20) when the `.*` toggle is on.
 
 use std::ops::Range;
 
@@ -10,6 +11,9 @@ pub struct SearchOptions {
     /// Only match whole words: the characters around a match must not be
     /// letters, digits or `_`.
     pub whole_word: bool,
+    /// The query is a regular expression (`regex-lite` syntax). The
+    /// replacement stays literal text (`$t0` is a register, not a group).
+    pub regex: bool,
 }
 
 /// One occurrence of the query.
@@ -33,13 +37,120 @@ fn bytes_match(hay: &[u8], needle: &[u8], match_case: bool) -> bool {
     if match_case { hay == needle } else { hay.eq_ignore_ascii_case(needle) }
 }
 
-/// Every non-overlapping occurrence of `query` in `text`, in order.
-/// An empty query matches nothing.
+/// Every non-overlapping occurrence of `query` in `text`, in order (none
+/// when the query is an invalid regular expression). An empty query
+/// matches nothing.
 pub fn find_all(text: &str, query: &str, opts: SearchOptions) -> Vec<Match> {
-    let mut out = Vec::new();
+    search(text, query, opts).unwrap_or_default()
+}
+
+/// [`find_all`], or why a regular-expression query is invalid (a short
+/// reason for the counter, e.g. `unclosed “(”`).
+pub fn search(text: &str, query: &str, opts: SearchOptions) -> Result<Vec<Match>, String> {
     if query.is_empty() {
-        return out;
+        return Ok(Vec::new());
     }
+    if opts.regex {
+        return find_regex(text, query, opts);
+    }
+    Ok(find_plain(text, query, opts))
+}
+
+/// The regular-expression search: non-empty matches only. With whole word
+/// on, a match must not touch a word character on a side where it starts
+/// or ends with one (as the plain search).
+fn find_regex(text: &str, query: &str, opts: SearchOptions) -> Result<Vec<Match>, String> {
+    let re = regex_lite::RegexBuilder::new(query)
+        .case_insensitive(!opts.match_case)
+        .build()
+        .map_err(|e| regex_reason(&e.to_string()))?;
+    let ranges = re.find_iter(text).map(|m| m.range()).filter(|r| !r.is_empty()).filter(|r| {
+        if !opts.whole_word {
+            return true;
+        }
+        let matched = &text[r.clone()];
+        let first = matched.chars().next().is_some_and(is_word_char);
+        let last = matched.chars().next_back().is_some_and(is_word_char);
+        let before = text[..r.start].chars().next_back().is_some_and(is_word_char);
+        let after = text[r.end..].chars().next().is_some_and(is_word_char);
+        !(first && before) && !(last && after)
+    });
+    Ok(positions(text, ranges))
+}
+
+/// Matches for sorted, non-overlapping byte ranges of `text`: their lines,
+/// columns and character indices, counted in one pass.
+fn positions(text: &str, ranges: impl Iterator<Item = Range<usize>>) -> Vec<Match> {
+    let mut out = Vec::new();
+    // Line, column and character index at byte `at`.
+    let (mut line, mut col, mut ci, mut at) = (0usize, 0usize, 0usize, 0usize);
+    let mut advance = |to: usize, line: &mut usize, col: &mut usize, ci: &mut usize| {
+        for c in text[at..to].chars() {
+            if c == '\n' {
+                *line += 1;
+                *col = 0;
+            } else {
+                *col += 1;
+            }
+            *ci += 1;
+        }
+        at = to;
+    };
+    let mut last_end = 0;
+    for r in ranges {
+        if r.start < last_end || r.end > text.len() {
+            continue;
+        }
+        last_end = r.end;
+        advance(r.start, &mut line, &mut col, &mut ci);
+        let (start_line, start_col, start_ci) = (line, col, ci);
+        advance(r.end, &mut line, &mut col, &mut ci);
+        // A match across lines keeps its start line; its columns run on from its start.
+        let cols = if line == start_line { start_col..col } else { start_col..start_col + (ci - start_ci) };
+        out.push(Match { bytes: r, line: start_line, cols, chars: start_ci..ci });
+    }
+    out
+}
+
+/// A short reason for a `regex-lite` error, for the counter
+/// (`✕ regex: {reason}`).
+pub fn regex_reason(message: &str) -> String {
+    let m = message.to_ascii_lowercase();
+    let reason = if m.contains("open group without closing") || m.contains("expected closing ')'") {
+        "unclosed \u{201c}(\u{201d}"
+    } else if m.contains("closing ')' without matching") {
+        "unmatched \u{201c})\u{201d}"
+    } else if m.contains("character class") && (m.contains("no closing bracket") || m.contains("unclosed")) {
+        "unclosed \u{201c}[\u{201d}"
+    } else if m.contains("repetition operator must be applied") {
+        "nothing to repeat"
+    } else if m.contains("counted repetition") {
+        "bad \u{201c}{n,m}\u{201d}"
+    } else if m.contains("escape") && m.contains("end of pattern") {
+        "trailing \u{201c}\\\u{201d}"
+    } else if m.contains("unrecognized escape") {
+        "unknown escape"
+    } else if m.contains("not supported") {
+        "not supported"
+    } else {
+        let first = message.lines().next().unwrap_or("invalid pattern").trim();
+        return first.chars().take(40).collect();
+    };
+    reason.to_string()
+}
+
+/// The counter of the find bar: "3 of 12", "No results", or the regex
+/// error `✕ regex: unclosed “(”`.
+pub fn counter_for(query: &str, error: Option<&str>, total: usize, current: Option<usize>) -> String {
+    match error {
+        Some(reason) => format!("\u{2715} regex: {reason}"),
+        None => counter_text(query, total, current),
+    }
+}
+
+/// The plain-text search.
+fn find_plain(text: &str, query: &str, opts: SearchOptions) -> Vec<Match> {
+    let mut out = Vec::new();
     let tb = text.as_bytes();
     let qb = query.as_bytes();
     let q_chars = query.chars().count();
@@ -141,9 +252,48 @@ pub fn counter_text(query: &str, total: usize, current: Option<usize>) -> String
 mod tests {
     use super::*;
 
-    const CASE: SearchOptions = SearchOptions { match_case: true, whole_word: false };
-    const NOCASE: SearchOptions = SearchOptions { match_case: false, whole_word: false };
-    const WORD: SearchOptions = SearchOptions { match_case: false, whole_word: true };
+    const CASE: SearchOptions = SearchOptions { match_case: true, whole_word: false, regex: false };
+    const NOCASE: SearchOptions = SearchOptions { match_case: false, whole_word: false, regex: false };
+    const WORD: SearchOptions = SearchOptions { match_case: false, whole_word: true, regex: false };
+    const RE: SearchOptions = SearchOptions { match_case: false, whole_word: false, regex: true };
+
+    #[test]
+    fn regular_expressions() {
+        let t = "li $t0, 1\nLI $t1, 22\n# é li $t9, 333";
+        let ms = search(t, r"\$t[0-9]", RE).unwrap();
+        assert_eq!(ms.len(), 3);
+        assert_eq!((ms[2].line, ms[2].cols.clone()), (2, 7..10), "columns count characters (é)");
+        assert_eq!(&t[ms[2].bytes.clone()], "$t9");
+        assert_eq!(ms[2].chars.start, t[..ms[2].bytes.start].chars().count());
+        // Case follows the Aa toggle.
+        assert_eq!(search(t, "li", RE).unwrap().len(), 3);
+        assert_eq!(search(t, "li", SearchOptions { match_case: true, ..RE }).unwrap().len(), 2);
+        // Whole word with a regex: `[0-9]+` does not match inside `$t0`.
+        let word = SearchOptions { whole_word: true, ..RE };
+        let found: Vec<&str> = search(t, "[0-9]+", word).unwrap().iter().map(|m| &t[m.bytes.clone()]).collect();
+        assert_eq!(found, ["1", "22", "333"]);
+        // Empty matches are skipped.
+        assert!(search(t, "x*", RE).unwrap().is_empty());
+        // A plain search takes the same text literally.
+        assert!(search(t, "$t[0-9]", NOCASE).unwrap().is_empty());
+        // A match across lines keeps its first line.
+        let ms = search("ab\ncd", "b\nc", RE).unwrap();
+        assert_eq!((ms[0].line, ms[0].chars.clone()), (0, 1..4));
+    }
+
+    #[test]
+    fn regex_errors_have_short_reasons() {
+        assert_eq!(search("msort(", "msort(", RE), Err("unclosed \u{201c}(\u{201d}".to_string()));
+        assert_eq!(search("a)", "a)", RE), Err("unmatched \u{201c})\u{201d}".to_string()));
+        assert_eq!(search("[", "[ab", RE), Err("unclosed \u{201c}[\u{201d}".to_string()));
+        assert_eq!(search("x", "*x", RE), Err("nothing to repeat".to_string()));
+        assert!(find_all("msort(", "msort(", RE).is_empty());
+        assert_eq!(search("msort(", "msort(", NOCASE).map(|m| m.len()), Ok(1), "plain text has no syntax");
+        let err = search("x", "(", RE).unwrap_err();
+        assert_eq!(counter_for("(", Some(&err), 0, None), "\u{2715} regex: unclosed \u{201c}(\u{201d}");
+        assert_eq!(counter_for("x", None, 0, None), "No results");
+        assert_eq!(counter_for("x", None, 7, Some(2)), "3 of 7");
+    }
 
     fn starts(ms: &[Match]) -> Vec<usize> {
         ms.iter().map(|m| m.bytes.start).collect()
