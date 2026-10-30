@@ -1,9 +1,21 @@
 //! Menu rows and frames: the app menu, More ▾, the Speed menu and context menus (SS §3.13, WN §3).
 //!
-//! Stub → KIT: plain egui menu buttons.
+//! A row is 28 px high (sub-rows 24, × chrome scale): left padding 14 (sub-rows
+//! 36), a 14 px check column (painted ✓ or ☐ in `accent`), the label in the
+//! MenuItem / MenuSubItem role, the shortcut right-aligned in the MenuKey role
+//! (`faint`, `muted` on the hot fill), a painted ▸ for submenus, and 14 px
+//! right padding. Hovered, focused and `hot` rows sit on `field`. Disabled
+//! rows are greyed, not hidden, and still explain themselves on hover. A rule
+//! is a 1 px `cell_border` line on the row's top edge.
 
-use crate::theme::Palette;
-use eframe::egui::{self, Margin, Response, RichText, Ui};
+use super::button::allocate;
+use super::text::{self, GlyphText};
+use super::{Icon, TypeRole, icons, metrics};
+use crate::theme::{Palette, palette, palette_ctx};
+use eframe::egui::text::TextWrapping;
+use eframe::egui::{
+    self, Color32, Margin, Popup, Rect, Response, Sense, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
+};
 
 /// The frame of a menu panel.
 pub fn menu_frame(p: &Palette) -> egui::Frame {
@@ -95,49 +107,193 @@ impl<'a> MenuItem<'a> {
     }
 }
 
+/// Horizontal geometry of a row (px, × chrome scale).
+struct RowGeometry {
+    pad_left: f32,
+    pad_right: f32,
+    check_w: f32,
+    gap: f32,
+    key_gap: f32,
+    arrow_w: f32,
+}
+
+fn geometry(s: f32, sub: bool) -> RowGeometry {
+    RowGeometry {
+        pad_left: if sub { 36.0 } else { 14.0 } * s,
+        pad_right: 14.0 * s,
+        check_w: 14.0 * s,
+        gap: 8.0 * s,
+        key_gap: 24.0 * s,
+        arrow_w: 14.0 * s,
+    }
+}
+
+/// The colours of a row's label and shortcut.
+pub fn row_colors(p: &Palette, enabled: bool, hot: bool) -> (Color32, Color32) {
+    if !enabled {
+        (p.disabled, p.disabled)
+    } else if hot {
+        // faint lives on panel and canvas only; the hot fill takes muted.
+        (p.ink, p.muted)
+    } else {
+        (p.ink, p.faint)
+    }
+}
+
 /// Draw one menu row.
 pub fn item(ui: &mut Ui, item: MenuItem<'_>) -> Response {
-    // stub → KIT: check column, painted arrows, hot fill.
-    if item.rule_above {
-        ui.separator();
+    let p = palette(ui);
+    let m = metrics(ui);
+    let g = geometry(m.s, item.sub);
+    let height = if item.sub { m.menu_sub_row_h } else { m.menu_row_h };
+    let role = if item.sub { TypeRole::MenuSubItem } else { TypeRole::MenuItem };
+    let key = item
+        .key
+        .filter(|k| !k.is_empty())
+        .map(|k| text::glyph_text(ui, TypeRole::MenuKey, k, Color32::PLACEHOLDER, TextWrapping::no_max_width()));
+    let key_w = key.as_ref().map_or(0.0, |k| g.key_gap + k.size().x);
+    let arrow_w = if item.submenu { g.arrow_w } else { 0.0 };
+    let fixed = g.pad_left + g.check_w + g.gap + key_w + arrow_w + g.pad_right;
+    let full = text::glyph_text(ui, role, item.label, Color32::PLACEHOLDER, TextWrapping::no_max_width());
+    let width = ui.available_width().max(fixed + full.size().x);
+    // The label is cut with "…" when the menu is narrower than the row wants.
+    let room = (width - fixed).max(1.0);
+    let label: GlyphText = if full.size().x <= room {
+        full
+    } else {
+        text::glyph_text(ui, role, item.label, Color32::PLACEHOLDER, TextWrapping::truncate_at_width(room))
+    };
+
+    let (rect, response) = allocate(ui, vec2(width, height), item.enabled, Sense::click());
+    let label_text = item.label.to_owned();
+    let (enabled, check) = (item.enabled, item.check);
+    response.widget_info(|| match check {
+        Some(on) => WidgetInfo::selected(WidgetType::Checkbox, enabled, on, &label_text),
+        None => WidgetInfo::labeled(WidgetType::Button, enabled, &label_text),
+    });
+    if ui.is_rect_visible(rect) {
+        let hot = item.hot || (item.enabled && (response.hovered() || response.has_focus()));
+        let painter = ui.painter();
+        if hot {
+            painter.rect_filled(rect, 0.0, p.field);
+        }
+        if item.rule_above {
+            painter.hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, p.cell_border));
+        }
+        let (fg, key_color) = row_colors(&p, item.enabled, hot);
+        let cy = rect.center().y;
+        let check_rect =
+            Rect::from_center_size(pos2(rect.left() + g.pad_left + g.check_w / 2.0, cy), vec2(10.0, 10.0) * m.s);
+        let check_color = if item.enabled { p.accent } else { p.disabled };
+        match item.check {
+            Some(true) => icons::paint(painter, check_rect, Icon::Check, check_color),
+            Some(false) => icons::paint(painter, check_rect, Icon::Box, check_color),
+            None => {}
+        }
+        let x = rect.left() + g.pad_left + g.check_w + g.gap;
+        label.paint(painter, pos2(x, cy - label.size().y / 2.0), fg);
+        let mut right = rect.right() - g.pad_right;
+        if item.submenu {
+            let arrow = Rect::from_center_size(pos2(right - g.arrow_w / 2.0, cy), vec2(8.0, 8.0) * m.s);
+            icons::paint(painter, arrow, Icon::CaretRight, key_color);
+            right -= g.arrow_w;
+        }
+        if let Some(key) = &key {
+            key.paint(painter, pos2(right - key.size().x, cy - key.size().y / 2.0), key_color);
+        }
     }
-    let mut button = egui::Button::new(item.label).selected(item.check == Some(true) || item.hot);
-    if let Some(key) = item.key {
-        button = button.shortcut_text(key);
-    }
-    let mut response = ui.add_enabled(item.enabled, button);
-    if let Some(tip) = item.tooltip {
-        response = response.on_hover_text(tip);
-    }
-    if let Some(tip) = item.disabled_tooltip {
+    let mut response = response;
+    if item.enabled {
+        if let Some(tip) = item.tooltip {
+            response = response.on_hover_text(tip);
+        }
+    } else if let Some(tip) = item.disabled_tooltip.or(item.tooltip) {
         response = response.on_disabled_hover_text(tip);
     }
     response
 }
 
-/// A menu's title line (mono, faint, with a rule below).
+/// A menu's title line: mono 12 `faint`, cut with "…", padding 4 12 6, and a
+/// 1 px `cell_border` rule below.
 pub fn title(ui: &mut Ui, text: &str) {
-    // stub → KIT
-    ui.label(RichText::new(text).monospace().weak());
-    ui.separator();
+    let p = palette(ui);
+    let s = metrics(ui).s;
+    let width = ui.available_width();
+    let pad = Margin { left: (12.0 * s) as i8, right: (12.0 * s) as i8, top: (4.0 * s) as i8, bottom: (6.0 * s) as i8 };
+    let room = (width - f32::from(pad.left) - f32::from(pad.right)).max(1.0);
+    let laid = text::glyph_text(ui, TypeRole::Key, text, Color32::PLACEHOLDER, TextWrapping::truncate_at_width(room));
+    let height = laid.size().y + f32::from(pad.top) + f32::from(pad.bottom) + 1.0;
+    let width = width.max(laid.size().x + f32::from(pad.left) + f32::from(pad.right));
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        laid.paint(ui.painter(), pos2(rect.left() + f32::from(pad.left), rect.top() + f32::from(pad.top)), p.faint);
+        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.cell_border));
+    }
 }
 
-/// A group title inside a menu (`MenuGroup` role, label colour).
+/// A group title inside a menu (`MenuGroup` role, `label` colour, padding 0 14 6).
 pub fn group_title(ui: &mut Ui, text: &str) {
-    // stub → KIT
-    ui.label(RichText::new(text.to_uppercase()).small().strong());
+    let p = palette(ui);
+    let s = metrics(ui).s;
+    let laid = text::glyph_text(ui, TypeRole::MenuGroup, text, Color32::PLACEHOLDER, TextWrapping::no_max_width());
+    let pad_x = 14.0 * s;
+    let width = ui.available_width().max(laid.size().x + 2.0 * pad_x);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, laid.size().y + 6.0 * s), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        laid.paint(ui.painter(), pos2(rect.left() + pad_x, rect.top()), p.label);
+    }
 }
 
-/// A rule between menu groups.
+/// A rule between menu groups: a 1 px `cell_border` line.
 pub fn rule(ui: &mut Ui) {
-    ui.separator();
+    let p = palette(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, p.cell_border));
 }
 
-/// A context menu on `response`, at least `min_width` wide.
+/// A context menu on `response`, at least `min_width` wide, in the kit's
+/// context frame with rows packed edge to edge.
 pub fn context_menu(response: &Response, min_width: f32, add: impl FnOnce(&mut Ui)) {
-    // stub → KIT: the kit frame.
-    response.context_menu(|ui| {
+    let p = palette_ctx(&response.ctx);
+    Popup::context_menu(response).frame(context_frame(&p)).show(|ui| {
         ui.set_min_width(min_width);
+        ui.spacing_mut().item_spacing.y = 0.0;
         add(ui);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{DARK, LIGHT, PHOSPHOR};
+
+    #[test]
+    fn faint_keys_turn_muted_on_the_hot_fill() {
+        for p in [LIGHT, DARK, PHOSPHOR] {
+            assert_eq!(row_colors(&p, true, false), (p.ink, p.faint));
+            assert_eq!(row_colors(&p, true, true), (p.ink, p.muted));
+            assert_eq!(row_colors(&p, false, true), (p.disabled, p.disabled));
+        }
+    }
+
+    #[test]
+    fn rows_have_the_menu_heights_and_indents() {
+        let ctx = egui::Context::default();
+        crate::panels::testing::install(&ctx);
+        let _ = crate::wb::tests::run(&ctx, egui::RawInput::default(), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.set_width(300.0);
+            let row = item(ui, MenuItem::new("New").key("Ctrl+N"));
+            let sub = item(ui, MenuItem::new("fact.asm").sub(true));
+            let off = item(ui, MenuItem::new("Redo").key("Ctrl+Y").enabled(false).disabled_tooltip("Nothing to redo."));
+            let m = metrics(ui);
+            assert_eq!(row.rect.height(), m.menu_row_h);
+            assert_eq!(sub.rect.height(), m.menu_sub_row_h);
+            assert_eq!(row.rect.width(), 300.0);
+            assert_eq!(sub.rect.top(), row.rect.bottom());
+            assert!(!off.enabled());
+            assert_eq!(geometry(1.0, false).pad_left + geometry(1.0, false).check_w + geometry(1.0, false).gap, 36.0);
+            assert_eq!(geometry(1.0, true).pad_left + geometry(1.0, true).check_w + geometry(1.0, true).gap, 58.0);
+        });
+    }
 }

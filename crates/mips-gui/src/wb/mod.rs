@@ -1,7 +1,9 @@
 //! The wb design-system kit: the widgets and text roles every surface is built from (SS §2–3).
 //!
-//! CONTRACTS declares every item with its frozen signature and the simplest
-//! egui body; KIT (wave 2) gives them the designed look (stub → KIT).
+//! Every colour comes from `theme::palette(ui)`, every text size from a
+//! [`TypeRole`] and every chrome size from [`Metrics`], so the kit follows the
+//! theme (Light, Dark, Phosphor) and the user's text sizes. Glyphs that egui's
+//! default fonts lack are painted ([`icons`], `text::label_with_glyphs`).
 
 pub mod banner;
 pub mod bitfields;
@@ -25,7 +27,8 @@ pub use metrics::{Metrics, metrics};
 pub use text::TypeRole;
 
 use crate::theme::{Palette, palette};
-use eframe::egui::{self, Color32, Margin, Response, Ui};
+use eframe::egui::text::TextWrapping;
+use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, Response, Sense, Stroke, Ui, pos2};
 
 /// A text colour by meaning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -81,10 +84,12 @@ pub struct RoleColors {
 }
 
 impl Role {
+    /// Tint, line and ink of the role (SS §3.7). The highlight line is `label`,
+    /// or `hi_ink` where `label` would vanish into the tint.
     pub fn colors(self, p: &Palette) -> RoleColors {
         let (bg, line, ink) = match self {
             Role::Info => (p.info_bg, p.info_line, p.info_ink),
-            Role::Hi => (p.hi_bg, p.label, p.hi_ink),
+            Role::Hi => (p.hi_bg, if p.label == p.hi_bg { p.hi_ink } else { p.label }, p.hi_ink),
             Role::Warn => (p.warn_bg, p.warn, p.warn_ink),
             Role::Error => (p.error_bg, p.error, p.error_ink),
             Role::Ok => (p.ok_bg, p.ok, p.ok_ink),
@@ -109,30 +114,60 @@ pub fn popover_frame(p: &Palette, stroke: Color32) -> egui::Frame {
         .inner_margin(Margin::same(8))
 }
 
-/// A card: 1 px border and a 4 px left accent bar.
+/// Width of a card's accent bar (px, × chrome scale).
+pub const CARD_BAR_W: f32 = 4.0;
+
+/// A card: `panel` fill, 1 px `border`, and an optional 4 px accent bar on the
+/// left edge; padding 10 × 12.
 pub fn card<R>(ui: &mut Ui, accent: Option<Color32>, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
-    // stub → KIT: the accent bar is not painted yet.
-    let _ = accent;
     let p = palette(ui);
-    egui::Frame::new()
+    let s = metrics(ui).s;
+    let bar = if accent.is_some() { CARD_BAR_W * s } else { 0.0 };
+    let margin = Margin {
+        left: (12.0 * s + bar).round() as i8,
+        right: (12.0 * s).round() as i8,
+        top: (10.0 * s).round() as i8,
+        bottom: (10.0 * s).round() as i8,
+    };
+    let inner = egui::Frame::new()
         .fill(p.panel)
-        .stroke(egui::Stroke::new(1.0, p.border))
-        .corner_radius(p.radius)
-        .inner_margin(Margin::same(8))
-        .show(ui, add)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(p.btn_radius)
+        .inner_margin(margin)
+        .show(ui, add);
+    if let Some(color) = accent {
+        let rect = inner.response.rect;
+        let r = p.btn_radius;
+        let bar_rect = Rect::from_min_max(rect.min, pos2(rect.left() + bar, rect.bottom()));
+        let corners = CornerRadius { nw: r, sw: r, ne: 0, se: 0 };
+        ui.painter().rect_filled(bar_rect, corners, color);
+    }
+    inner
 }
 
-/// A section label: `Section` role, caps.
+/// One line of caps text in a role and colour (section labels, eyebrows).
+fn caps_line(ui: &mut Ui, role: TypeRole, text: &str, color: Color32) -> Response {
+    let laid = self::text::glyph_text(ui, role, text, color, TextWrapping::no_max_width());
+    let (rect, response) = ui.allocate_exact_size(laid.size(), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        laid.paint(ui.painter(), rect.min, color);
+    }
+    response
+}
+
+/// A section label: `Section` role, caps, +0.1 em, `ink` (CODE, LISTING, HISTORY).
 pub fn section(ui: &mut Ui, text: &str) -> Response {
-    // stub → KIT
-    let rich = self::text::rich(ui, TypeRole::Section, text.to_uppercase()).strong();
-    ui.label(rich)
+    let ink = palette(ui).ink;
+    caps_line(ui, TypeRole::Section, text, ink)
 }
 
-/// An eyebrow label: `Eyebrow` role, caps, in the tone's colour.
+/// An eyebrow label: `Eyebrow` role, caps, +0.08 em, in the tone's colour.
 pub fn eyebrow(ui: &mut Ui, text: &str, tone: Tone) -> Response {
-    // stub → KIT
     let color = tone.color(&palette(ui));
-    let rich = self::text::rich(ui, TypeRole::Eyebrow, text.to_uppercase()).color(color);
-    ui.label(rich)
+    caps_line(ui, TypeRole::Eyebrow, text, color)
 }
+
+#[cfg(test)]
+mod gallery;
+#[cfg(test)]
+mod tests;
