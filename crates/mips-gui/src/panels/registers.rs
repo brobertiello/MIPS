@@ -159,12 +159,18 @@ impl RegistersPanel {
         Self { tab: RegTab::Integer, show_secondary: true, edit: None, notice: None }
     }
 
-    /// Draw the panel.
+    /// Draw the panel with its Integer / Floating point / Coprocessor 0 switch.
     pub fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+        self.draw(ui, cx, None);
+    }
+
+    /// Draw one register file: `Some(tab)` shows that one without the switch
+    /// (the Registers, FPU and CP0 dock tabs), `None` the switched one.
+    fn draw(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx, only: Option<RegTab>) {
         if !cx.can_edit_state() {
             self.edit = None;
         }
-        self.toolbar(ui, cx);
+        self.toolbar(ui, cx, only);
         let view = self.view(ui, cx);
         self.notice_line(ui, &view);
         if cx.machine.program.is_none() {
@@ -172,7 +178,7 @@ impl RegistersPanel {
                 RichText::new("No program loaded - these are the reset values. Assemble (F3) to start.").weak().small(),
             );
         }
-        let tab = self.tab;
+        let tab = only.unwrap_or(self.tab);
         let area = egui::ScrollArea::both().id_salt(("registers_scroll", tab as u8)).auto_shrink([false, false]);
         area.show(ui, |ui| match tab {
             RegTab::Integer => self.integer_tab(ui, cx, &view),
@@ -217,25 +223,17 @@ impl RegistersPanel {
 
     // ------------------------------------------------------------ toolbar & notices
 
-    fn toolbar(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+    /// The switch between the register files (unless `only` fixes one), the
+    /// format choices and the change highlighting.
+    fn toolbar(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx, only: Option<RegTab>) {
         ui.horizontal_wrapped(|ui| {
-            let tabs = [
-                (RegTab::Integer, "Integer", "The 32 general-purpose registers, plus PC, HI and LO."),
-                (RegTab::Float, "Floating point", "Coprocessor 1 (the FPU): $f0-$f31 and the condition flags."),
-                (
-                    RegTab::Cp0,
-                    "Coprocessor 0",
-                    "Exception registers: BadVAddr, Status, Cause and EPC, with their bits decoded.",
-                ),
-            ];
-            for (tab, label, tip) in tabs {
-                if ui.selectable_label(self.tab == tab, label).on_hover_text(tip).clicked() && self.tab != tab {
-                    self.tab = tab;
-                    self.edit = None;
-                }
+            if only.is_none() {
+                self.switcher(ui);
             }
-            if self.tab != RegTab::Float {
-                ui.separator();
+            if only.unwrap_or(self.tab) != RegTab::Float {
+                if only.is_none() {
+                    ui.separator();
+                }
                 let fmt = &mut cx.settings.reg_format;
                 let combo = egui::ComboBox::from_id_salt("register_format")
                     .selected_text(fmt.label())
@@ -255,11 +253,32 @@ impl RegistersPanel {
                     "Show a second column with every value in {} as well.",
                     second.label().to_lowercase()
                 ));
+                ui.separator();
+            } else if only.is_none() {
+                ui.separator();
             }
-            ui.separator();
             ui.checkbox(&mut cx.settings.highlight_changes, "Highlight changes")
                 .on_hover_text("Mark values that changed during the last step or run.");
         });
+    }
+
+    /// The Integer / Floating point / Coprocessor 0 switch.
+    fn switcher(&mut self, ui: &mut egui::Ui) {
+        let tabs = [
+            (RegTab::Integer, "Integer", "The 32 general-purpose registers, plus PC, HI and LO."),
+            (RegTab::Float, "Floating point", "Coprocessor 1 (the FPU): $f0-$f31 and the condition flags."),
+            (
+                RegTab::Cp0,
+                "Coprocessor 0",
+                "Exception registers: BadVAddr, Status, Cause and EPC, with their bits decoded.",
+            ),
+        ];
+        for (tab, label, tip) in tabs {
+            if ui.selectable_label(self.tab == tab, label).on_hover_text(tip).clicked() && self.tab != tab {
+                self.tab = tab;
+                self.edit = None;
+            }
+        }
     }
 
     fn notice_line(&mut self, ui: &mut egui::Ui, view: &View) {
@@ -947,9 +966,8 @@ fn int_tooltip(
 
 /// Dock hooks (PLAN §3 C18): the Registers, FPU and CP0 tabs.
 impl RegistersPanel {
-    /// The badge of the Registers, FPU or CP0 tab.
+    /// The badge of the Registers, FPU or CP0 tab: none yet (B-CP0 gives CP0 its marks).
     pub fn badge(&self, tab: Tab, cx: &PanelCtx) -> Option<TabBadge> {
-        // stub → HOOKS (B-CP0 fills CP0's)
         let _ = (tab, cx);
         None
     }
@@ -959,24 +977,20 @@ impl RegistersPanel {
         let _ = (ui, cx);
     }
 
-    /// The Registers tab. Stub → HOOKS: today's panel with its Integer / Float / CP0 switch.
+    /// The Registers tab: the general-purpose registers, PC, HI and LO (the
+    /// FPU and CP0 have tabs of their own, so there is no switch).
     pub fn gpr_ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
-        // stub → HOOKS
-        self.ui(ui, cx);
+        self.draw(ui, cx, Some(RegTab::Integer));
     }
 
-    /// The FPU tab.
+    /// The FPU tab: `$f0`–`$f31` and the condition flags.
     pub fn fpu_ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
-        // stub → HOOKS
-        let _ = cx;
-        crate::panels::placeholder(ui, Tab::Fpu);
+        self.draw(ui, cx, Some(RegTab::Float));
     }
 
-    /// The CP0 tab.
+    /// The CP0 tab: BadVAddr, Status, Cause and EPC with their bits decoded.
     pub fn cp0_ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
-        // stub → HOOKS
-        let _ = cx;
-        crate::panels::placeholder(ui, Tab::Cp0);
+        self.draw(ui, cx, Some(RegTab::Cp0));
     }
 }
 
@@ -1137,5 +1151,44 @@ mod tests {
         });
         assert!(panel.edit.is_none());
         assert!(panel.notice.as_ref().unwrap().0.contains("Pause"));
+    }
+}
+
+/// The Registers, FPU and CP0 dock tabs (PLAN §3 C18).
+#[cfg(test)]
+mod hook_tests {
+    use super::*;
+    use crate::panels::testing::regs::Harness;
+
+    const SWITCH: [&str; 3] = ["Integer", "Floating point", "Coprocessor 0"];
+
+    fn shows_switch(h: &Harness) -> bool {
+        SWITCH.iter().any(|label| h.texts.iter().any(|t| t == label))
+    }
+
+    #[test]
+    fn each_tab_shows_its_register_file_without_the_switch() {
+        let mut h = Harness::new();
+        let mut panel = RegistersPanel::new();
+        h.frame(Vec::new(), |ui, cx| panel.gpr_ui(ui, cx));
+        h.frame(Vec::new(), |ui, cx| panel.gpr_ui(ui, cx));
+        assert!(h.painted("$t0") && h.painted("Highlight changes") && !h.painted("$f0"));
+        assert!(!shows_switch(&h), "{:?}", h.texts);
+        h.frame(Vec::new(), |ui, cx| panel.fpu_ui(ui, cx));
+        h.frame(Vec::new(), |ui, cx| panel.fpu_ui(ui, cx));
+        assert!(h.painted("$f0") && !h.painted("$t0"), "{:?}", h.texts);
+        assert!(!shows_switch(&h) && !h.painted("Decimal"), "no format choice for the FPU: {:?}", h.texts);
+        h.frame(Vec::new(), |ui, cx| panel.cp0_ui(ui, cx));
+        h.frame(Vec::new(), |ui, cx| panel.cp0_ui(ui, cx));
+        assert!(h.painted("Status") && h.painted("Cause") && !h.painted("$f0"), "{:?}", h.texts);
+        assert!(!shows_switch(&h), "{:?}", h.texts);
+        // The tabs leave the switched view (`ui`) where it was.
+        assert_eq!(panel.tab, RegTab::Integer);
+        h.frame(Vec::new(), |ui, cx| panel.ui(ui, cx));
+        assert!(shows_switch(&h), "{:?}", h.texts);
+        for tab in [Tab::Registers, Tab::Fpu, Tab::Cp0] {
+            let mut t = crate::panels::testing::TestCtx::new();
+            assert_eq!(panel.badge(tab, &t.cx()), None);
+        }
     }
 }

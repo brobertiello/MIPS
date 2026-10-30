@@ -604,13 +604,57 @@ pub struct ConsoleSummary {
     pub waiting: bool,
 }
 
+/// Characters of the last console line a summary keeps (the drawer ellipsizes it anyway).
+const SUMMARY_CHARS: usize = 200;
+
 impl ConsolePanel {
-    /// The drawer summary. Stub → HOOKS: empty.
+    /// The closed drawer's summary (RB §9.7): the console's last line, e.g.
+    /// `Enter n (0–12): 2`, and what the input line is waiting for, e.g.
+    /// `nothing waiting` or `read_int waiting` (`waiting` opens the drawer).
     pub fn summary(&self, cx: &PanelCtx) -> ConsoleSummary {
-        // stub → HOOKS
-        let _ = cx;
-        ConsoleSummary::default()
+        let machine = &*cx.machine;
+        let pending = machine.pending_request();
+        let mode = InputMode::from_request(pending);
+        let waiting = machine.status != Status::Idle && !machine.is_halted() && mode.is_waiting();
+        let input_note = match &machine.status {
+            Status::Idle => "no program loaded".to_string(),
+            Status::Halted(Halt::Error(_)) => "program stopped".to_string(),
+            Status::Halted(_) => "program finished".to_string(),
+            _ if waiting => format!("{} waiting", read_name(mode)),
+            _ if pending.is_some() => "answer the dialog window first".to_string(),
+            // Not counted: a loaded input file can queue megabytes, and this runs every frame.
+            _ if !machine.input.is_empty() => "input queued for the next read".to_string(),
+            _ => "nothing waiting".to_string(),
+        };
+        ConsoleSummary { last_line: last_line(machine.console.text()), input_note, waiting }
     }
+}
+
+/// The syscall a pending console read belongs to (RB §9.3 labels).
+fn read_name(mode: InputMode) -> &'static str {
+    match mode {
+        InputMode::Int => "read_int",
+        InputMode::Float => "read_float",
+        InputMode::Double => "read_double",
+        InputMode::Str { .. } => "read_string",
+        InputMode::Char => "read_char",
+        InputMode::File => "read (fd 0)",
+        InputMode::TypeAhead => "input",
+    }
+}
+
+/// The last line of console output with any text, ready to display; a very
+/// long line keeps its end (the newest output), after a `…`.
+fn last_line(text: &str) -> String {
+    let line = text.trim_end_matches(['\n', '\r']).rsplit('\n').next().unwrap_or("").trim_end_matches('\r');
+    // Only the end of the line is looked at: output can be one huge line.
+    let cut = line.chars().rev().nth(SUMMARY_CHARS).is_some();
+    let keep = if cut { SUMMARY_CHARS - 1 } else { SUMMARY_CHARS };
+    let mut tail: Vec<char> = line.chars().rev().take(keep).collect();
+    tail.reverse();
+    let tail: String = tail.into_iter().collect();
+    let shown = lines::display_row(&tail).into_owned();
+    if cut { format!("…{shown}") } else { shown }
 }
 
 #[cfg(test)]
@@ -894,5 +938,72 @@ mod tests {
         // Typing (or pasting) is impossible once halted.
         h.frame(vec![text("x"), key(Key::Enter), paste("1\n2\n")], draw(&mut p));
         assert!(h.actions.is_empty());
+    }
+}
+
+/// The drawer summary (RB §9.7).
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+    use crate::panels::testing::TestCtx;
+    use mips_core::{IoRequest, RuntimeError};
+
+    fn summary(t: &mut TestCtx) -> ConsoleSummary {
+        ConsolePanel::new().summary(&t.cx())
+    }
+
+    #[test]
+    fn reports_the_last_line_and_what_input_waits_for() {
+        let mut t = TestCtx::new();
+        assert_eq!(
+            summary(&mut t),
+            ConsoleSummary { last_line: String::new(), input_note: "no program loaded".into(), waiting: false }
+        );
+        t.machine.status = Status::Ready;
+        t.machine.console.print("Factorial\nEnter n (0–12): 2\n\n");
+        let s = summary(&mut t);
+        assert_eq!(
+            (s.last_line.as_str(), s.input_note.as_str(), s.waiting),
+            ("Enter n (0–12): 2", "nothing waiting", false)
+        );
+        t.machine.console.print("Enter n (0–12): ");
+        t.machine.status = Status::WaitingForInput(IoRequest::ReadInt);
+        let s = summary(&mut t);
+        assert_eq!(
+            (s.last_line.as_str(), s.input_note.as_str(), s.waiting),
+            ("Enter n (0–12): ", "read_int waiting", true)
+        );
+        t.machine.status = Status::WaitingForInput(IoRequest::ReadString { max_len: 8 });
+        assert_eq!(summary(&mut t).input_note, "read_string waiting");
+        // A dialog is answered in its own window, not in the console.
+        t.machine.status = Status::WaitingForInput(IoRequest::Confirm { message: "Go on?".into() });
+        let s = summary(&mut t);
+        assert_eq!((s.input_note.as_str(), s.waiting), ("answer the dialog window first", false));
+        t.machine.status = Status::Ready;
+        t.machine.input.push("42\n");
+        assert_eq!(summary(&mut t).input_note, "input queued for the next read");
+        t.machine.status = Status::Halted(Halt::Exited { code: 0 });
+        assert_eq!(summary(&mut t).input_note, "program finished");
+        let error = RuntimeError { pc: 0, cause: None, bad_addr: None, message: "x".into() };
+        t.machine.status = Status::Halted(Halt::Error(error));
+        assert_eq!(summary(&mut t).input_note, "program stopped");
+    }
+
+    #[test]
+    fn a_long_last_line_keeps_its_end() {
+        assert_eq!(last_line("a\tb"), format!("a{}b", " ".repeat(lines::TAB_WIDTH - 1)));
+        assert_eq!(last_line("one\r\ntwo\r\n"), "two");
+        let long = format!("start{}end", "x".repeat(1_000));
+        let shown = last_line(&long);
+        assert_eq!(shown.chars().count(), SUMMARY_CHARS);
+        assert!(shown.starts_with('…') && shown.ends_with("xxend"), "{shown}");
+    }
+
+    #[test]
+    fn summary_glyphs_are_drawable() {
+        let ctx = egui::Context::default();
+        crate::panels::testing::install(&ctx);
+        let missing = crate::wb::text::missing_glyphs(&ctx, &egui::FontFamily::Monospace, "…");
+        assert!(missing.iter().all(|&ch| crate::wb::icons::glyph_icon(ch).is_some()), "{missing:?}");
     }
 }
