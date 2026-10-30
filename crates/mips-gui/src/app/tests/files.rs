@@ -258,6 +258,7 @@ fn new_files_and_examples_are_not_saved_yet() {
     let mut h = Harness::with_source("nop\n");
     h.act(Action::NewFile);
     let doc = &h.app.doc;
+    assert_eq!(doc.text, "", "File ▸ New is empty: the editor's start chooser offers the template (WA §3.3.9)");
     assert_eq!((doc.saved_at, doc.opened_at, doc.saved_text.clone()), (None, None, None));
     assert_eq!(doc.crlf, cfg!(windows), "new files use the platform's line endings");
     h.act(Action::OpenExample(0));

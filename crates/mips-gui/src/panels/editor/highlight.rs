@@ -9,12 +9,19 @@
 //! Everything here is pure (no egui state) except [`Highlighter`], which
 //! caches each laid-out line so that an edit only re-tokenises and lays out
 //! the lines it touched.
+//!
+//! The editor sets its code with a [`CodeStyle`] (WA §1.2, §3.3.5): `syn.*`
+//! colours, instructions and label definitions in `syn_strong_weight`, rows
+//! of code size × [`ROW_FACTOR`] with the text centred, and comments in
+//! `muted` instead of `syn.com` (= `faint`) on tinted rows, because `faint`
+//! lives on panel and canvas only.
 
 use crate::theme::Palette;
+use crate::wb::text::Weight;
 use eframe::egui::{self, Color32, FontId, TextFormat, text::LayoutJob};
 use mips_core::assembler::{directive_names, pseudo_mnemonics};
 use mips_core::isa::{Op, registers};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -415,8 +422,7 @@ fn add_defs(names: &mut DocNames, defs: &[Def], line_no: u32) {
 /// First pass: every label, macro and `.eqv` name the document defines.
 /// When a name is defined twice the first definition wins (the assembler
 /// reports the duplicate). (The [`Highlighter`] gathers the same names line
-/// by line; this whole-document form is what its tests compare against.)
-#[cfg(test)]
+/// by line and keeps them, see [`Highlighter::names`].)
 pub fn collect_names(text: &str) -> DocNames {
     let mut names = DocNames::default();
     for (idx, line) in text.split('\n').enumerate() {
@@ -443,6 +449,59 @@ pub fn color_for(kind: TokenKind, pal: &Palette, default: Color32) -> Color32 {
     }
 }
 
+/// Whether a token is set in the strong weight (`syn_strong_weight`):
+/// instruction mnemonics and label definitions (WA §1.1).
+pub fn is_strong(kind: TokenKind) -> bool {
+    matches!(kind, TokenKind::Instruction | TokenKind::LabelDef)
+}
+
+/// Editor rows are the code size times this (21 px rows at 13 px, 23 at 14; WA §1.2).
+pub const ROW_FACTOR: f32 = 1.615;
+
+/// How code is set: the regular font, the font of instructions and labels,
+/// and the row height.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodeStyle {
+    /// Every token but the strong ones.
+    pub font: FontId,
+    /// Instructions and label definitions ([`is_strong`]).
+    pub strong: FontId,
+    /// Every row (also an empty one) is this tall, with its text centred;
+    /// `None`: the font's own row height.
+    pub row_height: Option<f32>,
+}
+
+impl CodeStyle {
+    /// One font for every token, rows of the font's height.
+    pub fn plain(font: &FontId) -> Self {
+        Self { font: font.clone(), strong: font.clone(), row_height: None }
+    }
+
+    /// The editor's style in `ui`: the code font (`Settings.code_font_size`),
+    /// the strong weight of the theme, rows of code size × [`ROW_FACTOR`]
+    /// rounded to whole points.
+    pub fn editor(ui: &egui::Ui) -> Self {
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let weight =
+            if crate::theme::palette(ui).syn_strong_weight >= 600 { Weight::SemiBold } else { Weight::Regular };
+        let strong = FontId::new(font.size, crate::wb::text::family(ui.ctx(), true, weight));
+        let row_height = Some((font.size * ROW_FACTOR).round());
+        Self { font, strong, row_height }
+    }
+
+    /// The format of a token: its colour (comments `muted` on a tinted row)
+    /// and font, centred in the row when rows are taller than the font.
+    pub fn format(&self, kind: TokenKind, pal: &Palette, default: Color32, tinted: bool) -> TextFormat {
+        let color = if tinted && kind == TokenKind::Comment { pal.muted } else { color_for(kind, pal, default) };
+        let font = if is_strong(kind) { self.strong.clone() } else { self.font.clone() };
+        let mut format = TextFormat::simple(font, color);
+        if self.row_height.is_some() {
+            format.valign = egui::Align::Center;
+        }
+        format
+    }
+}
+
 /// The non-wrapping layout settings of the editor's text.
 fn editor_job() -> LayoutJob {
     let mut job = LayoutJob::default();
@@ -458,30 +517,31 @@ fn append_line(
     job: &mut LayoutJob,
     line: &str,
     names: &DocNames,
-    font: &FontId,
+    style: &CodeStyle,
     pal: &Palette,
     default: Color32,
+    tinted: bool,
 ) -> Vec<Token> {
     let tokens = classify_line(line, Some(names));
     for tok in &tokens {
-        let format = TextFormat::simple(font.clone(), color_for(tok.kind, pal, default));
-        job.append(&line[tok.range.clone()], 0.0, format);
+        job.append(&line[tok.range.clone()], 0.0, style.format(tok.kind, pal, default, tinted));
     }
     tokens
 }
 
 /// Build the syntax-highlighted, non-wrapping layout job for a whole
-/// document whose names were gathered with [`collect_names`]. (The
-/// [`Highlighter`] lays out line by line; this is the reference its tests
-/// compare against.)
+/// document whose names were gathered with [`collect_names`], in the plain
+/// style (one font). (The [`Highlighter`] lays out line by line; this is the
+/// reference its tests compare against.)
 #[cfg(test)]
 pub fn build_layout_job(text: &str, names: &DocNames, font: &FontId, pal: &Palette, default: Color32) -> LayoutJob {
+    let style = CodeStyle::plain(font);
     let mut job = editor_job();
     for (idx, line) in text.split('\n').enumerate() {
         if idx > 0 {
             job.append("\n", 0.0, TextFormat::simple(font.clone(), default));
         }
-        append_line(&mut job, line, names, font, pal, default);
+        append_line(&mut job, line, names, &style, pal, default, false);
     }
     if job.sections.is_empty() {
         job.append("", 0.0, TextFormat::simple(font.clone(), default));
@@ -492,7 +552,8 @@ pub fn build_layout_job(text: &str, names: &DocNames, font: &FontId, pal: &Palet
 /// Everything the highlighted galley depends on besides the text itself.
 #[derive(Clone, Debug, PartialEq)]
 struct StyleKey {
-    font: FontId,
+    style: CodeStyle,
+    theme: crate::theme::ThemeId,
     dark_mode: bool,
     default_color: Color32,
     pixels_per_point: f32,
@@ -530,11 +591,13 @@ struct CachedLine {
     /// The highlighted line, laid out for the current names and style
     /// (`None`: must be laid out again).
     galley: Option<Arc<egui::Galley>>,
+    /// Whether `galley` was laid out for a tinted row.
+    tinted: bool,
 }
 
 impl CachedLine {
     fn new(text: &str) -> Self {
-        Self { text: text.to_string(), defs: line_defs(text), refs: Vec::new(), galley: None }
+        Self { text: text.to_string(), defs: line_defs(text), refs: Vec::new(), galley: None, tinted: false }
     }
 }
 
@@ -564,17 +627,35 @@ pub struct Highlighter {
     atlas_fill: f32,
     /// Labels, macros and `.eqv` names of the cached text.
     names: Arc<DocNames>,
+    /// The tinted lines the cached galley was laid out for.
+    tinted: BTreeSet<usize>,
     /// How many lines the last change laid out (for tests).
     #[cfg(test)]
     pub relaid: usize,
 }
 
 impl Highlighter {
-    /// The highlighted galley for `text`, re-tokenising and laying out only
-    /// the lines that changed since the last call.
+    /// The highlighted galley for `text` in the plain style of `font` (no
+    /// tinted rows), re-tokenising and laying out only the lines that
+    /// changed since the last call.
     pub fn layout(&mut self, ui: &egui::Ui, text: &str, font: &FontId) -> Arc<egui::Galley> {
+        self.layout_styled(ui, text, &CodeStyle::plain(font), &BTreeSet::new())
+    }
+
+    /// The highlighted galley for `text` in `style`, where the 0-based lines
+    /// in `tinted` sit on a tinted row (their comments are `muted`). Only the
+    /// lines whose text, names, style or tint changed are laid out again.
+    pub fn layout_styled(
+        &mut self,
+        ui: &egui::Ui,
+        text: &str,
+        style: &CodeStyle,
+        tinted: &BTreeSet<usize>,
+    ) -> Arc<egui::Galley> {
+        let pal = crate::theme::palette(ui);
         let key = StyleKey {
-            font: font.clone(),
+            style: style.clone(),
+            theme: pal.id,
             dark_mode: ui.visuals().dark_mode,
             default_color: ui.visuals().text_color(),
             pixels_per_point: ui.ctx().pixels_per_point(),
@@ -583,6 +664,7 @@ impl Highlighter {
         let style_changed = self.key.as_ref() != Some(&key) || atlas_fill < self.atlas_fill;
         if let Some(galley) = &self.galley
             && !style_changed
+            && self.tinted == *tinted
             && galley.job.text == text
         {
             return Arc::clone(galley);
@@ -593,7 +675,13 @@ impl Highlighter {
             }
         }
         self.update_lines(text);
-        let pal = crate::theme::palette(ui);
+        for (i, line) in self.lines.iter_mut().enumerate() {
+            let wanted = tinted.contains(&i);
+            if line.tinted != wanted {
+                line.tinted = wanted;
+                line.galley = None;
+            }
+        }
         let default = key.default_color;
         let names = Arc::clone(&self.names);
         let galley = ui.fonts_mut(|fonts| {
@@ -603,9 +691,14 @@ impl Highlighter {
             }
             for line in self.lines.iter_mut().filter(|l| l.galley.is_none()) {
                 let mut job = editor_job();
-                let tokens = append_line(&mut job, &line.text, &names, font, &pal, default);
+                let tokens = append_line(&mut job, &line.text, &names, style, &pal, default, line.tinted);
                 if job.sections.is_empty() {
-                    job.append("", 0.0, TextFormat::simple(font.clone(), default));
+                    job.append("", 0.0, style.format(TokenKind::Whitespace, &pal, default, false));
+                }
+                if let Some(h) = style.row_height {
+                    // One line per job: its only row is at least this tall, and
+                    // the centred glyphs sit in the middle of it.
+                    job.first_row_min_height = h;
                 }
                 line.refs = tokens
                     .iter()
@@ -627,12 +720,13 @@ impl Highlighter {
             // The stacked galley's job only needs to carry the text and the
             // layout settings: every row was laid out (and coloured) above.
             let mut job = editor_job();
-            job.append(text, 0.0, TextFormat::simple(font.clone(), default));
+            job.append(text, 0.0, TextFormat::simple(style.font.clone(), default));
             Arc::new(egui::Galley::concat(Arc::new(job), &rows, key.pixels_per_point))
         });
         self.atlas_fill = ui.fonts_mut(|f| f.font_atlas_fill_ratio());
         self.galley = Some(Arc::clone(&galley));
         self.key = Some(key);
+        self.tinted.clone_from(tinted);
         galley
     }
 
@@ -1021,6 +1115,64 @@ loop:   addi $t0, $t0, SIZE
 
     fn ui_text_color(ctx: &egui::Context) -> Color32 {
         ctx.global_style().visuals.text_color()
+    }
+
+    #[test]
+    fn the_editor_style_tints_comments_sets_weights_and_centres_rows() {
+        let ctx = egui::Context::default();
+        crate::panels::testing::install(&ctx);
+        // The installed faces are known from the second pass on (`fonts::installed`).
+        in_frame(&ctx, |ui| {
+            ui.label("x");
+        });
+        let src = "main:   li $v0, 4   # one
+        add $t0, $t0, $t0   # two
+
+";
+        in_frame(&ctx, |ui| {
+            let pal = crate::theme::palette(ui);
+            let style = CodeStyle::editor(ui);
+            let h = style.row_height.expect("editor rows have a height");
+            assert_eq!(h, (style.font.size * ROW_FACTOR).round());
+            let mut highlighter = Highlighter::default();
+            let galley = highlighter.layout_styled(ui, src, &style, &[0].into_iter().collect());
+            let color_of = |row: usize, ch: char| {
+                let r = &galley.rows[row].row;
+                let at = r.glyphs.iter().position(|g| g.chr == ch).expect("char in row");
+                (r.visuals.mesh.vertices[r.glyphs[at].first_vertex as usize].color, r.glyphs[at].font_face_height)
+            };
+            assert_eq!(color_of(0, '#').0, pal.muted, "a comment on a tinted row");
+            assert_eq!(color_of(1, '#').0, pal.syn_comment, "elsewhere syn.com");
+            // Every row, the empty one too, is exactly the row height, and its text is centred.
+            for row in &galley.rows {
+                assert_eq!(row.size.y, h);
+            }
+            assert_eq!(galley.rows[1].pos.y, h);
+            let glyph = &galley.rows[0].row.glyphs[0];
+            let centred = glyph.font_face_ascent + (h - glyph.font_face_height) / 2.0;
+            assert!((glyph.pos.y - centred).abs() <= 1.0, "{glyph:?}");
+            // Instructions and label definitions take the strong font (Plex is
+            // installed, so it is another face than the regular one).
+            assert_ne!(style.strong, style.font);
+            let font_of = |line: usize, word: &str| {
+                let g = highlighter.lines[line].galley.as_ref().expect("laid out");
+                let at = g.job.text.find(word).expect("word in line");
+                let at = egui::text::ByteIndex(at);
+                let section = g.job.sections.iter().find(|s| s.byte_range.contains(&at)).expect("a section");
+                section.format.font_id.clone()
+            };
+            assert_eq!(font_of(0, "main:"), style.strong, "a label definition");
+            assert_eq!(font_of(0, "li"), style.font, "a pseudo-instruction");
+            assert_eq!(font_of(0, "$v0"), style.font, "a register");
+            assert_eq!(font_of(1, "add"), style.strong, "an instruction");
+            assert_eq!(font_of(1, "#"), style.font, "a comment");
+            assert!(is_strong(TokenKind::Instruction) && is_strong(TokenKind::LabelDef));
+            assert!(!is_strong(TokenKind::Pseudo) && !is_strong(TokenKind::LabelRef));
+            // Moving the tint lays out only the two rows it touched.
+            highlighter.layout_styled(ui, src, &style, &[1].into_iter().collect());
+            assert_eq!(highlighter.relaid, 2);
+            assert_eq!(collect_names(src).labels.get("main"), Some(&1));
+        });
     }
 
     #[test]
