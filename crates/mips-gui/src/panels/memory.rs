@@ -6,7 +6,9 @@
 //!   `settings.mem_format` (or, with the **Double** format, as two 8-byte
 //!   doubles, low word first), plus an ascii column and, on wide docks, notes
 //!   (labels, `$sp`, ...);
-//! * **Bytes** - the same rows as 16 individual bytes.
+//! * **Bytes** - the same rows as 16 individual bytes;
+//! * **Words + Binary** - one word per row, long empty stretches collapsed
+//!   into gap rows (`memory/binary.rs`).
 //!
 //! The words from `$sp` upward are the Stack tab's (`panels/stack.rs`); the
 //! `$sp` chip here just jumps. Rows are virtualised over a 1 MiB window of
@@ -195,6 +197,13 @@ pub struct MemoryPanel {
     window_base: u32,
     /// Row of the window to scroll to the top next frame.
     scroll_to_row: Option<usize>,
+    /// Address to show next frame with rows of context above it (the
+    /// Binary layout, whose rows are not the window's 16-byte rows).
+    scroll_to_addr: Option<(u32, usize)>,
+    /// The Binary layout (Words + Binary format).
+    binary: binary::BinaryView,
+    /// Addresses shown last frame, `[start, end)`.
+    view: (u32, u32),
     /// First visible row of the table last time it was shown.
     grid_top_row: usize,
     /// Fully visible rows last frame.
@@ -240,6 +249,9 @@ impl MemoryPanel {
             mode: ViewMode::Words,
             window_base: window_base_for(DATA_BASE),
             scroll_to_row: Some(0),
+            scroll_to_addr: None,
+            binary: binary::BinaryView::default(),
+            view: (DATA_BASE, DATA_BASE),
             grid_top_row: 0,
             visible_rows: 16,
             cells: Cells::default(),
@@ -309,9 +321,22 @@ impl MemoryPanel {
         let min_h = table::Metrics::new(ui).row_h * 4.0;
         let table_h = (ui.available_height() - footer_h - gap - card).max(min_h);
         let width = ui.available_width();
+        let binary = self.binary_layout(ui.ctx(), cx.settings.mem_format);
+        if binary != self.binary.shown {
+            // Keep the top address when switching between the layouts.
+            let (top, follow) = (self.top_address(), self.follow);
+            self.jump_to(top, 0);
+            self.follow = follow;
+        }
         ui.allocate_ui_with_layout(vec2(width, table_h), Layout::top_down(Align::Min), |ui| {
             ui.set_min_size(vec2(width, table_h));
-            grid::show(self, ui, cx);
+            if binary {
+                binary::show(self, ui, cx);
+            } else {
+                self.binary.shown = false;
+                self.scroll_to_addr = None;
+                grid::show(self, ui, cx);
+            }
         });
         self.cells.end_table(had);
         if let Some(addr) = self.cells.follow.take() {
@@ -429,9 +454,13 @@ impl MemoryPanel {
 
     /// Whether `addr` is in the rows shown last frame.
     fn shows(&self, addr: u32) -> bool {
-        let top = u64::from(self.top_address());
-        let end = top + self.visible_rows as u64 * u64::from(ROW_BYTES);
-        (top..end).contains(&u64::from(addr))
+        (self.view.0..self.view.1).contains(&addr)
+    }
+
+    /// Whether the table shows one word per row: the Words view in the
+    /// Binary format (RB §6.2).
+    pub fn binary_layout(&self, ctx: &egui::Context, mem_format: NumFormat) -> bool {
+        self.mode == ViewMode::Words && mem_format == NumFormat::Binary && !double_view(ctx, mem_format)
     }
 
     /// The register chip that is selected: the one followed, while its value is on screen.
@@ -545,8 +574,14 @@ impl MemoryPanel {
     fn note(&mut self, ui: &mut egui::Ui, cx: &PanelCtx, s: f32) {
         let p = theme::palette(ui);
         if let Some(e) = &self.goto_error {
-            let long = e.long.clone();
-            text::label_with_glyphs(ui, TypeRole::Ui, &format!("✕ {}", e.short), p.error).on_hover_text(long);
+            // Cut with "…" when the dropdowns leave too little room (the
+            // whole message is in the tooltip).
+            let room = ui.available_width().max(1.0);
+            let short = format!("✕ {}", e.short);
+            let laid = text::glyph_text(ui, TypeRole::Ui, &short, p.error, TextWrapping::truncate_at_width(room));
+            let (rect, resp) = ui.allocate_exact_size(laid.size(), Sense::hover());
+            laid.paint(ui.painter(), rect.min, p.error);
+            resp.on_hover_text(e.long.clone());
             return;
         }
         if cx.run_view.live {
@@ -580,6 +615,9 @@ impl MemoryPanel {
         let shown = |a: u32| cx.nav.memory_view.is_some_and(|(s, e)| s <= a && a < e);
         if let Some(bad) = BadAccess::from_machine(cx.machine).filter(|b| shown(b.addr)) {
             return bad.footer();
+        }
+        if self.binary_layout(ui.ctx(), cx.settings.mem_format) {
+            return binary::BINARY_FOOTER.to_string();
         }
         match self.mode {
             ViewMode::Bytes => BYTES_FOOTER.to_string(),
@@ -625,7 +663,7 @@ impl MemoryPanel {
 
     /// Address of the first visible row.
     fn top_address(&self) -> u32 {
-        row_address(self.window_base, self.grid_top_row)
+        if self.binary.shown { self.binary.top_addr } else { row_address(self.window_base, self.grid_top_row) }
     }
 
     /// Segment of the first visible row (to select the matching jump chip).
@@ -650,10 +688,17 @@ impl MemoryPanel {
             }
         };
         self.scroll_to_row = Some(row.saturating_sub(context));
+        self.scroll_to_addr = Some((addr, context));
     }
 
     /// Move one screen up (`-1`) or down (`1`).
     fn page(&mut self, pages: i64) {
+        if self.binary.shown {
+            if let Some((addr, context)) = self.binary.page(pages) {
+                self.jump_to(addr, context);
+            }
+            return;
+        }
         let rows = self.visible_rows.max(1);
         let top = self.top_address() as i64 + pages * rows as i64 * ROW_BYTES as i64;
         let max_top = !(ROW_BYTES - 1) as i64;

@@ -148,6 +148,84 @@ pub struct TableOut {
     pub hovered: bool,
 }
 
+/// Where the rows of a virtual table sit: their count, tops and heights.
+/// Positions are relative to the first row (below the header).
+pub trait RowGeometry {
+    /// Number of rows.
+    fn count(&self) -> usize;
+    /// Top of `row` (`row == count()` gives the total height).
+    fn top(&self, row: usize) -> f32;
+    /// The row containing `y` (clamped to the rows; 0 when there are none).
+    fn row_at(&self, y: f32) -> usize;
+
+    /// Height of `row`.
+    fn height(&self, row: usize) -> f32 {
+        self.top(row + 1) - self.top(row)
+    }
+
+    /// Height of all rows.
+    fn total(&self) -> f32 {
+        self.top(self.count())
+    }
+}
+
+/// `rows` rows of the same height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UniformRows {
+    pub rows: usize,
+    pub h: f32,
+}
+
+impl RowGeometry for UniformRows {
+    fn count(&self) -> usize {
+        self.rows
+    }
+
+    fn top(&self, row: usize) -> f32 {
+        row.min(self.rows) as f32 * self.h
+    }
+
+    fn row_at(&self, y: f32) -> usize {
+        ((y / self.h).floor().max(0.0) as usize).min(self.rows.saturating_sub(1))
+    }
+}
+
+/// Rows of any height, from their heights (prefix sums; the Memory tab's
+/// Binary layout mixes word rows and taller gap rows).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VariableRows {
+    /// `tops[i]` = top of row `i`; one more entry than rows (the total height).
+    tops: Vec<f32>,
+}
+
+impl VariableRows {
+    /// Rows with these heights, top to bottom.
+    pub fn new(heights: impl IntoIterator<Item = f32>) -> Self {
+        let mut tops = vec![0.0];
+        let mut y = 0.0;
+        for h in heights {
+            y += h;
+            tops.push(y);
+        }
+        Self { tops }
+    }
+}
+
+impl RowGeometry for VariableRows {
+    fn count(&self) -> usize {
+        self.tops.len() - 1
+    }
+
+    fn top(&self, row: usize) -> f32 {
+        self.tops[row.min(self.count())]
+    }
+
+    fn row_at(&self, y: f32) -> usize {
+        // The last top at or above y.
+        self.tops.partition_point(|&t| t <= y).saturating_sub(1).min(self.count().saturating_sub(1))
+    }
+}
+
 /// Draw `rows` rows of height `m.row_h`, calling `draw_row(ui, index, rect)`
 /// only for visible rows, then the sticky header on `panel` via
 /// `draw_header(painter, rect)`. `min_width` is the narrowest the content may
@@ -161,42 +239,77 @@ pub fn virtual_table(
     m: &Metrics,
     min_width: f32,
     scroll_to_row: Option<usize>,
+    draw_row: impl FnMut(&mut egui::Ui, usize, Rect),
+    draw_header: impl FnOnce(&egui::Painter, Rect),
+) -> TableOut {
+    let geometry = UniformRows { rows, h: m.row_h };
+    virtual_table_rows(ui, id_salt, &geometry, m.row_h, min_width, scroll_to_row, draw_row, draw_header)
+}
+
+/// [`virtual_table`] over rows of any height (`geometry`), with a sticky
+/// header `header_h` high (0 = no header).
+#[allow(clippy::too_many_arguments)]
+pub fn virtual_table_rows(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    geometry: &impl RowGeometry,
+    header_h: f32,
+    min_width: f32,
+    scroll_to_row: Option<usize>,
     mut draw_row: impl FnMut(&mut egui::Ui, usize, Rect),
     draw_header: impl FnOnce(&egui::Painter, Rect),
 ) -> TableOut {
     let header_bg = theme::palette(ui).panel;
-    let header_h = m.row_h;
-    let row_h = m.row_h;
+    let rows = geometry.count();
     let mut area = egui::ScrollArea::both().id_salt(id_salt).auto_shrink([false, false]);
     if let Some(r) = scroll_to_row {
-        area = area.vertical_scroll_offset(r.min(rows.saturating_sub(1)) as f32 * row_h);
+        area = area.vertical_scroll_offset(geometry.top(r.min(rows.saturating_sub(1))));
     }
     let out = area.show_viewport(ui, |ui, viewport| {
         let origin = ui.max_rect().min;
         let width = min_width.max(viewport.width());
-        let total_h = header_h + rows as f32 * row_h;
-        let first = (((viewport.min.y - header_h) / row_h).floor().max(0.0) as usize).min(rows);
-        let last = ((((viewport.max.y - header_h) / row_h).ceil().max(0.0) as usize) + 1).min(rows);
-        for r in first..last {
-            let rect = Rect::from_min_size(pos2(origin.x, origin.y + header_h + r as f32 * row_h), vec2(width, row_h));
-            draw_row(ui, r, rect);
+        let total_h = header_h + geometry.total();
+        if rows > 0 {
+            let first = geometry.row_at(viewport.min.y - header_h);
+            let last = (geometry.row_at(viewport.max.y - header_h) + 2).min(rows);
+            for r in first..last {
+                let (top, h) = (geometry.top(r), geometry.height(r));
+                let rect = Rect::from_min_size(pos2(origin.x, origin.y + header_h + top), vec2(width, h));
+                draw_row(ui, r, rect);
+            }
         }
-        // Sticky header on top of the rows.
-        let header = Rect::from_min_size(pos2(origin.x, origin.y + viewport.min.y), vec2(width, header_h));
-        ui.painter().rect_filled(header, 0.0, header_bg);
-        draw_header(ui.painter(), header);
-        // Block hovering/clicking the rows hidden behind the header.
-        let _ = ui.interact(header, ui.id().with("sticky_header"), Sense::click());
+        if header_h > 0.0 {
+            // Sticky header on top of the rows.
+            let header = Rect::from_min_size(pos2(origin.x, origin.y + viewport.min.y), vec2(width, header_h));
+            ui.painter().rect_filled(header, 0.0, header_bg);
+            draw_header(ui.painter(), header);
+            // Block hovering/clicking the rows hidden behind the header.
+            let _ = ui.interact(header, ui.id().with("sticky_header"), Sense::click());
+        }
         ui.set_min_width(min_width);
         ui.set_min_height(total_h);
     });
     let offset = out.state.offset.y.max(0.0);
-    let visible_h = (out.inner_rect.height() - header_h).max(row_h);
-    TableOut {
-        top_row: ((offset / row_h).round() as usize).min(rows.saturating_sub(1)),
-        visible_rows: ((visible_h / row_h).floor() as usize).max(1),
-        hovered: ui.rect_contains_pointer(out.inner_rect),
+    let visible_h = (out.inner_rect.height() - header_h).max(1.0);
+    let top_row = if rows == 0 {
+        0
+    } else {
+        // The row whose top is nearest the top edge (a row scrolled more than
+        // half out of view counts as gone).
+        let r = geometry.row_at(offset);
+        if offset - geometry.top(r) > geometry.height(r) / 2.0 { (r + 1).min(rows - 1) } else { r }
+    };
+    let bottom = offset + visible_h;
+    let mut visible = 0;
+    while top_row + visible < rows && geometry.top(top_row + visible + 1) <= bottom + 0.5 {
+        visible += 1;
     }
+    if top_row + visible >= rows && rows > 0 {
+        // Past the last row: count the empty room in rows of the last height.
+        let room = bottom - geometry.total();
+        visible += (room.max(0.0) / geometry.height(rows - 1).max(1.0)).floor() as usize;
+    }
+    TableOut { top_row, visible_rows: visible.max(1), hovered: ui.rect_contains_pointer(out.inner_rect) }
 }
 
 /// Paint `text` inside `cell`, left- or right-aligned, clipped to the cell.
@@ -485,7 +598,26 @@ pub fn draw_word_cell(
     let look = paint_cell(painter, fd, outline, &st);
     let text = super::model::word_cell_text(w.value, fd.fmt);
     paint_cell_text(painter, cell, &text, &look.font, look.text, w.right);
+    word_cell_interact(cells, ui, cx, fd, painter, outline, w, extra, extras);
+    None
+}
 
+/// What a word cell does over `outline`: the hover outline and tooltip
+/// (`extra` lines added), click to select, double-click to edit and the word
+/// menu (shared by the Words, Binary and Stack tables).
+#[allow(clippy::too_many_arguments)]
+pub fn word_cell_interact(
+    cells: &mut Cells,
+    ui: &mut egui::Ui,
+    cx: &mut PanelCtx,
+    fd: &FrameData,
+    painter: &egui::Painter,
+    outline: Rect,
+    w: WordCell,
+    extra: &[String],
+    extras: MenuExtras,
+) -> Response {
+    let key = MemEditKey::Word(w.addr);
     let resp = ui.interact(outline, ui.id().with(("mem_word", w.addr)), Sense::click());
     if resp.hovered() {
         paint_hover(painter, fd, outline);
@@ -499,7 +631,7 @@ pub fn draw_word_cell(
         cells.begin_edit(ui, cx, key);
     }
     menu::context_menu(&resp, 220.0, |ui| word_menu(cells, ui, cx, fd, w.addr, w.value, extras));
-    None
+    resp
 }
 
 /// Context menu of a word cell (Memory and Stack tabs).
@@ -754,6 +886,18 @@ pub fn live_badge(ui: &mut egui::Ui) -> Response {
 mod tests {
     use super::*;
     use crate::theme::{DARK, LIGHT, PHOSPHOR};
+
+    #[test]
+    fn row_geometries_find_their_rows() {
+        let u = UniformRows { rows: 10, h: 20.0 };
+        assert_eq!((u.top(3), u.height(3), u.total()), (60.0, 20.0, 200.0));
+        assert_eq!((u.row_at(59.9), u.row_at(60.0), u.row_at(-1.0), u.row_at(1e6)), (2, 3, 0, 9));
+        let v = VariableRows::new([20.0, 30.0, 20.0]);
+        assert_eq!((v.count(), v.top(1), v.top(2), v.total()), (3, 20.0, 50.0, 70.0));
+        assert_eq!((v.height(1), v.row_at(19.0), v.row_at(20.0), v.row_at(49.0), v.row_at(500.0)), (30.0, 0, 1, 1, 2));
+        let empty = VariableRows::new([]);
+        assert_eq!((empty.count(), empty.row_at(5.0), empty.total()), (0, 0, 0.0));
+    }
 
     #[test]
     fn cell_states_use_their_tokens() {
