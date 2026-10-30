@@ -1,22 +1,48 @@
 //! Saving state across sessions through eframe's storage: settings, the
-//! dock layout, and the open document (path, plus the text whenever it is
-//! not safely on disk — untitled or with unsaved changes).
+//! workbench layout of every stage, and the open document (path, plus the
+//! text whenever it is not safely on disk — untitled or with unsaved changes).
 
 use crate::breakpoint_list::{BreakpointStore, SavedBreakpoint};
 use crate::document::Document;
 use crate::files::LineEnding;
-use crate::panels::Tab;
 use crate::settings::Settings;
-use crate::workbench::{Stage, Workbench};
-use egui_dock::DockState;
+use crate::workbench::layout::{self, DockKind};
+use crate::workbench::{LayoutMode, Stage, StageLayout, Workbench};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::path::PathBuf;
 
 /// Storage key for [`Settings`].
 pub const KEY_SETTINGS: &str = "mips.settings";
-/// Storage key for the dock layout.
+/// Storage key of the old single-dock layout: read only as a presence check
+/// (SS §5.8), never written.
 pub const KEY_DOCK: &str = "mips.dock";
+/// Storage keys of the stage layouts ([`StageLayout`]).
+pub const KEY_WB_WRITE: &str = "mips.wb.write";
+pub const KEY_WB_ASSEMBLE: &str = "mips.wb.assemble";
+pub const KEY_WB_RUN: &str = "mips.wb.run";
+pub const KEY_WB_RUN_COMPACT: &str = "mips.wb.run_compact";
+/// Storage key for [`WbMeta`].
+pub const KEY_WB_META: &str = "mips.wb.meta";
+/// The workbench layout format written by this build.
+pub const WB_LAYOUT_VERSION: u32 = 1;
+
+/// Each stage layout's key and dock.
+const WB_KEYS: [(&str, DockKind); 4] = [
+    (KEY_WB_WRITE, DockKind { stage: Stage::Write, compact: false }),
+    (KEY_WB_ASSEMBLE, DockKind { stage: Stage::Assemble, compact: false }),
+    (KEY_WB_RUN, DockKind { stage: Stage::Run, compact: false }),
+    (KEY_WB_RUN_COMPACT, DockKind::RUN_COMPACT),
+];
+
+/// About the stored workbench layouts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WbMeta {
+    /// [`WB_LAYOUT_VERSION`] of the build that wrote the layouts.
+    pub version: u32,
+    /// An old `mips.dock` layout was found (and the one-time notice shown).
+    pub legacy_layout_seen: bool,
+}
 /// Storage key for [`Session`].
 pub const KEY_SESSION: &str = "mips.session";
 /// Storage key for the breakpoints remembered per file ([`BreakpointStore`]).
@@ -80,18 +106,6 @@ pub fn sanitize_settings(s: &mut Settings) {
     s.machine.history_limit = s.machine.history_limit.min(crate::settings_ui::MAX_HISTORY_LIMIT);
 }
 
-/// The stored dock layout, if it is valid.
-pub fn load_dock(storage: Option<&dyn eframe::Storage>) -> Option<DockState<Tab>> {
-    load::<DockState<Tab>>(storage, KEY_DOCK).filter(dock_is_valid)
-}
-
-/// A layout is usable when no tab appears twice (closed tabs are fine: the
-/// View menu re-opens them).
-pub fn dock_is_valid(dock: &DockState<Tab>) -> bool {
-    let mut seen = HashSet::new();
-    dock.iter_all_tabs().all(|(_, tab)| seen.insert(*tab))
-}
-
 /// Write the settings, the session and the remembered breakpoints to storage
 /// (the layout goes through [`save_workbench`]).
 pub fn save(storage: &mut dyn eframe::Storage, settings: &Settings, session: &Session, breakpoints: &BreakpointStore) {
@@ -109,27 +123,70 @@ pub enum LayoutNote {
     LegacyReset,
 }
 
-/// The workbench as stored, with notes about what had to be reset.
-/// Stub → WORKBENCH-BASE: today's `mips.dock` (a missing or invalid layout
-/// silently gives the default), shown in every stage.
+/// The workbench as stored (SS §5.8), with notes about what had to be reset.
+///
+/// * Each stage key decodes on its own: a stage that is missing (while others
+///   are stored) or fails to decode (corrupt, an unknown tab or group from a
+///   newer build) gets its default layout and a [`LayoutNote::StageReset`];
+///   the other stages keep theirs.
+/// * Every decoded layout is repaired through the normalisation rules of
+///   SS §5.5; one that cannot be repaired (a duplicate tab, no primary) is reset
+///   with a note too.
+/// * With no `mips.wb.*` key but an old `mips.dock` layout, every stage gets its
+///   default and [`LayoutNote::LegacyReset`] (the one-time notice) is returned.
+///   `mips.dock` is only checked for presence, and never written again.
+///
+/// The shell logs the notes.
 pub fn load_workbench(storage: Option<&dyn eframe::Storage>) -> (Workbench, Vec<LayoutNote>) {
-    // stub → WORKBENCH-BASE
     let mut wb = Workbench::new();
-    if let Some(dock) = load_dock(storage) {
-        *wb.dock_mut() = dock;
+    let mut notes = Vec::new();
+    let Some(storage) = storage else {
+        return (wb, notes);
+    };
+    let stored = |key: &str| storage.get_string(key).is_some();
+    if !WB_KEYS.iter().any(|(key, _)| stored(key)) && !stored(KEY_WB_META) {
+        if stored(KEY_DOCK) {
+            wb.migrated_notice = true;
+            notes.push(LayoutNote::LegacyReset);
+        }
+        return (wb, notes);
     }
-    (wb, Vec::new())
+    for (key, kind) in WB_KEYS {
+        let mut layout: Option<StageLayout> = load(Some(storage), key);
+        let mode = if kind.compact { LayoutMode::Compact } else { LayoutMode::Wide };
+        let repaired = layout.as_mut().is_some_and(|l| layout::normalize(l, kind, mode));
+        match layout {
+            Some(layout) if repaired => *wb.kind_layout_mut(kind) = layout,
+            _ => {
+                let note = LayoutNote::StageReset(kind.stage);
+                if !notes.contains(&note) {
+                    notes.push(note);
+                }
+            }
+        }
+    }
+    (wb, notes)
 }
 
-/// Store the workbench. Stub → WORKBENCH-BASE: today's `mips.dock`.
+/// Store the workbench: the four `mips.wb.*` stage layouts (with
+/// `user_sized`, hidden groups and tabs and floating windows) and
+/// `mips.wb.meta`. The old `mips.dock` key is left as it is, so an older build
+/// still finds the layout it saved.
 pub fn save_workbench(storage: &mut dyn eframe::Storage, wb: &Workbench) {
-    // stub → WORKBENCH-BASE
-    eframe::set_value(storage, KEY_DOCK, wb.dock());
+    for (key, kind) in WB_KEYS {
+        eframe::set_value(storage, key, wb.kind_layout(kind));
+    }
+    let seen_before = load::<WbMeta>(Some(&*storage), KEY_WB_META).is_some_and(|m| m.legacy_layout_seen);
+    let legacy_layout_seen = seen_before || wb.migrated_notice || storage.get_string(KEY_DOCK).is_some();
+    eframe::set_value(storage, KEY_WB_META, &WbMeta { version: WB_LAYOUT_VERSION, legacy_layout_seen });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::panels::Tab;
+    use crate::workbench::DockGroup;
+    use eframe::Storage as _;
     use std::collections::HashMap;
 
     #[derive(Default)]
@@ -148,6 +205,22 @@ mod tests {
         fn flush(&mut self) {}
     }
 
+    fn st(storage: &MemStorage) -> Option<&dyn eframe::Storage> {
+        Some(storage)
+    }
+
+    fn leaf_of(dock: &egui_dock::DockState<Tab>, tab: Tab) -> Vec<Tab> {
+        let path = dock.find_tab(&tab).expect("tab open");
+        dock.leaf(path.node_path()).unwrap().tabs.clone()
+    }
+
+    /// A stage layout as stored, with `edit` applied to its RON text.
+    fn stored_layout(layout: &StageLayout, edit: impl FnOnce(String) -> String) -> String {
+        let mut storage = MemStorage::default();
+        eframe::set_value(&mut storage, "x", layout);
+        edit(storage.0.remove("x").unwrap())
+    }
+
     #[test]
     fn round_trips_everything() {
         let mut storage = MemStorage::default();
@@ -155,8 +228,7 @@ mod tests {
         settings.machine.delay_slots = true;
         settings.add_recent(PathBuf::from("a.asm"));
         let mut wb = Workbench::new();
-        let path = wb.dock().find_tab(&Tab::Pipeline).unwrap();
-        wb.dock_mut().remove_tab(path);
+        wb.toggle_tab(Tab::Pipeline);
         let bp = SavedBreakpoint { file: Some("lib.asm".into()), line: 4, word: 1 };
         let session = Session {
             file: Some("x.asm".into()),
@@ -171,16 +243,193 @@ mod tests {
         save(&mut storage, &settings, &session, &store);
         save_workbench(&mut storage, &wb);
 
-        let st: Option<&dyn eframe::Storage> = Some(&storage);
-        assert_eq!(load_settings(st), settings);
-        let back = load_dock(st).expect("layout restored");
-        assert!(back.find_tab(&Tab::Pipeline).is_none());
-        assert!(back.find_tab(&Tab::Editor).is_some());
-        let (loaded, notes) = load_workbench(st);
+        assert_eq!(load_settings(st(&storage)), settings);
+        let (loaded, notes) = load_workbench(st(&storage));
         assert!(notes.is_empty());
         assert!(!loaded.is_open(Tab::Pipeline) && loaded.is_open(Tab::Editor));
-        assert_eq!(load::<Session>(st, KEY_SESSION), Some(session));
-        assert_eq!(load::<BreakpointStore>(st, KEY_BREAKPOINTS), Some(store));
+        assert_eq!(load::<Session>(st(&storage), KEY_SESSION), Some(session));
+        assert_eq!(load::<BreakpointStore>(st(&storage), KEY_BREAKPOINTS), Some(store));
+        assert!(storage.get_string(KEY_DOCK).is_none(), "the old key is never written");
+    }
+
+    /// Every stage's layout comes back, with the user's changes.
+    #[test]
+    fn round_trips_every_stage() {
+        let mut storage = MemStorage::default();
+        let mut wb = Workbench::new();
+        wb.focus(Tab::Examples);
+        wb.toggle_group(DockGroup::RunConsole);
+        wb.focus(Tab::Encoding);
+        wb.run.user_sized = true;
+        let body = eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(1000.0, 800.0));
+        wb.pop_out(Tab::Inspector, body);
+        let compact = wb.run_compact.dock.find_tab(&Tab::Memory).unwrap();
+        let _ = wb.run_compact.dock.set_active_tab(compact);
+        save_workbench(&mut storage, &wb);
+        for key in [KEY_WB_WRITE, KEY_WB_ASSEMBLE, KEY_WB_RUN, KEY_WB_RUN_COMPACT, KEY_WB_META] {
+            assert!(storage.get_string(key).is_some(), "{key} written");
+        }
+        let (mut back, notes) = load_workbench(st(&storage));
+        assert!(notes.is_empty(), "{notes:?}");
+        let tabs = |l: &StageLayout| l.dock.iter_all_tabs().map(|(p, t)| (p, *t)).collect::<Vec<_>>();
+        for (a, b) in [(&wb.write, &back.write), (&wb.assemble, &back.assemble), (&wb.run, &back.run)] {
+            assert_eq!(tabs(a), tabs(b));
+            assert_eq!(
+                (a.user_sized, &a.hidden_groups, &a.hidden_tabs),
+                (b.user_sized, &b.hidden_groups, &b.hidden_tabs)
+            );
+        }
+        assert_eq!(tabs(&wb.run_compact), tabs(&back.run_compact));
+        back.switch(Stage::Write);
+        assert!(back.is_active(Tab::Examples), "the front tab of each leaf");
+        back.switch(Stage::Assemble);
+        assert!(back.is_active(Tab::Encoding));
+        assert!(!back.run.dock.find_tab(&Tab::Inspector).unwrap().surface.is_main(), "floating windows round-trip");
+        assert!(back.run.user_sized && back.run.hidden_groups == [DockGroup::RunConsole]);
+        assert_eq!(load::<WbMeta>(st(&storage), KEY_WB_META), Some(WbMeta { version: 1, legacy_layout_seen: false }));
+    }
+
+    #[test]
+    fn legacy_dock_resets_once_with_notice() {
+        let mut storage = MemStorage::default();
+        let old = "(surfaces:[Main((nodes:[Leaf((tabs:[Editor,Registers],active:(0)))]))])";
+        storage.0.insert(KEY_DOCK.into(), old.into());
+        let (wb, notes) = load_workbench(st(&storage));
+        assert_eq!(notes, vec![LayoutNote::LegacyReset]);
+        assert!(wb.migrated_notice);
+        assert_eq!(leaf_of(&wb.write.dock, Tab::Reference), layout::WRITE_SIDE.to_vec(), "the defaults");
+        save_workbench(&mut storage, &wb);
+        assert_eq!(storage.get_string(KEY_DOCK).as_deref(), Some(old), "mips.dock is never written");
+        assert!(load::<WbMeta>(st(&storage), KEY_WB_META).is_some_and(|m| m.legacy_layout_seen));
+        let (wb, notes) = load_workbench(st(&storage));
+        assert!(notes.is_empty() && !wb.migrated_notice, "only once");
+        // Saving again keeps the flag, also once the old key is gone.
+        save_workbench(&mut storage, &wb);
+        storage.0.remove(KEY_DOCK);
+        save_workbench(&mut storage, &wb);
+        assert!(load::<WbMeta>(st(&storage), KEY_WB_META).is_some_and(|m| m.legacy_layout_seen));
+        // A fresh install has nothing to say.
+        assert!(load_workbench(st(&MemStorage::default())).1.is_empty());
+        assert!(load_workbench(None).1.is_empty());
+    }
+
+    #[test]
+    fn corrupt_stage_key_resets_only_that_stage() {
+        let mut storage = MemStorage::default();
+        let mut wb = Workbench::new();
+        wb.toggle_tab(Tab::Outline);
+        wb.toggle_tab(Tab::Memory);
+        save_workbench(&mut storage, &wb);
+        storage.0.insert(KEY_WB_RUN.into(), "(dock: (surfaces: [Main(".into());
+        let (back, notes) = load_workbench(st(&storage));
+        assert_eq!(notes, vec![LayoutNote::StageReset(Stage::Run)]);
+        assert!(back.is_open(Tab::Memory), "Run: the default layout");
+        assert!(!back.is_open(Tab::Outline), "Write keeps its layout");
+        // A missing stage key (while others are stored) is reset the same way.
+        storage.0.remove(KEY_WB_ASSEMBLE);
+        let (_, notes) = load_workbench(st(&storage));
+        assert_eq!(notes, vec![LayoutNote::StageReset(Stage::Assemble), LayoutNote::StageReset(Stage::Run)]);
+    }
+
+    #[test]
+    fn unknown_tab_variant_resets_stage_without_panic() {
+        let mut storage = MemStorage::default();
+        let wb = Workbench::new();
+        save_workbench(&mut storage, &wb);
+        let newer = stored_layout(&wb.assemble, |ron| ron.replace("Encoding", "Disassembly"));
+        assert!(newer.contains("Disassembly"));
+        storage.0.insert(KEY_WB_ASSEMBLE.into(), newer);
+        let unknown_group = stored_layout(&wb.write, |ron| ron.replace("hidden_groups:[]", "hidden_groups:[Sidebar]"));
+        assert!(unknown_group.contains("Sidebar"), "{unknown_group}");
+        storage.0.insert(KEY_WB_WRITE.into(), unknown_group);
+        let (back, notes) = load_workbench(st(&storage));
+        assert_eq!(notes, vec![LayoutNote::StageReset(Stage::Write), LayoutNote::StageReset(Stage::Assemble)]);
+        assert!(back.is_open(Tab::Encoding) && back.is_open(Tab::Reference));
+        // Duplicates and a missing primary cannot be repaired either.
+        let mut twice = wb.run.clone();
+        twice.dock.push_to_first_leaf(Tab::Memory);
+        let mut no_code = wb.run.clone();
+        let code = no_code.dock.find_tab(&Tab::Code).unwrap();
+        no_code.dock.remove_tab(code);
+        for broken in [twice, no_code] {
+            storage.0.insert(KEY_WB_RUN.into(), stored_layout(&broken, |ron| ron));
+            let (back, notes) = load_workbench(st(&storage));
+            assert!(notes.contains(&LayoutNote::StageReset(Stage::Run)));
+            assert_eq!(back.run.dock.iter_all_tabs().count(), 13, "the default Run dock");
+        }
+    }
+
+    #[test]
+    fn missing_new_tab_is_added() {
+        let mut storage = MemStorage::default();
+        let mut wb = Workbench::new();
+        save_workbench(&mut storage, &wb);
+        // A layout saved before Variables and Stack existed (and with a foreign tab).
+        for tab in [Tab::Variables, Tab::Stack] {
+            let path = wb.run.dock.find_tab(&tab).unwrap();
+            wb.run.dock.remove_tab(path);
+        }
+        wb.run.dock.push_to_first_leaf(Tab::Outline);
+        storage.0.insert(KEY_WB_RUN.into(), stored_layout(&wb.run, |ron| ron));
+        let (back, notes) = load_workbench(st(&storage));
+        assert!(notes.is_empty());
+        assert_eq!(leaf_of(&back.run.dock, Tab::Variables), layout::RUN_BOTTOM.to_vec());
+        assert!(back.run.dock.find_tab(&Tab::Outline).is_none(), "foreign tabs are dropped");
+        assert_eq!(leaf_of(&back.run.dock, Tab::Code), vec![Tab::Code], "the primary is alone again");
+    }
+
+    #[test]
+    fn hidden_tabs_round_trip() {
+        let mut storage = MemStorage::default();
+        let mut wb = Workbench::new();
+        wb.toggle_tab(Tab::Pipeline);
+        wb.toggle_tab(Tab::Problems);
+        save_workbench(&mut storage, &wb);
+        let (mut back, _) = load_workbench(st(&storage));
+        assert_eq!(back.run.hidden_tabs, vec![Tab::Pipeline]);
+        assert_eq!(back.write.hidden_tabs, vec![Tab::Problems]);
+        assert!(!back.is_open(Tab::Pipeline) && !back.is_open(Tab::Problems), "normalisation keeps them hidden");
+        back.focus(Tab::Pipeline);
+        assert!(back.is_active(Tab::Pipeline) && back.run.hidden_tabs.is_empty());
+        // Layouts without the field (older builds) still load.
+        let old = stored_layout(&wb.write, |ron| ron.replace(",hidden_tabs:[Problems]", ""));
+        assert!(!old.contains("hidden_tabs"), "{old}");
+        storage.0.insert(KEY_WB_WRITE.into(), old);
+        let (back, notes) = load_workbench(st(&storage));
+        assert!(notes.is_empty() && back.is_open(Tab::Problems), "re-added: that layout did not hide it");
+    }
+
+    /// D60: Phosphor is stored as `theme: Dark` plus `phosphor: true`, so an
+    /// older build reads the file as Dark.
+    #[test]
+    fn phosphor_choice_round_trips_and_reads_as_dark() {
+        let mut storage = MemStorage::default();
+        let mut settings = Settings::default();
+        settings.set_theme_choice(crate::settings::ThemeChoice::Phosphor);
+        save(&mut storage, &settings, &Session::default(), &BreakpointStore::default());
+        let ron = storage.get_string(KEY_SETTINGS).unwrap();
+        assert!(ron.contains("theme:Dark") && ron.contains("phosphor:true"), "{ron}");
+        assert_eq!(load_settings(st(&storage)).theme_choice(), crate::settings::ThemeChoice::Phosphor);
+        // What an older build sees: the known variant; the new field is ignored.
+        #[derive(Deserialize)]
+        struct OldSettings {
+            theme: crate::settings::ThemePref,
+        }
+        let old: OldSettings = eframe::get_value(&storage, KEY_SETTINGS).expect("an older build decodes it");
+        assert_eq!(old.theme, crate::settings::ThemePref::Dark);
+    }
+
+    #[test]
+    fn old_settings_without_new_fields_load() {
+        let mut storage = MemStorage::default();
+        storage.0.insert(KEY_SETTINGS.into(), "(theme: Light, font_size: 16.0, run_speed: 30)".into());
+        let s = load_settings(st(&storage));
+        assert_eq!((s.theme, s.font_size, s.run_speed), (crate::settings::ThemePref::Light, 16.0, 30));
+        assert!(
+            !s.phosphor && s.live_check && s.lint_hints && s.listing_show_expansions,
+            "defaults for the new fields"
+        );
+        assert_eq!(s.theme_choice(), crate::settings::ThemeChoice::Light);
     }
 
     /// Sessions saved before breakpoints were remembered still load.
@@ -200,12 +449,11 @@ mod tests {
         let mut storage = MemStorage::default();
         storage.0.insert(KEY_SETTINGS.into(), "this is not ron".into());
         storage.0.insert(KEY_DOCK.into(), "(nope".into());
-        let st: Option<&dyn eframe::Storage> = Some(&storage);
-        assert_eq!(load_settings(st), Settings::default());
-        assert!(load_dock(st).is_none());
-        assert!(load::<Session>(st, KEY_SESSION).is_none());
-        let (wb, _) = load_workbench(st);
+        assert_eq!(load_settings(st(&storage)), Settings::default());
+        assert!(load::<Session>(st(&storage), KEY_SESSION).is_none());
+        let (wb, notes) = load_workbench(st(&storage));
         assert!(wb.is_open(Tab::Memory), "the default layout");
+        assert_eq!(notes, vec![LayoutNote::LegacyReset], "an old layout, readable or not, is only a presence check");
     }
 
     #[test]
@@ -221,14 +469,6 @@ mod tests {
         let mut s = Settings::default();
         sanitize_settings(&mut s);
         assert_eq!(s, Settings::default(), "sane values are kept");
-    }
-
-    #[test]
-    fn duplicate_tabs_are_invalid() {
-        assert!(dock_is_valid(&crate::workbench::layout::default_layout()));
-        let mut dock = crate::workbench::layout::default_layout();
-        dock.push_to_first_leaf(Tab::Memory);
-        assert!(!dock_is_valid(&dock));
     }
 
     #[test]
