@@ -198,6 +198,19 @@ fn the_filter_row_shows_counted_chips() {
     assert!(text.contains("unknown instruction") && !text.contains("Assembling"), "{text}");
 }
 
+/// Every location cell, "—" included, is an accent link (RB §10.3, boards).
+#[test]
+fn locations_are_accent_links() {
+    let mut h = paint_harness(1000.0);
+    let mut panel = MessagesPanel::new();
+    h.log = log_of(sample());
+    draw(&mut h, &mut panel);
+    let accent = theme::palette_ctx(&h.ctx).accent;
+    for label in [NO_LOCATION, "line 3", "line 7"] {
+        assert!(h.colored.iter().any(|(t, c)| t == label && *c == accent), "{label:?} in accent: {:?}", h.colored);
+    }
+}
+
 #[test]
 fn clicking_an_entry_jumps_to_its_line() {
     let mut h = Harness::new("");

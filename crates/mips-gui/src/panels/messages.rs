@@ -809,21 +809,16 @@ fn paint_row(
     let kind_color = tone_color(kind_tone(entry), fill, p);
     let g = painter.layout_no_wrap(kind_label(entry).to_string(), f.kind.clone(), kind_color);
     painter.galley(pos2(cell(cols.kind).left(), yc - g.size().y / 2.0), g, kind_color);
-    // location: accent, underlined, cut from the left
+    // location: accent, underlined, cut from the left; "—" without a
+    // location is drawn the same way (RB §10.3 and the boards)
     let loc_cell = cell(cols.loc);
     let loc_w = (loc_cell.width() - 8.0 * metrics(ui).s).max(1.0);
-    if entry.loc.is_some() {
-        let label = location_label(entry, files);
-        let g = elide_left(&painter, &label, &f.mono, p.accent, loc_w);
-        let pos = pos2(loc_cell.left(), yc - g.size().y / 2.0);
-        let base = pos.y + g.size().y - 2.0;
-        painter.hline(pos.x..=pos.x + g.size().x, base, Stroke::new(1.0, p.accent));
-        painter.galley(pos, g, p.accent);
-    } else {
-        let color = if tinted { p.muted } else { p.faint };
-        let g = painter.layout_no_wrap(NO_LOCATION.to_string(), f.mono.clone(), color);
-        painter.galley(pos2(loc_cell.left(), yc - g.size().y / 2.0), g, color);
-    }
+    let label = location_label(entry, files);
+    let g = elide_left(&painter, &label, &f.mono, p.accent, loc_w);
+    let pos = pos2(loc_cell.left(), yc - g.size().y / 2.0);
+    let base = pos.y + g.size().y - 2.0;
+    painter.hline(pos.x..=pos.x + g.size().x, base, Stroke::new(1.0, p.accent));
+    painter.galley(pos, g, p.accent);
     // text
     let text_cell = cell(cols.text);
     let text_w = (text_cell.width() - 8.0 * metrics(ui).s).max(1.0);
