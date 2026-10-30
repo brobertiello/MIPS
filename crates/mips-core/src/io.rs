@@ -12,7 +12,8 @@ pub const CONSOLE_LIMIT: usize = 4 * 1024 * 1024;
 ///
 /// Only the most recent [`Console::limit`] bytes are retained: when printing
 /// passes the limit, the oldest text is dropped (the kept text starts at a
-/// line when one starts nearby) and [`Console::dropped_bytes`] counts it.
+/// line when one starts nearby) and [`Console::dropped_bytes`] counts it
+/// ([`Console::dropped_lines`] counts its lines).
 /// Positions are *logical*: [`Console::len`] is the length of everything
 /// ever printed (dropped + retained), so the lengths that undo records note
 /// stay valid, and [`Console::truncate`] works on logical lengths too.
@@ -22,14 +23,31 @@ pub struct Console {
     text: String,
     /// Bytes of older output dropped from the front.
     dropped: usize,
+    /// Newlines in the dropped bytes.
+    dropped_lines: u64,
+    /// `(dropped bytes, dropped lines)` after recent drops, oldest first, so
+    /// that [`Console::truncate`] into the dropped part can lower the line
+    /// count again. Thinned out when it grows past [`DROP_MARKS`].
+    drop_marks: Vec<(usize, u64)>,
     /// Most bytes of text retained.
     limit: usize,
     generation: u64,
 }
 
+/// Most drop points [`Console`] remembers (it keeps every other one when
+/// there are more, so the list stays small however often text is dropped).
+const DROP_MARKS: usize = 64;
+
 impl Default for Console {
     fn default() -> Self {
-        Self { text: String::new(), dropped: 0, limit: CONSOLE_LIMIT, generation: 0 }
+        Self {
+            text: String::new(),
+            dropped: 0,
+            dropped_lines: 0,
+            drop_marks: Vec::new(),
+            limit: CONSOLE_LIMIT,
+            generation: 0,
+        }
     }
 }
 
@@ -100,8 +118,7 @@ impl Console {
             cut -= 1;
         }
         if cut > 0 {
-            self.text.drain(..cut);
-            self.dropped += cut;
+            self.drop_front(cut);
             self.generation += 1;
         }
     }
@@ -123,6 +140,12 @@ impl Console {
         } else {
             self.text.clear();
             self.dropped = len;
+            // The dropped text after `len` is gone, so its lines cannot be
+            // counted: fall back to the newest drop point at or before `len`.
+            while self.drop_marks.last().is_some_and(|&(at, _)| at > len) {
+                self.drop_marks.pop();
+            }
+            self.dropped_lines = self.drop_marks.last().map_or(0, |&(_, lines)| lines);
         }
         self.generation += 1;
     }
@@ -131,6 +154,8 @@ impl Console {
     pub fn clear(&mut self) {
         self.text.clear();
         self.dropped = 0;
+        self.dropped_lines = 0;
+        self.drop_marks.clear();
         self.generation += 1;
     }
 
@@ -139,10 +164,35 @@ impl Console {
         self.generation
     }
 
-    /// Lines of older output dropped to respect the limit (the newlines in
-    /// the dropped text), reset by [`Console::clear`].
+    /// Lines of older output no longer retained: the newlines in the
+    /// [`Console::dropped_bytes`] oldest bytes (dropped to respect the limit,
+    /// or by [`Console::discard_before`]). Reset by [`Console::clear`].
+    ///
+    /// Exact, except after [`Console::truncate`] shrinks the output back into
+    /// the dropped part (a step-back past text that is no longer retained):
+    /// that text cannot be counted any more, so the count falls back to that
+    /// of a recent drop at or before the new length.
     pub fn dropped_lines(&self) -> u64 {
-        0 // stub → CORE-B
+        self.dropped_lines
+    }
+
+    /// Drop the first `cut` bytes of the retained text (a char boundary),
+    /// counting its lines.
+    fn drop_front(&mut self, cut: usize) {
+        let lines = self.text.as_bytes()[..cut].iter().filter(|&&b| b == b'\n').count() as u64;
+        self.text.drain(..cut);
+        self.dropped += cut;
+        self.dropped_lines += lines;
+        if self.drop_marks.len() >= DROP_MARKS {
+            // Keep every other mark (the newest included): the list stays
+            // short and the marks spread over the whole dropped part.
+            let mut i = self.drop_marks.len();
+            self.drop_marks.retain(|_| {
+                i -= 1;
+                i.is_multiple_of(2)
+            });
+        }
+        self.drop_marks.push((self.dropped, self.dropped_lines));
     }
 
     /// Drop the oldest text once the retained text passes the limit, keeping
@@ -160,8 +210,7 @@ impl Console {
         if let Some(nl) = self.text.as_bytes()[cut..].iter().take(1024).position(|&b| b == b'\n') {
             cut += nl + 1;
         }
-        self.text.drain(..cut);
-        self.dropped += cut;
+        self.drop_front(cut);
     }
 }
 
@@ -450,6 +499,112 @@ mod tests {
         assert_eq!(c.text(), "ag");
         c.truncate(dropped / 4);
         assert_eq!((c.len(), c.text()), (dropped / 4, ""));
+    }
+
+    /// Newlines in `s`.
+    fn lines_in(s: impl AsRef<[u8]>) -> u64 {
+        s.as_ref().iter().filter(|&&b| b == b'\n').count() as u64
+    }
+
+    #[test]
+    fn dropped_lines_count_the_newlines_of_every_drop() {
+        let mut c = Console::default();
+        c.set_limit(4096);
+        assert_eq!(c.dropped_lines(), 0);
+        let mut full = String::new();
+        let mut drops = 0;
+        for i in 0..1000 {
+            let before = c.dropped_bytes();
+            let l = line(i);
+            c.print(&l);
+            full.push_str(&l);
+            drops += usize::from(c.dropped_bytes() != before);
+            assert_eq!(c.dropped_lines(), lines_in(&full[..c.dropped_bytes()]), "after line {i}");
+        }
+        assert!(drops > 10, "the limit trimmed the text {drops} times");
+        // Text without newlines, a single print larger than the limit, and
+        // print_char: still exact.
+        c.print(&"x".repeat(5000));
+        c.print(&(0..200).map(line).collect::<String>());
+        c.print_char('\n');
+        let full = format!("{full}{}{}\n", "x".repeat(5000), (0..200).map(line).collect::<String>());
+        assert_eq!(c.dropped_bytes() + c.text().len(), full.len());
+        assert_eq!(c.dropped_lines(), lines_in(&full[..c.dropped_bytes()]));
+        assert_eq!(c.dropped_lines() + lines_in(c.text()), lines_in(&full), "every line is either kept or counted");
+
+        // Clearing resets the count.
+        c.clear();
+        assert_eq!((c.dropped_bytes(), c.dropped_lines()), (0, 0));
+        c.print("a\nb\n");
+        assert_eq!(c.dropped_lines(), 0);
+    }
+
+    #[test]
+    fn discard_before_counts_the_lines_it_drops() {
+        let mut c = Console::default();
+        c.set_limit(usize::MAX);
+        c.print("one\ntwo\nthr");
+        c.discard_before(4);
+        assert_eq!((c.dropped_bytes(), c.dropped_lines(), c.text()), (4, 1, "two\nthr"));
+        c.print("ee\nfour");
+        let len = c.len();
+        c.discard_before(len - 2);
+        assert_eq!((c.dropped_lines(), c.text()), (3, "ur"));
+        c.discard_before(1); // already gone: no change
+        assert_eq!(c.dropped_lines(), 3);
+        // Discarding many times (a CLI streams after every print) stays exact.
+        let mut full = String::from("one\ntwo\nthree\nfour");
+        for i in 0..500 {
+            let l = line(i);
+            c.print(&l);
+            full.push_str(&l);
+            c.discard_before(c.len() - i % 7);
+            assert_eq!(c.dropped_lines(), lines_in(&full[..c.dropped_bytes()]));
+        }
+        c.clear();
+        assert_eq!(c.dropped_lines(), 0);
+    }
+
+    #[test]
+    fn dropped_lines_after_undo_into_the_dropped_part() {
+        let mut c = Console::default();
+        c.set_limit(2048);
+        let mut full = String::new();
+        let mut marks = Vec::new();
+        for i in 0..1500 {
+            let before = c.dropped_bytes();
+            let l = line(i);
+            c.print(&l);
+            full.push_str(&l);
+            if c.dropped_bytes() != before {
+                marks.push(c.dropped_bytes());
+            }
+        }
+        assert!(marks.len() > 2 * DROP_MARKS, "enough drops to thin out the marks: {}", marks.len());
+        // Undo above the dropped point: nothing changes.
+        let (dropped, lines) = (c.dropped_bytes(), c.dropped_lines());
+        c.truncate(dropped + 10);
+        assert_eq!(c.dropped_lines(), lines);
+        // Undo to the drop before the last one: exact there.
+        let recent = marks[marks.len() - 2];
+        c.truncate(recent);
+        assert_eq!(c.dropped_lines(), lines_in(&full.as_bytes()[..recent]));
+        // Further back, the count is that of an earlier drop point, so it
+        // never exceeds the lines before the new length.
+        for len in [recent - 100, recent / 2, 3000, 10] {
+            c.truncate(len);
+            let n = c.dropped_lines();
+            assert!(n <= lines_in(&full.as_bytes()[..len]), "{n} lines dropped before {len}");
+            assert!(n == 0 || marks.iter().any(|&m| m <= len && lines_in(&full.as_bytes()[..m]) == n), "{n} at {len}");
+        }
+        c.truncate(0);
+        assert_eq!((c.len(), c.dropped_lines()), (0, 0));
+        // Printing again counts from the restored state.
+        for i in 0..100 {
+            c.print(&line(i));
+        }
+        let again: String = (0..100).map(line).collect();
+        assert_eq!(c.dropped_lines(), lines_in(&again[..c.dropped_bytes()]));
     }
 
     #[test]

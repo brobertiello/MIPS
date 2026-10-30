@@ -35,7 +35,7 @@ mod preprocess;
 #[cfg(test)]
 mod tests;
 
-use crate::program::{Diagnostic, Program, SourceFile};
+use crate::program::{DataItem, Diagnostic, Program, SourceFile, Symbol};
 use std::path::PathBuf;
 
 /// Assembler options.
@@ -94,9 +94,17 @@ pub struct AsmReport {
     /// The source files involved (index = `SourceLoc::file`), so diagnostics can
     /// name `.include`d files even when assembly failed.
     pub files: Vec<SourceFile>,
+    /// Every label with its address, as in [`Program::symbols`]. Also filled
+    /// when assembly failed: then the addresses are provisional (a statement
+    /// with an error may not have its final size yet).
+    pub symbols: Vec<Symbol>,
+    /// Every data declaration, sorted by address, as in
+    /// [`Program::data_items`]. Also filled when assembly failed.
+    pub data_items: Vec<DataItem>,
 }
 
-/// Like [`assemble`], but also returns the file list on failure.
+/// Like [`assemble`], but also returns the file list, the symbols and the
+/// data declarations on failure.
 pub fn assemble_report(source: &str, opts: &AsmOptions) -> AsmReport {
     let mut diags = Vec::new();
     let pre = preprocess::preprocess(source, opts, &mut diags);
@@ -104,17 +112,23 @@ pub fn assemble_report(source: &str, opts: &AsmOptions) -> AsmReport {
     diags.sort_by_key(|d| (d.loc, d.column));
     let files = pre.files;
     if diags.iter().any(Diagnostic::is_error) {
-        return AsmReport { program: None, diagnostics: diags, files };
+        return AsmReport {
+            program: None,
+            diagnostics: diags,
+            files,
+            symbols: out.symbols,
+            data_items: out.data_items,
+        };
     }
     let program = Program {
         files: files.clone(),
         text: out.text,
         data: out.data,
-        symbols: out.symbols,
-        data_items: out.data_items,
+        symbols: out.symbols.clone(),
+        data_items: out.data_items.clone(),
         diagnostics: diags.clone(),
     };
-    AsmReport { program: Some(program), diagnostics: diags, files }
+    AsmReport { program: Some(program), diagnostics: diags, files, symbols: out.symbols, data_items: out.data_items }
 }
 
 /// Every pseudo-instruction mnemonic the assembler accepts (lowercase).
