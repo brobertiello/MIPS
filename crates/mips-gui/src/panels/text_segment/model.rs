@@ -1,19 +1,18 @@
-//! Pure (GUI-free) logic behind the Text Segment table, plus small program
-//! lookups shared with the Inspector and Labels panels.
+//! Pure (GUI-free) logic behind the Listing, plus small program lookups
+//! shared with the Inspector, Labels and Report panels.
 //!
-//! The table shows `program.text` as a flat list of rows: a section header
-//! for the user `.text` words, the words themselves, then (if present) a
-//! header for the kernel `.ktext` words followed by those words. The model is
-//! built once per assembled program, so drawing a frame only touches the
-//! rows that are visible.
+//! The Listing shows one code section at a time (`.text` or `.ktext`, WA
+//! §5.3.1): a [`RowModel`] lists the words of that section, leaving out the
+//! continuation words of multi-word pseudo-instructions while expansions are
+//! hidden. Models are built once per program and view, so drawing a frame
+//! only touches the rows that are visible.
 
-use crate::format::{hex32, parse_address};
+use crate::format::parse_address;
 use mips_core::isa::Op;
-use mips_core::layout::{EXCEPTION_HANDLER, KTEXT_BASE};
+use mips_core::layout::KTEXT_BASE;
 use mips_core::program::{Program, SourceLoc, Symbol, TextEntry};
-use std::ops::Range;
 
-/// A code section of the text table.
+/// A code section of the Listing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     /// User code assembled after `.text` (addresses below `0x80000000`).
@@ -38,85 +37,73 @@ impl Section {
             Section::Kernel => "kernel code (exception handler)",
         }
     }
+
+    /// The section an instruction address belongs to.
+    pub fn of(addr: u32) -> Section {
+        if addr < KTEXT_BASE { Section::User } else { Section::Kernel }
+    }
+
+    /// Indices into `text` (sorted by address) of this section's words.
+    pub fn entries(self, text: &[TextEntry]) -> std::ops::Range<usize> {
+        let kernel_start = text.partition_point(|e| e.addr < KTEXT_BASE);
+        match self {
+            Section::User => 0..kernel_start,
+            Section::Kernel => kernel_start..text.len(),
+        }
+    }
 }
 
-/// One row of the table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Row {
-    /// A header introducing a section.
-    Header(Section),
-    /// The instruction word at this index of `program.text`.
-    Entry(usize),
-}
-
-/// All rows of the table for one program.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The rows of one code section of a program.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowModel {
-    /// Rows in display order.
-    pub rows: Vec<Row>,
-    /// Index into `program.text` of the first kernel word (`entries` if none).
-    kernel_start: usize,
-    /// Total number of instruction words.
-    entries: usize,
+    /// Indices into `program.text`, in display order.
+    pub rows: Vec<usize>,
+    pub section: Section,
+    /// Continuation words of multi-word statements are rows too.
+    pub expansions: bool,
 }
 
 impl RowModel {
-    /// Build the rows for `text`, which must be sorted by address (as
-    /// [`Program::text`] is).
-    pub fn build(text: &[TextEntry]) -> Self {
-        let kernel_start = text.partition_point(|e| e.addr < KTEXT_BASE);
-        let mut rows = Vec::with_capacity(text.len() + 2);
-        if kernel_start > 0 {
-            rows.push(Row::Header(Section::User));
-            rows.extend((0..kernel_start).map(Row::Entry));
-        }
-        if kernel_start < text.len() {
-            rows.push(Row::Header(Section::Kernel));
-            rows.extend((kernel_start..text.len()).map(Row::Entry));
-        }
-        Self { rows, kernel_start, entries: text.len() }
+    /// The rows of `section` of `text` (sorted by address, as [`Program::text`]
+    /// is); without `expansions`, only the first word of each statement.
+    pub fn build(text: &[TextEntry], section: Section, expansions: bool) -> Self {
+        let rows =
+            section.entries(text).filter(|&i| expansions || text[i].expansion_index == 0).collect::<Vec<usize>>();
+        Self { rows, section, expansions }
     }
 
-    /// Indices into `program.text` of the words in `section`.
-    pub fn section_entries(&self, section: Section) -> Range<usize> {
-        match section {
-            Section::User => 0..self.kernel_start,
-            Section::Kernel => self.kernel_start..self.entries,
-        }
-    }
-
-    /// The row that shows `program.text[entry]`.
+    /// The row that shows `program.text[entry]` itself.
     pub fn row_of_entry(&self, entry: usize) -> Option<usize> {
-        if entry >= self.entries {
-            return None;
-        }
-        let headers_before = usize::from(self.kernel_start > 0) + usize::from(entry >= self.kernel_start);
-        Some(entry + headers_before)
+        self.rows.binary_search(&entry).ok()
     }
 
-    /// The row that shows the instruction at `addr`, if there is one.
+    /// The row that shows `text[entry]`: its own row, or the row of its
+    /// statement's first word while the continuation words are hidden.
+    pub fn row_showing(&self, text: &[TextEntry], entry: usize) -> Option<usize> {
+        let e = text.get(entry)?;
+        self.row_of_entry(entry).or_else(|| self.row_of_entry(entry.checked_sub(usize::from(e.expansion_index))?))
+    }
+
+    /// The row that shows the instruction at `addr`, if this section has it.
     pub fn row_of_addr(&self, program: &Program, addr: u32) -> Option<usize> {
-        program.text_index(addr).and_then(|i| self.row_of_entry(i))
+        program.text_index(addr).and_then(|i| self.row_showing(&program.text, i))
     }
 
-    /// Text of a section's header row, e.g.
-    /// `.text — user code · 12 words · 0x00400000 – 0x0040002f`.
-    pub fn header_text(&self, section: Section, text: &[TextEntry]) -> String {
-        let range = self.section_entries(section);
-        let count = range.len();
-        let words = if count == 1 { "1 word".to_string() } else { format!("{count} words") };
-        let span = match (text.get(range.start), range.end.checked_sub(1).and_then(|i| text.get(i))) {
-            (Some(first), Some(last)) => {
-                format!(" · {} – {}", hex32(first.addr), hex32(last.addr.wrapping_add(3)))
-            }
-            _ => String::new(),
+    /// The address of the row before (`forward == false`) or after the row
+    /// showing `addr`; the first row when `addr` is not in this section.
+    pub fn adjacent(&self, program: &Program, addr: Option<u32>, forward: bool) -> Option<u32> {
+        let row = match addr.and_then(|a| self.row_of_addr(program, a)) {
+            Some(row) if forward => row + 1,
+            Some(row) => row.checked_sub(1)?,
+            None => 0,
         };
-        let handler = if section == Section::Kernel && text.iter().any(|e| e.addr == EXCEPTION_HANDLER) {
-            format!(" · handler at {}", hex32(EXCEPTION_HANDLER))
-        } else {
-            String::new()
-        };
-        format!("{} — {} · {words}{span}{handler}", section.directive(), section.description())
+        self.rows.get(row).map(|&i| program.text[i].addr)
+    }
+
+    /// How many words the row of `text[entry]` hides (the `+N` badge): the
+    /// rest of a multi-word statement while expansions are off.
+    pub fn hidden_words(&self, entry: &TextEntry) -> u8 {
+        if self.expansions || entry.expansion_index != 0 { 0 } else { entry.expansion_len.saturating_sub(1) }
     }
 }
 
@@ -279,67 +266,71 @@ mod tests {
         Program { text, symbols, ..Default::default() }
     }
 
+    fn pseudo(addr: u32, line: u32, index: u8, len: u8) -> TextEntry {
+        TextEntry { expansion_index: index, expansion_len: len, source: "la $a0, msg".into(), ..entry(addr, line) }
+    }
+
     #[test]
     fn empty_program_has_no_rows() {
-        let m = RowModel::build(&[]);
-        assert!(m.rows.is_empty());
-        assert_eq!(m.row_of_entry(0), None);
-    }
-
-    #[test]
-    fn user_only_rows() {
-        let text = vec![entry(0x0040_0000, 1), entry(0x0040_0004, 2)];
-        let m = RowModel::build(&text);
-        assert_eq!(m.rows, vec![Row::Header(Section::User), Row::Entry(0), Row::Entry(1)]);
-        assert_eq!(m.row_of_entry(0), Some(1));
-        assert_eq!(m.row_of_entry(1), Some(2));
-        assert_eq!(m.row_of_entry(2), None);
-        assert_eq!(m.section_entries(Section::User), 0..2);
-        assert!(m.section_entries(Section::Kernel).is_empty());
-    }
-
-    #[test]
-    fn kernel_only_rows() {
-        let text = vec![entry(0x8000_0180, 1)];
-        let m = RowModel::build(&text);
-        assert_eq!(m.rows, vec![Row::Header(Section::Kernel), Row::Entry(0)]);
-        assert_eq!(m.row_of_entry(0), Some(1));
-    }
-
-    #[test]
-    fn user_then_kernel_rows() {
-        let text = vec![entry(0x0040_0000, 1), entry(0x0040_0004, 2), entry(0x8000_0180, 9), entry(0x8000_0184, 10)];
-        let m = RowModel::build(&text);
-        assert_eq!(
-            m.rows,
-            vec![
-                Row::Header(Section::User),
-                Row::Entry(0),
-                Row::Entry(1),
-                Row::Header(Section::Kernel),
-                Row::Entry(2),
-                Row::Entry(3),
-            ]
-        );
-        // Every entry maps to the row that displays it.
-        for i in 0..text.len() {
-            let row = m.row_of_entry(i).unwrap();
-            assert_eq!(m.rows[row], Row::Entry(i));
+        for section in [Section::User, Section::Kernel] {
+            let m = RowModel::build(&[], section, true);
+            assert!(m.rows.is_empty());
+            assert_eq!(m.row_of_entry(0), None);
         }
-        let p = program(text.clone(), vec![]);
-        assert_eq!(m.row_of_addr(&p, 0x8000_0184), Some(5));
-        assert_eq!(m.row_of_addr(&p, 0x0040_0008), None);
     }
 
     #[test]
-    fn header_texts() {
-        let text = vec![entry(0x0040_0000, 1), entry(0x0040_0004, 2), entry(0x8000_0180, 9)];
-        let m = RowModel::build(&text);
-        assert_eq!(m.header_text(Section::User, &text), ".text — user code · 2 words · 0x00400000 – 0x00400007");
-        assert_eq!(
-            m.header_text(Section::Kernel, &text),
-            ".ktext — kernel code (exception handler) · 1 word · 0x80000180 – 0x80000183 · handler at 0x80000180"
-        );
+    fn each_section_has_its_own_rows() {
+        let text = vec![entry(0x0040_0000, 1), entry(0x0040_0004, 2), entry(0x8000_0180, 9), entry(0x8000_0184, 10)];
+        let user = RowModel::build(&text, Section::User, true);
+        let kernel = RowModel::build(&text, Section::Kernel, true);
+        assert_eq!(user.rows, vec![0, 1]);
+        assert_eq!(kernel.rows, vec![2, 3]);
+        assert_eq!(Section::User.entries(&text), 0..2);
+        assert_eq!(Section::Kernel.entries(&text), 2..4);
+        assert_eq!((Section::of(0x0040_0004), Section::of(0x8000_0180)), (Section::User, Section::Kernel));
+        // Every entry maps to the row that displays it, in its own section only.
+        assert_eq!(user.row_of_entry(1), Some(1));
+        assert_eq!(user.row_of_entry(2), None);
+        assert_eq!(kernel.row_of_entry(3), Some(1));
+        let p = program(text.clone(), vec![]);
+        assert_eq!(kernel.row_of_addr(&p, 0x8000_0184), Some(1));
+        assert_eq!(user.row_of_addr(&p, 0x8000_0184), None);
+        assert_eq!(user.row_of_addr(&p, 0x0040_0008), None);
+        // Only user words: no kernel rows.
+        let only_user = &text[..2];
+        assert!(RowModel::build(only_user, Section::Kernel, true).rows.is_empty());
+    }
+
+    #[test]
+    fn hidden_expansions_show_the_statement_row() {
+        let text = vec![
+            entry(0x0040_0000, 1),
+            pseudo(0x0040_0004, 2, 0, 3),
+            pseudo(0x0040_0008, 2, 1, 3),
+            pseudo(0x0040_000c, 2, 2, 3),
+            entry(0x0040_0010, 3),
+        ];
+        let p = program(text.clone(), vec![]);
+        let all = RowModel::build(&text, Section::User, true);
+        assert_eq!(all.rows, vec![0, 1, 2, 3, 4]);
+        assert_eq!(all.hidden_words(&text[1]), 0);
+        let folded = RowModel::build(&text, Section::User, false);
+        assert_eq!(folded.rows, vec![0, 1, 4]);
+        assert_eq!(folded.hidden_words(&text[1]), 2, "+2 on the first word");
+        assert_eq!(folded.hidden_words(&text[0]), 0);
+        // A hidden word (the PC, a selection) is shown on its statement's row.
+        assert_eq!(folded.row_of_addr(&p, 0x0040_000c), Some(1));
+        assert_eq!(folded.row_showing(&text, 2), Some(1));
+        assert_eq!(folded.row_of_addr(&p, 0x0040_0010), Some(2));
+        // Up/Down move between the rows shown.
+        assert_eq!(folded.adjacent(&p, Some(0x0040_0004), true), Some(0x0040_0010));
+        assert_eq!(folded.adjacent(&p, Some(0x0040_0008), true), Some(0x0040_0010));
+        assert_eq!(folded.adjacent(&p, Some(0x0040_0010), false), Some(0x0040_0004));
+        assert_eq!(folded.adjacent(&p, Some(0x0040_0000), false), None);
+        assert_eq!(folded.adjacent(&p, Some(0x0040_0010), true), None);
+        assert_eq!(folded.adjacent(&p, None, true), Some(0x0040_0000), "nothing selected: the first row");
+        assert_eq!(all.adjacent(&p, Some(0x0040_0004), true), Some(0x0040_0008));
     }
 
     #[test]
