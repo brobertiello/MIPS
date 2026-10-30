@@ -21,7 +21,7 @@ pub struct Hunk {
 }
 
 /// The changed-line hunks from `old` to `new`, in order.
-pub fn line_hunks<'a>(old: &'a str, new: &'a str) -> Vec<Hunk> {
+pub fn line_hunks(old: &str, new: &str) -> Vec<Hunk> {
     let a = split_lines(old);
     let b = split_lines(new);
     let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
@@ -36,17 +36,8 @@ pub fn line_hunks<'a>(old: &'a str, new: &'a str) -> Vec<Hunk> {
     }
     // Compare line numbers instead of strings.
     let mut ids: HashMap<&str, u32> = HashMap::new();
-    let mut intern = |lines: &[&'a str]| -> Vec<u32> {
-        lines
-            .iter()
-            .map(|s| {
-                let next = ids.len() as u32;
-                *ids.entry(s).or_insert(next)
-            })
-            .collect()
-    };
-    let xs = intern(a_mid);
-    let ys = intern(b_mid);
+    let xs = intern(&mut ids, a_mid);
+    let ys = intern(&mut ids, b_mid);
     let Some(matches) = myers(&xs, &ys, MAX_EDITS) else { return whole() };
     // The gaps between matched lines are the hunks.
     let mut hunks = Vec::new();
@@ -58,6 +49,17 @@ pub fn line_hunks<'a>(old: &'a str, new: &'a str) -> Vec<Hunk> {
         (i, j) = (mi + 1, mj + 1);
     }
     hunks
+}
+
+/// A number per distinct line (equal lines get equal numbers).
+fn intern<'s>(ids: &mut HashMap<&'s str, u32>, lines: &[&'s str]) -> Vec<u32> {
+    lines
+        .iter()
+        .map(|&s| {
+            let next = ids.len() as u32;
+            *ids.entry(s).or_insert(next)
+        })
+        .collect()
 }
 
 fn hunk(old: Range<usize>, new: Range<usize>) -> Hunk {

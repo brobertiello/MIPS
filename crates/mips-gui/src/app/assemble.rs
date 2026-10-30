@@ -91,8 +91,13 @@ impl MipsApp {
         self.shell.file_names = names.clone();
         self.shell.source_files = report.files.clone();
         self.shell.windows.include_viewer.reload();
-        // Editing an included file on disk makes this assembly out of date too.
-        self.doc.record_includes(report.files.iter().skip(1).filter_map(|f| f.path.clone()));
+        // Editing an included file on disk makes this assembly out of date
+        // too. A failed assembly that keeps the loaded build (D18) keeps
+        // watching that build's includes, so an include already seen to have
+        // changed on disk still marks the kept build out of date.
+        if program.is_some() || loaded_since.is_none() {
+            self.doc.record_includes(report.files.iter().skip(1).filter_map(|f| f.path.clone()));
+        }
         let outcome = match program {
             Some(program) => {
                 let summary = reports::assemble_success(&program, &name);

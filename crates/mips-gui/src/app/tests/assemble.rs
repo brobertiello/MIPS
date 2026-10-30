@@ -189,6 +189,62 @@ fn failed_assembly_keeps_the_loaded_build() {
     assert_eq!(h.app.doc.assembled_text, None);
 }
 
+/// D18 with an `.include` edited on disk: after the failed assembly the kept
+/// build is still out of date, so Run does not quietly run it as current.
+#[test]
+fn a_kept_build_stays_out_of_date_when_its_include_changed_on_disk() {
+    let dir = std::env::temp_dir().join(format!("mips-gui-kept-include-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lib = dir.join("lib.asm");
+    std::fs::write(&lib, "helper: jr $ra\n").unwrap();
+    let main = dir.join("main.asm");
+    let src = "        .include \"lib.asm\"\n        .text\nmain:   jal helper\n        li $v0, 10\n        syscall\n";
+    std::fs::write(&main, src).unwrap();
+    let mut h = Harness::with_source(src);
+    h.app.doc.path = Some(main);
+    h.act(Action::Assemble);
+    let program = h.app.machine.program.clone().expect("assembled");
+    assert!(!h.app.doc.needs_assemble());
+    // The include gets a typo on disk (with a later modification time).
+    let later = h.app.doc.includes[0].modified.unwrap() + std::time::Duration::from_secs(5);
+    std::fs::write(&lib, "helper: jrr $ra\n").unwrap();
+    std::fs::File::options().write(true).open(&lib).unwrap().set_modified(later).unwrap();
+    h.app.check_includes_now();
+    assert!(h.app.doc.needs_assemble());
+    h.act(Action::Assemble);
+    assert_eq!(h.app.doc.last_build.as_ref().unwrap().outcome, Outcome::Failed);
+    assert!(Arc::ptr_eq(h.app.machine.program.as_ref().unwrap(), &program), "the good build stays loaded");
+    assert!(h.app.doc.kept_build_at.is_some());
+    assert!(h.app.doc.needs_assemble(), "and stays out of date");
+    assert_eq!(h.app.doc.changed_includes(), vec![lib.clone()]);
+    // Fixed on disk: the next assembly loads it and is up to date.
+    std::fs::write(&lib, "helper: jr $ra\n").unwrap();
+    h.act(Action::Assemble);
+    assert_eq!(h.app.doc.kept_build_at, None);
+    assert!(!Arc::ptr_eq(h.app.machine.program.as_ref().unwrap(), &program));
+    assert!(!h.app.doc.needs_assemble());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// WA §6.1: with assembler warnings, the listing preselects the first warning's row.
+#[test]
+fn a_build_with_warnings_preselects_the_first_warning_row() {
+    let src = "        .text\nmain:   li $t0, 1\n        li $v0, 10\n        syscall 10\n";
+    let mut h = Harness::with_source(src);
+    let ctx = h.ctx.clone();
+    assert!(h.app.assemble(&ctx, true));
+    let program = h.app.machine.program.clone().expect("assembled");
+    assert_eq!(program.diagnostics.len(), 1, "{:?}", program.diagnostics);
+    let row = program.first_address_for_line(SourceLoc::new(0, 4)).unwrap();
+    assert_ne!(row, h.app.machine.cpu.pc);
+    assert_eq!(h.app.nav.text_addr, Some(row));
+    // Without warnings: the PC's row, as before.
+    let mut h = Harness::with_source(PROGRAM);
+    let ctx = h.ctx.clone();
+    assert!(h.app.assemble(&ctx, true));
+    assert_eq!(h.app.nav.text_addr, Some(h.app.machine.cpu.pc));
+}
+
 #[test]
 fn locating_a_missing_include_rewrites_it_as_one_undo_step() {
     let dir = std::env::temp_dir().join(format!("mips-gui-locate-{}", std::process::id()));
