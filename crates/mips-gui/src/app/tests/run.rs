@@ -739,7 +739,6 @@ fn f9_and_run_to_cursor_use_the_code_view_selection_in_run() {
 /// `toggle_breakpoint_here` (app/breakpoints.rs, not a RUN-MODEL file) to try `cursor_loc()`'s
 /// code-view selection in Run first: the cross-owner fixup listed in RUN-MODEL's report.
 #[test]
-#[ignore = "needs the app/breakpoints.rs fixup listed in the RUN-MODEL report (wave 3)"]
 fn f9_toggles_the_code_view_selection_in_run() {
     let mut h = Harness::with_source(PROGRAM);
     h.act(Action::Assemble);

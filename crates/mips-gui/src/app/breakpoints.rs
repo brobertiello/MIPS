@@ -103,6 +103,12 @@ impl MipsApp {
     /// front; else the cursor line while the Editor tab is in front; else the
     /// current instruction.
     pub(in crate::app) fn toggle_breakpoint_here(&mut self, ctx: &egui::Context) {
+        if self.workbench.stage == crate::workbench::Stage::Run
+            && let Some(loc) = self.panels.code_view.selected_loc()
+        {
+            self.toggle_breakpoint_at_line(ctx, loc);
+            return;
+        }
         let editor_line = self.workbench.is_active(Tab::Editor).then(|| self.cursor_loc()).flatten();
         let typing = ctx.memory(|m| m.has_focus(editor::text_id()));
         if typing && let Some(loc) = editor_line {
