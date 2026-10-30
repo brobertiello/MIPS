@@ -223,15 +223,25 @@ impl Builder<'_> {
         StatusItem { text: text.into(), tooltip: Some(self.history_tooltip()), click: None }
     }
 
+    /// Step-back history is off: the overlay says so, or the limit is 0 (SS §8.2
+    /// "`HISTORY OFF` if limit 0"), so the rows hold before the classifier
+    /// fills the overlay.
     fn history_off(&self) -> bool {
-        self.sit.overlays.history_off
+        self.sit.overlays.history_off || self.inputs.ui.history_limit == 0
+    }
+
+    /// The history is full (SS §8.2 "when len == limit"): the overlay, or the
+    /// counts themselves.
+    fn history_full(&self) -> bool {
+        let ui = self.inputs.ui;
+        self.sit.overlays.history_full || (ui.history_limit > 0 && ui.history_len >= ui.history_limit)
     }
 
     /// `HISTORY FULL` / `HISTORY OFF`, added to the paused rows when they hold.
     fn history_extra(&self) -> Option<StatusItem> {
         if self.history_off() {
             Some(self.history_item("HISTORY OFF"))
-        } else if self.sit.overlays.history_full {
+        } else if self.history_full() {
             Some(self.history_item("HISTORY FULL"))
         } else {
             None

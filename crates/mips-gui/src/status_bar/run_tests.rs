@@ -400,15 +400,15 @@ fn syscall_error_machine(config: MachineConfig) -> Machine {
 
 fn syscall_error_case() -> Case {
     let machine = syscall_error_machine(MachineConfig::default());
-    let step = machine.stats.instructions;
-    let mut fx = stopped(Stop::InvalidSyscall { pc: 0x0040_002c, service: 99 }, step, machine.cpu.pc);
+    assert_eq!(machine.stats.instructions, 12, "li, ten nops and the syscall");
+    // The board's run took 22 steps to get there; the line shows the situation's count.
+    let mut fx = stopped(Stop::InvalidSyscall { pc: 0x0040_002c, service: 99 }, 22, machine.cpu.pc);
     fx.machine = machine;
-    assert_eq!(step, 12, "li, ten nops and the syscall");
     case(
         "WbRunSyscallErr",
         fx,
         (Icon::Cross, "STOPPED · INVALID SYSCALL", StatusRole::Error),
-        &["PC 0x0040002c", "STEP 12", "$V0 = 99"],
+        &["PC 0x0040002c", "STEP 22", "$V0 = 99"],
         "BACK (F8) · FIX LINE 21 IN WRITE",
     )
 }
@@ -655,6 +655,26 @@ fn counts_and_variants_are_worded_per_case() {
         assert_eq!(line.items[2].text, format!("SYSCALL {service}"), "{req:?}");
         assert_eq!(line.right, text, "{req:?}");
     }
+}
+
+/// `HISTORY OFF` (limit 0) and `HISTORY FULL` (len == limit) follow the
+/// history counts themselves too, not only the classifier's overlays.
+#[test]
+fn history_items_follow_the_limit_and_length() {
+    let mut fx = Fx::new(Phase::Ready, LastStop::Loaded, 0, 0x0040_0000);
+    fx.ui.history_limit = 0;
+    assert_eq!(items(&fx), ["PC 0x00400000", "STEP 0", "HISTORY OFF"]);
+    let mut fx = paused(52, PC_68, LastStop::Step);
+    fx.ui.history_limit = 0;
+    assert_eq!(items(&fx), ["PC 0x00400068", "STEP 52", "HISTORY OFF"]);
+    let mut fx = paused(52, PC_68, LastStop::Step);
+    fx.ui.history_len = 50_000;
+    assert_eq!(items(&fx), ["PC 0x00400068", "STEP 52", "DELAY SLOTS OFF", "HISTORY FULL"]);
+    fx.ui.history_len = 49_999;
+    assert_eq!(items(&fx), ["PC 0x00400068", "STEP 52", "DELAY SLOTS OFF"], "one short of full");
+    let mut fx = paused(507, PC_68, LastStop::UserPause { during: None });
+    fx.ui.history_len = 50_000;
+    assert_eq!(items(&fx).last().map(String::as_str), Some("HISTORY FULL"));
 }
 
 #[test]
