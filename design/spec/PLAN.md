@@ -2788,6 +2788,21 @@ Packages report deviations from this plan (what, why, which contract) and cross-
 report and commit message, not in this file. The orchestrator keeps the list between waves; DOCS (wave 11) copies it
 here with the final state.
 
+### 9.1 Orchestrator rulings after waves 0–1 (binding for every later package)
+
+| # | Ruling |
+|---|---|
+| R1 | **Toolchain.** The installed toolchain is rustc/clippy/rustfmt **1.97.1**, not 1.95. The gate runs on 1.97.1. |
+| R2 | **C21 concrete parameters are frozen as CONTRACTS wrote them:** `after_stop(ctx, StopEvent)`, `after_assemble(ctx, AssembleOutcome)`, `handle_export_event(ctx, frame, ev)`, `export_as(ctx, frame, kind, Option<String>)`, `handle_breakpoint_event(ctx, ev)`, `set_breakpoint_enabled(ctx, addr, on)`, `run_again(ctx)`, `jump_to_latest(ctx)`, `rewind_to(ctx, step)`, `locate_include(ctx, loc)`, `capture_sources(&AsmReport)`, `show_windows(ctx, frame)`. The code in `crates/mips-gui/src/app/**` is the reference when the C21 table abbreviates. |
+| R3 | **Visibility.** `MipsApp::stage_inputs` and `restore_breakpoints` are `pub` (rule 10, D64), not `pub(in crate::app)`. Struct fields may stay private while only the parent module and its children read them. An owner makes a field `pub` once a module outside that subtree needs it. |
+| R4 | **C15 window show.** `IncludeViewer::show(&mut self, ctx, &mut WindowCtx) -> Vec<ViewerEvent>` like every window; the body is `IncludeViewer::draw(ctx, &ViewerCtx)`. `doc.last_build` is filled after every assembly, success or failure. |
+| R5 | **Export tests.** SCAFFOLD put the 4 export tests in `app/tests/files.rs` (owned by WA-MODEL). EXPORT (wave 8) may edit those 4 tests only. |
+| R6 | **Stubs to fill.** `wb::text::missing_glyphs` reports nothing until KIT fills it, so glyph tests check nothing before wave 2 merges. KIT makes it real. `ThemeId::from_visuals` detects Phosphor once TOKENS gives PHOSPHOR its own panel colour. `Scenario` and `audit()` are TOKENS / INTEGRATION. |
+| R7 | **Workbench delegation.** `docking.rs` still delegates Workbench → docking. WORKBENCH-BASE inverts it per C6 and updates its own transitional test `transitional_workbench_routes_through_one_dock`. |
+| R8 | **Log glyphs.** The `LegacyReset` note in `app/mod.rs` reads "View › Reset layout". SHELL makes it "View ▸ Reset layout" (SS §5.8) and paints the glyph via `wb::text::label_with_glyphs`. |
+| R9 | **Already visible after wave 1:** dock titles "Listing" and "Inspector", Edit ▸ Find / Replace, Settings ▸ Theme ▸ Phosphor (looks like Dark until TOKENS), View ▸ Stage, and 13 new tabs with one-line placeholders. File ▸ Export goes through the ExportSheet stub. |
+| R10 | **Known pre-existing issue.** At 1024 px wide, the editor toolbar's "Follow PC" overlaps the "37 lines" label. The POLISH packages fix it if the redesigned toolbar still shows it. |
+
 ---
 
 ## 10. Review resolution (PLAN-critique.md → revision 2)
