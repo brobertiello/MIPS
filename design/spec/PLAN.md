@@ -2849,6 +2849,23 @@ here with the final state.
 | R40 | **POLISH-KIT** aligns the kit with the boards: `dropdown_chip` uses the panel fill, an ink border and regular weight; chip text 11 px; painted ▲ and → sized as on the boards; popover Mini buttons regular weight; and it removes the `KNOWN_ELSEWHERE` entries that no longer match (W-EDITOR cur_bg, A-LISTING text segment, B-MEMORY changed values). |
 | R41 | **INTEGRATION**: the Step Over crumb counts one frame too few when stepping over a recursive call from inside the same recursion; `GoalInfo` records the call depth. |
 
+### 9.5 Orchestrator rulings after wave 5
+
+| # | Ruling |
+|---|---|
+| R42 | **NOTIFY deviations accepted:** the Error card's ✕ is `muted` (board and SS §9.2 win over WN §4.2); the timer bar is drawn on Undo cards only; Success and Warning action links use `accent`; restore cards live 10 s; cards are 426 px (rule 7). |
+| R43 | **Modals draw above toasts** (WN §4.2). **DIALOGS-A / DIALOGS-B** (wave 8) open their modals at an `egui::Order` above the toast layer; **INTEGRATION** (wave 9) checks every modal (Welcome, prompts, Settings) and adds a test. |
+| R44 | **INTEGRATION**: a sticky "Assembly failed" card is dismissed when a later assembly succeeds or another document becomes current. Also R29's leftover duplicate `note()` calls and the explicit `Ttl` on Layout reset are removed. |
+| R45 | **Full-app shots dismiss toasts before capturing** (via `notifier.toasts()` + `dismiss`), unless the shot is about toasts. New shots from wave 6 on do this; **POLISH-RUN** retakes `b_stack/*_full` and `b_cp0/exception`, **POLISH-WRITE** retakes `w_help/dock_card_*`. |
+| R46 | **WORKBENCH** (wave 7), `workbench/viewer.rs`: the tab badge mark has a space before it (`Stack ▲`, `CP0 ●`) and is drawn in ink on the active tab, in its tone on inactive tabs (RB §2.2). |
+| R47 | **W-CHROME** (wave 6): `code_area.rs` calls `hover::card(ui, &help, &diags, token_rect, pane_rect)` instead of `help_tooltip`, building the help with `help::help_for_line` so "on this line" appears; the include tabs host `include_body` with one `IncludeScroll` per tab. |
+| R48 | **NOTIFY follow-ups:** **BREAKPOINTS** (wave 8) pushes the Clear-breakpoints Undo card itself; **DIALOGS-B** (wave 8) builds the restore toasts with `.icon(...)` and the Dismiss action. |
+| R49 | **POLISH-KIT** (wave 10), in addition to R32 and R40: Alert/Off chip text colours as on the CP0 boards; a counter-clockwise `Icon::Undo` (↺) for the Undo disc; `wb::banner` shows the full text as a tooltip when it is cut with "…"; `tool_window` draws the boards' hard 8/8 px offset shadow (ink 22 %); the painted Play icon sized as on WbRunRunning. |
+| R50 | **POLISH-WRITE** (wave 10) may edit `panels/reference/index.rs`: equal-score prefix matches sort alphabetically (`l` → lb, lbu, lh, lui, lw …). It also fixes the hover card's one-frame stale placement (measure before placing). |
+| R51 | **POLISH-RUN** (wave 10): the handler crumb must not be elided by the header hint at 1440 px. |
+| R52 | No right-click in the frozen Shot API; context menus are covered by `ui_tests` (declined change). |
+| R53 | **SWEEP** (wave 11): `StackModel::frame_reads`, `Row::value`, `BinaryView::model` become private or `pub(crate)` if still unused outside their package. |
+
 ---
 
 ## 10. Review resolution (PLAN-critique.md → revision 2)
