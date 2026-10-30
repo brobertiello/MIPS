@@ -71,46 +71,46 @@ pub fn window_title(doc_title: &str) -> String {
 }
 
 /// Shell state that the panels never see.
-struct Shell {
-    runner: RunLoop,
-    commands: Vec<Command>,
+pub struct Shell {
+    pub runner: RunLoop,
+    pub commands: Vec<Command>,
     /// Every window's open flag and state.
-    windows: WindowsState,
+    pub windows: WindowsState,
     /// Suggested file name for an untitled example (used by Save As and titles).
-    example_name: Option<String>,
-    line_ending: LineEnding,
+    pub example_name: Option<String>,
+    pub line_ending: LineEnding,
     /// The user confirmed quitting; let the next close request through.
-    allow_close: bool,
+    pub allow_close: bool,
     /// The user chose "Don't save" when quitting: don't keep the draft.
-    discard_draft: bool,
-    style_key: Option<StyleKey>,
-    title: String,
-    note: Option<Note>,
+    pub discard_draft: bool,
+    pub style_key: Option<StyleKey>,
+    pub title: String,
+    pub note: Option<Note>,
     /// A halt was already written to the log.
-    halt_reported: bool,
+    pub halt_reported: bool,
     /// The machine was already known to be waiting for input (so it is announced once).
-    was_waiting: bool,
+    pub was_waiting: bool,
     /// Warned that the source changed since the last assemble (until the next assemble).
-    stale_warned: bool,
+    pub stale_warned: bool,
     /// Names of the source files of the last assembly (index = `SourceLoc::file`),
     /// so locations in `.include`d files can be named even when assembly failed.
-    file_names: Vec<String>,
+    pub file_names: Vec<String>,
     /// The source files of the last assembly, with their paths (index = `SourceLoc::file`).
-    source_files: Vec<SourceFile>,
+    pub source_files: Vec<SourceFile>,
     /// The breakpoints by source line, kept in step with `machine.breakpoints`
     /// while a program is loaded (and kept while none is, e.g. after a failed
     /// assembly), so they come back on the same lines.
-    bp_lines: Vec<SavedBreakpoint>,
+    pub bp_lines: Vec<SavedBreakpoint>,
     /// `machine.breakpoints` when `bp_lines` was last brought up to date.
-    bp_addrs: BTreeSet<u32>,
+    pub bp_addrs: BTreeSet<u32>,
     /// Breakpoint lines remembered for other files (persisted).
-    bp_store: BreakpointStore,
+    pub bp_store: BreakpointStore,
     /// Program arguments the loaded program received at its last load/reset.
-    loaded_args: Option<Vec<String>>,
+    pub loaded_args: Option<Vec<String>>,
     /// `egui` time of the last check of the `.include`d files on disk.
-    includes_checked_at: f64,
+    pub includes_checked_at: f64,
     /// The source file (index) the PC was in when execution last stopped.
-    last_stop_file: Option<u16>,
+    pub last_stop_file: Option<u16>,
 }
 
 impl Shell {
@@ -141,18 +141,19 @@ impl Shell {
     }
 }
 
-/// The application.
+/// The application. The fields are public so that tests and the shots
+/// harness (`crate::shots`) can set up state directly.
 pub struct MipsApp {
-    machine: Machine,
-    doc: Document,
-    settings: Settings,
-    log: MessageLog,
-    run: RunInfo,
-    nav: Nav,
-    actions: Vec<Action>,
-    dock: DockState<Tab>,
-    panels: Panels,
-    shell: Shell,
+    pub machine: Machine,
+    pub doc: Document,
+    pub settings: Settings,
+    pub log: MessageLog,
+    pub run: RunInfo,
+    pub nav: Nav,
+    pub actions: Vec<Action>,
+    pub dock: DockState<Tab>,
+    pub panels: Panels,
+    pub shell: Shell,
 }
 
 impl MipsApp {

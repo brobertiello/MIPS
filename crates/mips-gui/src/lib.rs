@@ -41,6 +41,8 @@ pub mod run_state;
 pub mod settings;
 pub mod settings_ui;
 pub mod shortcuts;
+#[cfg(test)]
+pub mod shots;
 pub mod statistics;
 pub mod status_bar;
 pub mod text_diff;
