@@ -283,8 +283,15 @@ impl RunView {
     }
 
     /// A breakpoint stop at `step`: one more tick (the oldest go past [`HIT_STEPS_CAP`]).
+    /// The ticks stay in step order, and a stop that is already there (the same
+    /// breakpoint reached again while Continue replays the recorded future)
+    /// adds nothing.
     pub fn record_hit(&mut self, step: u64, addr: u32) {
-        self.hit_steps.push((step, addr));
+        let at = self.hit_steps.partition_point(|&tick| tick <= (step, addr));
+        if at > 0 && self.hit_steps[at - 1] == (step, addr) {
+            return;
+        }
+        self.hit_steps.insert(at, (step, addr));
         let over = self.hit_steps.len().saturating_sub(HIT_STEPS_CAP);
         if over > 0 {
             self.hit_steps.drain(..over);
@@ -581,7 +588,7 @@ fn in_division_check(machine: &Machine, pc: u32) -> bool {
 
 // One test per row of the RC §2.2 table (board `WbRun state=…` → test):
 // `paused` → `row_paused_after_a_step_or_a_step_over`, `running`/`sleeping`/`stepover` →
-// `running_with_and_without_a_goal_or_a_sleep`, `breakpoint` → `row_breakpoint`, `exception`/`textstore` →
+// `running_with_and_without_a_goal_or_a_sleep` (and `row_sleeping_after_a_sleep_syscall`), `breakpoint` → `row_breakpoint`, `exception`/`textstore` →
 // `stopped_by_memory_faults`, `exited`/`exit2` → `finished_with_exit_and_exit2`, `rewound` → `row_rewound`,
 // `stress` → `row_stress_history_full`, `input` → `waiting_for_input_even_while_a_run_is_active`,
 // `paused6` → `row_paused6_user_pause`, `handler` → `row_handler`, `interrupt` → `row_interrupt`,
@@ -702,6 +709,22 @@ mod tests {
         assert_eq!(phase(&machine, &runner), Phase::Running { goal: Some(GoalKind::RunTo), sleeping: None });
         runner.stop();
         assert_eq!(phase(&machine, &runner), Phase::Paused);
+    }
+
+    /// `sleeping`: a run waiting out a real `sleep` syscall (32), driven by the run loop.
+    #[test]
+    fn row_sleeping_after_a_sleep_syscall() {
+        let mut machine = loaded("main: li $a0, 5000\nli $v0, 32\nsyscall\nli $v0, 10\nsyscall\n");
+        let t0 = Instant::now();
+        let mut runner = RunLoop::default();
+        runner.start(t0);
+        let tick = runner.tick(&mut machine, t0, 0, false, &mut std::collections::HashSet::new());
+        assert!(matches!(&tick, crate::run_loop::Tick::Ran(b) if b.outcome == RunOutcome::Sleep(5000)), "{tick:?}");
+        let sit = classify(&machine, &RunView::default(), &runner, t0);
+        let Phase::Running { goal: None, sleeping: Some(left) } = sit.phase else { panic!("{:?}", sit.phase) };
+        assert!(left >= Duration::from_secs(5), "{left:?} left of the 5 s sleep");
+        let later = classify(&machine, &RunView::default(), &runner, t0 + Duration::from_secs(60));
+        assert_eq!(later.phase, Phase::Running { goal: None, sleeping: None }, "the sleep is over");
     }
 
     #[test]
@@ -1084,6 +1107,16 @@ mod tests {
         }
         assert_eq!(view.hit_steps.len(), HIT_STEPS_CAP);
         assert_eq!(view.hit_steps[0].0, 6, "the oldest went first");
+        // The same stop again (Continue replaying the recorded future) adds no tick;
+        // another breakpoint reached inside the recorded future goes in step order.
+        view.record_hit(50, 0x0040_0000);
+        assert_eq!(view.hit_steps.len(), HIT_STEPS_CAP, "no duplicate tick");
+        view.record_hit(50, 0x0040_0010);
+        assert_eq!(view.hit_steps.len(), HIT_STEPS_CAP, "one more tick, the oldest went");
+        let at = view.hit_steps.iter().position(|&h| h == (50, 0x0040_0010)).expect("recorded");
+        assert_eq!(view.hit_steps[at - 1], (50, 0x0040_0000));
+        assert_eq!(view.hit_steps[at + 1], (51, 0x0040_0000));
+        assert!(view.hit_steps.windows(2).all(|w| w[0] < w[1]), "in step order");
         view.note_step(20_000);
         view.note_step(10);
         assert_eq!(view.newest_step, 20_000, "the newest step only grows");

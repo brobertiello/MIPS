@@ -332,7 +332,7 @@ impl MipsApp {
         if !self.machine.step_back() {
             self.note(ctx, NoteKind::Warning, "Nothing to undo.");
         } else if edit {
-            self.run_view.drop_future(self.machine.stats.instructions);
+            self.drop_future();
         }
         self.run_view.last = LastStop::StepBack;
         self.shell.runner.step_pending = false;
@@ -631,8 +631,10 @@ impl MipsApp {
             }
             budget -= 1;
             if edit {
-                // Replay cannot redo a debugger edit: the recorded future ends here.
+                // Replay cannot redo a debugger edit: the recorded future ends here
+                // (the seek itself goes on, so not `Self::drop_future`).
                 self.run_view.drop_future(m.stats.instructions);
+                self.shell.runner.track.halt_at_newest = m.is_halted();
             }
         }
         while m.stats.instructions < target && budget > 0 {
@@ -816,9 +818,11 @@ impl MipsApp {
     /// Keep the source text of every file of the assembled program for the
     /// Run views (RC §3.9): file 0 is the editor's text as assembled, and the
     /// `.include`d files are read from disk. A failed assembly leaves the
-    /// snapshot of the build that stays loaded.
+    /// snapshot of the build that stays loaded. Success is read from the
+    /// diagnostics, not `report.program`, so the caller may already have
+    /// taken the program out of the report.
     pub(in crate::app) fn capture_sources(&mut self, report: &AsmReport) {
-        if report.program.is_none() {
+        if report.diagnostics.iter().any(|d| d.is_error()) {
             return;
         }
         let mut sources: Vec<Option<Arc<str>>> = Vec::with_capacity(report.files.len().max(1));

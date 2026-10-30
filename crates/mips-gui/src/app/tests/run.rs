@@ -468,6 +468,40 @@ fn a_replay_reproduces_a_halt_that_executed_nothing() {
     h.act(Action::JumpToLatest);
     assert!(matches!(h.app.machine.status, Status::Halted(Halt::DroppedOff { .. })), "dropped off again");
     assert_eq!(h.app.machine.stats.instructions, 2);
+    // A bad `jr` (the fetch at 0 executes nothing) and a runtime error (the faulting
+    // instruction counts as a step) come back the same way, as the same Stop.
+    for src in ["main:   li $t0, 1\n        jr $ra\n", "main:   li $t0, 0x7fffffff\n        addi $t0, $t0, 1\n"] {
+        let mut h = Harness::with_source(src);
+        run_at_max(&mut h);
+        let (status, newest) = (h.app.machine.status.clone(), h.app.machine.stats.instructions);
+        assert!(matches!(status, Status::Halted(Halt::Error(_))), "{src}: {status:?}");
+        h.frame();
+        let stop = h.app.run_view.situation.phase.clone();
+        assert!(matches!(stop, Phase::Stopped(_)), "{stop:?}");
+        h.act(Action::RewindTo(0));
+        assert_eq!(h.app.machine.status, Status::Ready);
+        h.act(Action::JumpToLatest);
+        assert_eq!((&h.app.machine.status, h.app.machine.stats.instructions), (&status, newest), "{src}");
+        h.frame();
+        assert_eq!(h.app.run_view.situation.phase, stop, "{src}: the same stop again");
+    }
+}
+
+#[test]
+fn a_seek_stops_at_the_oldest_recorded_step() {
+    let mut h = Harness::with_source(FACT);
+    h.app.settings.machine.history_limit = 5;
+    h.act(Action::Assemble);
+    for _ in 0..12 {
+        h.act(Action::Step);
+    }
+    h.act(Action::RewindTo(0));
+    assert_eq!(h.app.machine.stats.instructions, 7, "Back keeps only the newest 5 steps");
+    assert_eq!(h.app.run_view.last, LastStop::Seek);
+    h.frame();
+    assert_eq!(h.app.run_view.situation.overlays.rewound, Some((7, 12)));
+    h.act(Action::JumpToLatest);
+    assert_eq!(h.app.machine.stats.instructions, 12);
 }
 
 #[test]
@@ -567,6 +601,13 @@ fn breakpoint_stops_leave_ticks_in_the_history() {
     // Back and seeks keep the ticks of the recorded future.
     h.act(Action::RewindTo(first - 1));
     assert_eq!(h.app.run_view.hit_steps.len(), 2);
+    // Continue replays that future and stops at the same breakpoint again: the
+    // breakpoint counts one more hit (D12), but its tick is already there.
+    h.act(Action::Run);
+    run_until_stopped(&mut h);
+    assert_eq!(h.app.run_view.last, LastStop::Breakpoint { addr: mul, hit: 3 });
+    assert_eq!(h.app.machine.stats.instructions, first);
+    assert_eq!(h.app.run_view.hit_steps, vec![(first, mul), (second, mul)], "no second tick at the same step");
     // A reset forgets them.
     h.act(Action::Reset);
     assert!(h.app.run_view.hit_steps.is_empty());
@@ -789,6 +830,24 @@ fn sources_are_captured_and_included_stops_stay_in_the_run_stage() {
     h.act(Action::NewFile);
     assert!(h.app.run_view.sources.files.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `capture_sources` reads success from the diagnostics, so it works whether or not the
+/// assemble path has already taken the program out of the report; a failed report keeps
+/// the snapshot of the build that stays loaded.
+#[test]
+fn capturing_sources_does_not_need_the_program_in_the_report() {
+    let mut h = Harness::with_source(PROGRAM);
+    let opts = h.app.asm_options();
+    let mut report = mips_core::assembler::assemble_report(PROGRAM, &opts);
+    assert!(report.program.take().is_some(), "assembled");
+    h.app.capture_sources(&report);
+    assert_eq!(h.app.run_view.sources.files.len(), 1);
+    assert_eq!(h.app.run_view.sources.files[0].as_deref(), Some(PROGRAM));
+    h.app.doc.text = "this is not assembly\n".into();
+    let failed = mips_core::assembler::assemble_report(&h.app.doc.text, &opts);
+    h.app.capture_sources(&failed);
+    assert_eq!(h.app.run_view.sources.files[0].as_deref(), Some(PROGRAM), "the kept build's text");
 }
 
 #[test]
