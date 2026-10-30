@@ -53,7 +53,7 @@ fn frame_range(sp: u32, fp: u32) -> Option<(u32, u32)> {
 }
 
 /// Draw the stack view.
-pub(super) fn show(panel: &mut MemoryPanel, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+pub fn show(panel: &mut MemoryPanel, ui: &mut egui::Ui, cx: &mut PanelCtx) {
     let fd = FrameData::new(ui, cx);
     let sp = fd.cpu.reg(SP);
     let fp = fd.cpu.reg(FP);

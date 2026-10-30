@@ -11,7 +11,7 @@ use mips_core::layout::{Segment, TEXT_BASE};
 
 /// A register (or flag) an instruction reads or writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RegRef {
+pub enum RegRef {
     /// General-purpose register `$0..$31`.
     Gpr(usize),
     /// FPU register used as a single-precision float.
@@ -30,7 +30,7 @@ pub(crate) enum RegRef {
 
 impl RegRef {
     /// Display name, e.g. `$t0`, `$f2`, `$f2/$f3`, `HI`, `FP flag 1`, `$12 (Status)`.
-    pub(crate) fn name(self, reg_names: bool) -> String {
+    pub fn name(self, reg_names: bool) -> String {
         match self {
             RegRef::Gpr(i) => gpr_display(i, reg_names),
             RegRef::Single(i) | RegRef::FprWord(i) => format!("$f{}", i & 31),
@@ -46,7 +46,7 @@ impl RegRef {
     }
 
     /// The register's current value as `(raw bits, readable form)`.
-    pub(crate) fn value(self, cpu: &CpuState) -> (String, String) {
+    pub fn value(self, cpu: &CpuState) -> (String, String) {
         match self {
             RegRef::Gpr(i) => int_parts(cpu.reg(i)),
             RegRef::Hi => int_parts(cpu.hi),
@@ -66,7 +66,7 @@ impl RegRef {
     }
 
     /// True for `$zero`, whose writes are discarded.
-    pub(crate) fn is_zero_register(self) -> bool {
+    pub fn is_zero_register(self) -> bool {
         self == RegRef::Gpr(0)
     }
 }
@@ -79,13 +79,13 @@ fn int_parts(v: u32) -> (String, String) {
 
 /// The registers an instruction reads and writes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Usage {
-    pub(crate) reads: Vec<RegRef>,
-    pub(crate) writes: Vec<RegRef>,
+pub struct Usage {
+    pub reads: Vec<RegRef>,
+    pub writes: Vec<RegRef>,
 }
 
 /// Which registers `instr` reads and writes (in operand order, without duplicates).
-pub(crate) fn usage(instr: &Instr) -> Usage {
+pub fn usage(instr: &Instr) -> Usage {
     use Op::*;
     use RegRef::{Double, Fcc, FprWord, Gpr, Hi, Lo, Single};
     let rs = Gpr(instr.rs());
@@ -168,24 +168,24 @@ fn dedup(regs: Vec<RegRef>) -> Vec<RegRef> {
 
 /// The memory access a load or store would make with the current registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct MemAccess {
+pub struct MemAccess {
     /// Base register number.
-    pub(crate) base: usize,
+    pub base: usize,
     /// Sign-extended 16-bit offset.
-    pub(crate) offset: i32,
+    pub offset: i32,
     /// Current value of the base register.
-    pub(crate) base_value: u32,
+    pub base_value: u32,
     /// Effective address: base + offset.
-    pub(crate) addr: u32,
+    pub addr: u32,
     /// Bytes transferred (8 for `ldc1`/`sdc1`).
-    pub(crate) size: u32,
+    pub size: u32,
     /// Required alignment (1 for the unaligned helpers `lwl`/`lwr`/`swl`/`swr`).
-    pub(crate) align: u32,
-    pub(crate) store: bool,
+    pub align: u32,
+    pub store: bool,
 }
 
 /// Compute the effective address of a load/store; `None` for other instructions.
-pub(crate) fn mem_access(instr: &Instr, cpu: &CpuState) -> Option<MemAccess> {
+pub fn mem_access(instr: &Instr, cpu: &CpuState) -> Option<MemAccess> {
     use Op::*;
     let op = instr.op;
     if !op.is_load() && !op.is_store() {
@@ -216,7 +216,7 @@ impl MemAccess {
     /// Why executing this access now would raise an exception, if it would.
     /// Mirrors the checks of the memory system: alignment, then the reserved
     /// region, then the read-only text segment.
-    pub(crate) fn problem(&self, allow_text_write: bool) -> Option<String> {
+    pub fn problem(&self, allow_text_write: bool) -> Option<String> {
         let (kind, exc) = if self.store { ("store", "AdES") } else { ("load", "AdEL") };
         if !self.addr.is_multiple_of(self.align) {
             return Some(format!(
@@ -246,7 +246,7 @@ impl MemAccess {
 /// The register value an integer load produces from the `raw` bits it reads
 /// (sign- or zero-extended as the instruction specifies); `None` for other
 /// instructions (including `lwl`/`lwr`, which merge bytes into the register).
-pub(crate) fn extend_loaded(op: Op, raw: u32) -> Option<u32> {
+pub fn extend_loaded(op: Op, raw: u32) -> Option<u32> {
     Some(match op {
         Op::Lb => raw as u8 as i8 as i32 as u32,
         Op::Lbu => raw & 0xff,
@@ -259,7 +259,7 @@ pub(crate) fn extend_loaded(op: Op, raw: u32) -> Option<u32> {
 
 /// Whether a load sign-extends (`Some(true)`), zero-extends (`Some(false)`)
 /// or does neither (`None`, full-width loads).
-pub(crate) fn load_extension(op: Op) -> Option<bool> {
+pub fn load_extension(op: Op) -> Option<bool> {
     match op {
         Op::Lb | Op::Lh => Some(true),
         Op::Lbu | Op::Lhu => Some(false),
@@ -268,7 +268,7 @@ pub(crate) fn load_extension(op: Op) -> Option<bool> {
 }
 
 /// `byte`, `halfword`, `word` or `doubleword`.
-pub(crate) fn size_name(size: u32) -> &'static str {
+pub fn size_name(size: u32) -> &'static str {
     match size {
         1 => "byte",
         2 => "halfword",
@@ -281,7 +281,7 @@ pub(crate) fn size_name(size: u32) -> &'static str {
 /// `(value, size in bytes)`; `None` for instructions that are not stores.
 /// `swl`/`swr` report the whole register: they write only part of it,
 /// depending on the address.
-pub(crate) fn store_data(instr: &Instr, cpu: &CpuState) -> Option<(u64, u32)> {
+pub fn store_data(instr: &Instr, cpu: &CpuState) -> Option<(u64, u32)> {
     use Op::*;
     let rt = u64::from(cpu.reg(instr.rt()));
     Some(match instr.op {
@@ -296,7 +296,7 @@ pub(crate) fn store_data(instr: &Instr, cpu: &CpuState) -> Option<(u64, u32)> {
 
 /// What kind of decision an instruction makes from the current state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CondKind {
+pub enum CondKind {
     /// Conditional branch: taken or not.
     Branch,
     /// Conditional move: moves or leaves the destination unchanged.
@@ -307,17 +307,17 @@ pub(crate) enum CondKind {
 
 /// A condition evaluated with the current registers.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Condition {
-    pub(crate) kind: CondKind,
+pub struct Condition {
+    pub kind: CondKind,
     /// The condition is true right now.
-    pub(crate) holds: bool,
+    pub holds: bool,
     /// The condition with the values substituted, e.g. `$t0 == $t1  (5 == 7)`.
-    pub(crate) text: String,
+    pub text: String,
 }
 
 /// Evaluate the condition of a branch, conditional move or trap with the
 /// current registers; `None` for unconditional instructions.
-pub(crate) fn condition(instr: &Instr, cpu: &CpuState, reg_names: bool) -> Option<Condition> {
+pub fn condition(instr: &Instr, cpu: &CpuState, reg_names: bool) -> Option<Condition> {
     use Op::*;
     let name = |i: usize| gpr_display(i, reg_names);
     let (rs, rt) = (instr.rs(), instr.rt());
@@ -376,18 +376,18 @@ pub(crate) fn condition(instr: &Instr, cpu: &CpuState, reg_names: bool) -> Optio
 
 /// Where a branch or jump sends execution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Flow {
+pub struct Flow {
     /// Target address (for a conditional branch: where it goes when taken).
-    pub(crate) target: u32,
+    pub target: u32,
     /// The register holding the target (`jr`/`jalr`).
-    pub(crate) target_reg: Option<usize>,
+    pub target_reg: Option<usize>,
     /// Return address written by linking instructions: `(register, address)`.
-    pub(crate) link: Option<(usize, u32)>,
+    pub link: Option<(usize, u32)>,
 }
 
 /// The control-flow effect of a branch or jump located at `pc`; `None` for
 /// other instructions.
-pub(crate) fn flow(instr: &Instr, pc: u32, cpu: &CpuState, delay_slots: bool) -> Option<Flow> {
+pub fn flow(instr: &Instr, pc: u32, cpu: &CpuState, delay_slots: bool) -> Option<Flow> {
     let (target, target_reg) = match instr.op {
         Op::Jr | Op::Jalr => (cpu.reg(instr.rs()), Some(instr.rs())),
         _ => (instr.static_target(pc)?, None),
@@ -401,7 +401,7 @@ pub(crate) fn flow(instr: &Instr, pc: u32, cpu: &CpuState, delay_slots: bool) ->
 
 /// Plain-language explanation of an encoding field name from
 /// [`mips_core::isa::field_layout`].
-pub(crate) fn field_help(name: &str) -> &'static str {
+pub fn field_help(name: &str) -> &'static str {
     match name {
         "op" => {
             "Opcode: the top 6 bits choose the instruction, or a group of instructions that the function field then narrows down."
@@ -456,7 +456,7 @@ fn preferred_color(name: &str) -> usize {
 
 /// Palette slot (index into `Palette::fields`) for each field: the field's
 /// usual colour unless an earlier field of this instruction already took it.
-pub(crate) fn field_color_indices(spans: &[FieldSpan]) -> Vec<usize> {
+pub fn field_color_indices(spans: &[FieldSpan]) -> Vec<usize> {
     const SLOTS: usize = 8;
     let mut used = [false; SLOTS];
     spans

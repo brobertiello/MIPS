@@ -8,7 +8,7 @@ use crate::settings::Settings;
 use eframe::egui::{self, Key, Modifiers, Pos2, Rect, vec2};
 use mips_core::{Machine, MachineConfig};
 
-pub(crate) struct Harness {
+pub struct Harness {
     pub ctx: egui::Context,
     pub machine: Machine,
     pub doc: Document,
@@ -67,12 +67,12 @@ impl Harness {
 }
 
 /// A key press event.
-pub(crate) fn key(key: Key, modifiers: Modifiers) -> egui::Event {
+pub fn key(key: Key, modifiers: Modifiers) -> egui::Event {
     egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
 }
 
 /// Move the pointer to `pos`, then press and release `button` there, one frame each.
-pub(crate) fn click(
+pub fn click(
     h: &mut Harness,
     pos: egui::Pos2,
     button: egui::PointerButton,

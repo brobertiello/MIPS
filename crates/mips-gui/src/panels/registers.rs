@@ -12,11 +12,11 @@
 //! `RunInfo::prev_cpu`) are highlighted. Double-click a value to edit it while
 //! the program is not running; hover anything for an explanation.
 
-pub(crate) mod edit;
-pub(crate) mod model;
+pub mod edit;
+pub mod model;
 #[cfg(test)]
-pub(crate) mod test_support;
-pub(crate) mod values;
+pub mod test_support;
+pub mod values;
 
 use super::memory::model::describe_pointer;
 use super::{Action, LogKind, PanelCtx, RefTarget};

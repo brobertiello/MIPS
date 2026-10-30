@@ -10,8 +10,8 @@
 //! a code label shows it in the Text Segment, clicking a data label shows it
 //! in the Memory panel, and double-clicking opens its definition.
 
-mod vars;
-mod view;
+pub mod vars;
+pub mod view;
 
 use self::vars::Variable;
 use self::view::{KindFilter, SortKey};

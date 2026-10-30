@@ -28,7 +28,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Font measurements for laying out monospace columns.
-pub(super) struct Metrics {
+pub struct Metrics {
     pub font: FontId,
     /// Width of one monospace character.
     pub cw: f32,
@@ -46,7 +46,7 @@ impl Metrics {
 }
 
 /// Everything the row painters need, captured once per frame.
-pub(super) struct FrameData<'a> {
+pub struct FrameData<'a> {
     pub pal: Palette,
     pub m: Metrics,
     pub fmt: NumFormat,
@@ -118,7 +118,7 @@ impl<'a> FrameData<'a> {
 }
 
 /// Result of drawing a virtual table.
-pub(super) struct TableOut {
+pub struct TableOut {
     /// First row under the header.
     pub top_row: usize,
     /// Rows that fit below the header.
@@ -133,7 +133,7 @@ pub(super) struct TableOut {
 /// get before a horizontal scroll bar appears; rows are stretched to fill
 /// wider panels (so the last column can use the extra space).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn virtual_table(
+pub fn virtual_table(
     ui: &mut egui::Ui,
     id_salt: &str,
     rows: usize,
@@ -179,14 +179,7 @@ pub(super) fn virtual_table(
 }
 
 /// Paint `text` inside `cell`, left- or right-aligned, clipped to the cell.
-pub(super) fn paint_cell_text(
-    painter: &egui::Painter,
-    cell: Rect,
-    text: &str,
-    font: &FontId,
-    color: Color32,
-    right: bool,
-) {
+pub fn paint_cell_text(painter: &egui::Painter, cell: Rect, text: &str, font: &FontId, color: Color32, right: bool) {
     let painter = painter.with_clip_rect(cell.intersect(painter.clip_rect()));
     let (pos, align) = if right {
         (pos2(cell.right(), cell.center().y), Align2::RIGHT_CENTER)
@@ -197,7 +190,7 @@ pub(super) fn paint_cell_text(
 }
 
 /// Paint coloured text runs left to right from `pos`, clipped to `clip`.
-pub(super) fn paint_runs(
+pub fn paint_runs(
     painter: &egui::Painter,
     clip: Rect,
     mut pos: Pos2,
@@ -213,7 +206,7 @@ pub(super) fn paint_runs(
 }
 
 /// Small triangle in the top-left corner of a cell: "a label starts here".
-pub(super) fn paint_label_mark(painter: &egui::Painter, cell: Rect, color: Color32) {
+pub fn paint_label_mark(painter: &egui::Painter, cell: Rect, color: Color32) {
     let s = (cell.height() * 0.35).clamp(4.0, 8.0);
     let p = cell.left_top();
     painter.add(egui::Shape::convex_polygon(vec![p, p + vec2(s, 0.0), p + vec2(0.0, s)], color, Stroke::NONE));
@@ -270,7 +263,7 @@ fn sub_rect(row: Rect, (x, w): (f32, f32)) -> Rect {
 }
 
 /// Draw the word or byte view.
-pub(super) fn show(panel: &mut MemoryPanel, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+pub fn show(panel: &mut MemoryPanel, ui: &mut egui::Ui, cx: &mut PanelCtx) {
     let fd = FrameData::new(ui, cx);
     let mode = panel.mode;
     let cols = grid_cols(mode, fd.fmt, fd.double, fd.m.cw);
@@ -437,7 +430,7 @@ fn paint_pointer_outlines(painter: &egui::Painter, fd: &FrameData, cell: Rect, s
 /// Draw one word cell (word and stack views). `extra` lines are added to its
 /// tooltip. Returns where to put the editor if this word is being edited.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn draw_word_cell(
+pub fn draw_word_cell(
     panel: &mut MemoryPanel,
     ui: &mut egui::Ui,
     cx: &mut PanelCtx,
@@ -665,14 +658,7 @@ fn draw_byte_cell(
 }
 
 /// Context menu of a word cell (word and stack views).
-pub(super) fn word_menu(
-    panel: &mut MemoryPanel,
-    ui: &mut egui::Ui,
-    cx: &mut PanelCtx,
-    fd: &FrameData,
-    addr: u32,
-    value: u32,
-) {
+pub fn word_menu(panel: &mut MemoryPanel, ui: &mut egui::Ui, cx: &mut PanelCtx, fd: &FrameData, addr: u32, value: u32) {
     if ui
         .add_enabled(fd.editable, egui::Button::new("Edit word"))
         .on_disabled_hover_text("Pause the program to edit memory.")
@@ -724,7 +710,7 @@ fn as_instruction(fd: &FrameData, addr: u32, word: u32) -> Option<String> {
 }
 
 /// Tooltip for a memory word: every format, bytes, instruction, pointer, markers.
-pub(super) fn word_tooltip(
+pub fn word_tooltip(
     ui: &mut egui::Ui,
     fd: &FrameData,
     addr: u32,

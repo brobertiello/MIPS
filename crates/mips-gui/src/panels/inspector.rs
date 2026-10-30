@@ -9,10 +9,10 @@
 //! and a number converter shows any value in every representation
 //! (two's complement, hex, binary, characters, IEEE-754 single and double).
 
-mod analysis;
-mod converter;
-mod fields;
-mod playground;
+pub mod analysis;
+pub mod converter;
+pub mod fields;
+pub mod playground;
 
 use self::analysis::{CondKind, Condition, MemAccess, RegRef};
 use super::text_segment::{empty_state, model};
@@ -133,7 +133,7 @@ impl InspectorPanel {
 
     /// Whether the panel shows the instruction at the PC (not a pinned one).
     #[cfg(test)]
-    pub(crate) fn follows_pc(&self) -> bool {
+    pub fn follows_pc(&self) -> bool {
         self.follow_pc
     }
 

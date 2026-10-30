@@ -11,7 +11,7 @@ use std::hash::Hash;
 
 /// The bit-field diagram followed by the field table for `instr`.
 /// `id_salt` must be unique among encoding views shown in the same panel.
-pub(crate) fn encoding_view(ui: &mut egui::Ui, instr: &Instr, pal: &Palette, id_salt: impl Hash + Debug) {
+pub fn encoding_view(ui: &mut egui::Ui, instr: &Instr, pal: &Palette, id_salt: impl Hash + Debug) {
     let spans = field_layout(instr);
     let colors: Vec<Color32> =
         field_color_indices(&spans).into_iter().map(|i| pal.fields[i % pal.fields.len()]).collect();

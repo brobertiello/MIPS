@@ -19,7 +19,7 @@ const SCRATCH_LABEL: &str = "main";
 /// Parse a machine word typed by the user: hexadecimal with or without `0x`
 /// (`0x012a4020`, `012A4020`), `0b`-prefixed binary, or exactly 32 binary
 /// digits. Spaces and underscores between digits are ignored.
-pub(crate) fn parse_word(input: &str) -> Result<u32, String> {
+pub fn parse_word(input: &str) -> Result<u32, String> {
     let cleaned: String = input.chars().filter(|c| !c.is_whitespace() && *c != '_').collect();
     if cleaned.is_empty() {
         return Err("Type a 32-bit machine word in hexadecimal, for example 0x012a4020.".to_string());
@@ -68,7 +68,7 @@ fn leading_labels(line: &str) -> Vec<&str> {
 /// Wrap one line of assembly into a scratch program: `.text` on line 1 and
 /// `main: <line>` on line 2 (no `main:` prefix if the line defines `main`
 /// itself). Returns the source and how many columns the prefix added.
-pub(crate) fn wrap_line(line: &str) -> (String, u32) {
+pub fn wrap_line(line: &str) -> (String, u32) {
     let prefix =
         if leading_labels(line).contains(&SCRATCH_LABEL) { String::new() } else { format!("{SCRATCH_LABEL}: ") };
     (format!(".text\n{prefix}{line}\n"), prefix.len() as u32)
@@ -76,7 +76,7 @@ pub(crate) fn wrap_line(line: &str) -> (String, u32) {
 
 /// A diagnostic for the typed line, with the column adjusted for the prefix
 /// [`wrap_line`] added.
-pub(crate) fn describe_diagnostic(d: &Diagnostic, prefix_len: u32) -> String {
+pub fn describe_diagnostic(d: &Diagnostic, prefix_len: u32) -> String {
     match d.column {
         Some(col) if d.loc.line == 2 && col > prefix_len => format!("column {}: {}", col - prefix_len, d.message),
         _ => d.message.clone(),
@@ -84,7 +84,7 @@ pub(crate) fn describe_diagnostic(d: &Diagnostic, prefix_len: u32) -> String {
 }
 
 /// Result of assembling the typed line.
-pub(crate) enum AsmOutcome {
+pub enum AsmOutcome {
     /// Nothing typed.
     Empty,
     /// Assembled; the scratch program holds the words.
@@ -94,7 +94,7 @@ pub(crate) enum AsmOutcome {
 }
 
 /// Assemble one line with the given assembler options.
-pub(crate) fn assemble_line(line: &str, allow_pseudo: bool, delay_slots: bool) -> AsmOutcome {
+pub fn assemble_line(line: &str, allow_pseudo: bool, delay_slots: bool) -> AsmOutcome {
     let line = line.lines().next().unwrap_or("").trim_end();
     if line.trim().is_empty() {
         return AsmOutcome::Empty;
@@ -120,7 +120,7 @@ struct AsmKey {
 }
 
 /// State of the playground.
-pub(crate) struct Playground {
+pub struct Playground {
     hex_input: String,
     addr_input: String,
     asm_input: String,
@@ -139,7 +139,7 @@ impl Default for Playground {
 }
 
 impl Playground {
-    pub(crate) fn ui(&mut self, ui: &mut egui::Ui, settings: &Settings, pal: &Palette) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, settings: &Settings, pal: &Palette) {
         self.decode_section(ui, settings, pal);
         ui.add_space(8.0);
         ui.separator();

@@ -64,6 +64,12 @@ pub fn sample_program() -> Program {
     }
 }
 
+impl Default for Harness {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Harness {
     /// A machine with [`sample_program`] in memory, some registers set and
     /// some writes recorded, so that every highlight path is exercised.

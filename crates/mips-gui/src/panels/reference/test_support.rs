@@ -25,6 +25,12 @@ pub struct Harness {
     frame: u32,
 }
 
+impl Default for Harness {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Harness {
     /// Default state: an idle machine, default settings, a 1000×700 screen.
     pub fn new() -> Self {

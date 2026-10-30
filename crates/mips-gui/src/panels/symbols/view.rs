@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 
 /// Column the table is sorted by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SortKey {
+pub enum SortKey {
     Name,
     Address,
     /// What the label names: code, or the directive that declared the data.
@@ -20,11 +20,11 @@ impl SortKey {
     /// Type and Segment, cannot be sorted). The table lays its columns out
     /// in `symbols::COLUMNS`.
     #[cfg(test)]
-    pub(crate) const ALL: [SortKey; 6] =
+    pub const ALL: [SortKey; 6] =
         [SortKey::Name, SortKey::Address, SortKey::Type, SortKey::Segment, SortKey::Global, SortKey::Line];
 
     /// Column title.
-    pub(crate) fn title(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
             SortKey::Name => "Name",
             SortKey::Address => "Address",
@@ -36,7 +36,7 @@ impl SortKey {
     }
 
     /// What the column shows.
-    pub(crate) fn tooltip(self) -> &'static str {
+    pub fn tooltip(self) -> &'static str {
         match self {
             SortKey::Name => "The label's name, as written before the colon.",
             SortKey::Address => "The address the label stands for.",
@@ -52,7 +52,7 @@ impl SortKey {
 
 /// Which labels to list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum KindFilter {
+pub enum KindFilter {
     All,
     /// Labels in `.text` / `.ktext`.
     Code,
@@ -61,9 +61,9 @@ pub(crate) enum KindFilter {
 }
 
 impl KindFilter {
-    pub(crate) const ALL: [KindFilter; 3] = [KindFilter::All, KindFilter::Code, KindFilter::Data];
+    pub const ALL: [KindFilter; 3] = [KindFilter::All, KindFilter::Code, KindFilter::Data];
 
-    pub(crate) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             KindFilter::All => "All labels",
             KindFilter::Code => "Code labels",
@@ -71,7 +71,7 @@ impl KindFilter {
         }
     }
 
-    pub(crate) fn accepts(self, sym: &Symbol) -> bool {
+    pub fn accepts(self, sym: &Symbol) -> bool {
         match self {
             KindFilter::All => true,
             KindFilter::Code => is_code(sym),
@@ -81,13 +81,13 @@ impl KindFilter {
 }
 
 /// The label names an instruction address (in `.text` or `.ktext`).
-pub(crate) fn is_code(sym: &Symbol) -> bool {
+pub fn is_code(sym: &Symbol) -> bool {
     sym.segment().is_code()
 }
 
 /// Whether `sym` matches the filter text: a case-insensitive part of its
 /// name, or (when the text starts with `0x`) part of its hexadecimal address.
-pub(crate) fn matches_query(sym: &Symbol, query: &str) -> bool {
+pub fn matches_query(sym: &Symbol, query: &str) -> bool {
     let q = query.trim().to_ascii_lowercase();
     if q.is_empty() || sym.name.to_ascii_lowercase().contains(&q) {
         return true;
@@ -116,7 +116,7 @@ fn matches_type(type_text: &str, query: &str) -> bool {
 /// `types[i]` is the Type column text of symbol `i` (missing entries count
 /// as empty). Ties are broken by name and then address so the order is
 /// stable. `Global` ascending lists `.globl` labels first.
-pub(crate) fn build_view(
+pub fn build_view(
     symbols: &[Symbol],
     types: &[String],
     query: &str,
@@ -150,7 +150,7 @@ pub(crate) fn build_view(
 /// The bytes as readable text if they start with a printable string
 /// (stopping at a NUL byte): `Hello\n` → `"Hello\n"`. At most `max_chars`
 /// characters are shown, followed by `…` when there is more.
-pub(crate) fn text_preview(bytes: &[u8], max_chars: usize) -> Option<String> {
+pub fn text_preview(bytes: &[u8], max_chars: usize) -> Option<String> {
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     let text = &bytes[..end];
     if text.is_empty() || !text.iter().all(|&b| (0x20..0x7f).contains(&b) || matches!(b, b'\n' | b'\t' | b'\r')) {

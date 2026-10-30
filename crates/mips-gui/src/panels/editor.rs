@@ -11,14 +11,14 @@
 //! so it stays put while scrolling sideways; line tints and search highlights
 //! are painted *behind* the text through a reserved shape slot.
 
-mod help;
-mod highlight;
-mod ops;
-mod search;
+pub mod help;
+pub mod highlight;
+pub mod ops;
+pub mod search;
 #[cfg(test)]
-pub(crate) mod test_harness;
+pub mod test_harness;
 #[cfg(test)]
-mod ui_tests;
+pub mod ui_tests;
 
 use super::{Action, PanelCtx, RefTarget};
 use crate::document::Document;
@@ -189,7 +189,7 @@ const LOCKED_HINT: &str = "Editing is locked while the program runs. Pause (F6) 
 
 /// `Id` of the code `TextEdit` (its caret and undo state live under it).
 /// The find / replace / go-to fields are separate widgets with their own ids.
-pub(crate) fn text_id() -> egui::Id {
+pub fn text_id() -> egui::Id {
     egui::Id::new("mips_editor_text")
 }
 

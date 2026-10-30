@@ -12,9 +12,9 @@
 //! This is a timing visualisation of instructions that already executed; the
 //! simulator itself runs one whole instruction per step.
 
-mod details;
-mod diagram;
-mod text;
+pub mod details;
+pub mod diagram;
+pub mod text;
 
 use super::{Action, PanelCtx};
 use crate::settings::PipelineSettings;

@@ -30,7 +30,7 @@ fn sym(name: &str, addr: u32, global: bool, line: u32) -> Symbol {
 /// A program exercising every kind of row: real and pseudo instructions, a
 /// multi-word expansion, loads/stores, branches, jumps, FP, a syscall, an
 /// invalid `.word`, and a kernel handler.
-pub(crate) fn sample_program() -> Program {
+pub fn sample_program() -> Program {
     let t = |i: u32| TEXT_BASE + 4 * i;
     let f = Fields::default;
     let words: Vec<TextEntry> = vec![
@@ -72,7 +72,7 @@ pub(crate) fn sample_program() -> Program {
 }
 
 /// A machine with `program` copied into memory and ready to run at its first word.
-pub(crate) fn loaded_machine(program: Program) -> Machine {
+pub fn loaded_machine(program: Program) -> Machine {
     let mut machine = Machine::new(MachineConfig::default());
     for e in &program.text {
         machine.mem.load_image(e.addr, &e.word.to_le_bytes());
@@ -88,15 +88,15 @@ pub(crate) fn loaded_machine(program: Program) -> Machine {
 }
 
 /// Everything a panel needs, plus a headless egui context to draw it in.
-pub(crate) struct Harness {
-    pub(crate) ctx: egui::Context,
-    pub(crate) machine: Machine,
-    pub(crate) doc: Document,
-    pub(crate) settings: Settings,
-    pub(crate) log: MessageLog,
-    pub(crate) run: RunInfo,
-    pub(crate) nav: Nav,
-    pub(crate) actions: Vec<Action>,
+pub struct Harness {
+    pub ctx: egui::Context,
+    pub machine: Machine,
+    pub doc: Document,
+    pub settings: Settings,
+    pub log: MessageLog,
+    pub run: RunInfo,
+    pub nav: Nav,
+    pub actions: Vec<Action>,
     /// Size of the simulated window, in points.
     screen: egui::Vec2,
     /// Simulated time, advanced one 60 Hz frame per drawn frame.
@@ -104,11 +104,11 @@ pub(crate) struct Harness {
     /// Every text painted in the last frame with its screen rectangle.
     texts: Vec<(String, egui::Rect)>,
     /// Every run of text painted in the last frame with the colour it was painted in.
-    pub(crate) colored: Vec<(String, egui::Color32)>,
+    pub colored: Vec<(String, egui::Color32)>,
 }
 
 impl Harness {
-    pub(crate) fn new(machine: Machine) -> Self {
+    pub fn new(machine: Machine) -> Self {
         Self {
             ctx: egui::Context::default(),
             machine,
@@ -127,14 +127,14 @@ impl Harness {
 
     /// Use a `width` × `height` window instead of the default 1000×700
     /// (only text inside the window is painted, so long views need a tall one).
-    pub(crate) fn with_screen_size(mut self, width: f32, height: f32) -> Self {
+    pub fn with_screen_size(mut self, width: f32, height: f32) -> Self {
         self.screen = vec2(width, height);
         self
     }
 
     /// Draw `frames` frames of the window, calling `draw` in each.
     /// Returns all text painted in the last frame, one galley per line.
-    pub(crate) fn frames(&mut self, frames: usize, mut draw: impl FnMut(&mut egui::Ui, &mut PanelCtx)) -> String {
+    pub fn frames(&mut self, frames: usize, mut draw: impl FnMut(&mut egui::Ui, &mut PanelCtx)) -> String {
         for _ in 0..frames {
             self.frame(Vec::new(), &mut draw);
         }
@@ -143,12 +143,7 @@ impl Harness {
 
     /// Click (or double-click) the centre of the first painted text that
     /// contains `needle`, drawing the frames the click takes.
-    pub(crate) fn click_text(
-        &mut self,
-        needle: &str,
-        double: bool,
-        mut draw: impl FnMut(&mut egui::Ui, &mut PanelCtx),
-    ) {
+    pub fn click_text(&mut self, needle: &str, double: bool, mut draw: impl FnMut(&mut egui::Ui, &mut PanelCtx)) {
         let rect = self
             .texts
             .iter()
@@ -159,12 +154,7 @@ impl Harness {
     }
 
     /// Click (or double-click) at `pos`.
-    pub(crate) fn click_at(
-        &mut self,
-        pos: egui::Pos2,
-        double: bool,
-        mut draw: impl FnMut(&mut egui::Ui, &mut PanelCtx),
-    ) {
+    pub fn click_at(&mut self, pos: egui::Pos2, double: bool, mut draw: impl FnMut(&mut egui::Ui, &mut PanelCtx)) {
         let button = |pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -183,12 +173,7 @@ impl Harness {
     }
 
     /// Press and release `key` with the pointer at `pos`.
-    pub(crate) fn press_key(
-        &mut self,
-        key: egui::Key,
-        pos: egui::Pos2,
-        mut draw: impl FnMut(&mut egui::Ui, &mut PanelCtx),
-    ) {
+    pub fn press_key(&mut self, key: egui::Key, pos: egui::Pos2, mut draw: impl FnMut(&mut egui::Ui, &mut PanelCtx)) {
         let key_event = |pressed| egui::Event::Key {
             key,
             physical_key: None,
@@ -202,12 +187,12 @@ impl Harness {
     }
 
     /// The screen rectangle of the first painted text containing `needle`.
-    pub(crate) fn text_rect(&self, needle: &str) -> Option<egui::Rect> {
+    pub fn text_rect(&self, needle: &str) -> Option<egui::Rect> {
         self.texts.iter().find(|(t, _)| t.contains(needle)).map(|(_, r)| *r)
     }
 
     /// The screen rectangle of the first painted text that is exactly `text`.
-    pub(crate) fn exact_text_rect(&self, text: &str) -> Option<egui::Rect> {
+    pub fn exact_text_rect(&self, text: &str) -> Option<egui::Rect> {
         self.texts.iter().find(|(t, _)| t == text).map(|(_, r)| *r)
     }
 

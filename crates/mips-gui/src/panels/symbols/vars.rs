@@ -17,7 +17,7 @@ const MAX_MERGED: usize = 4096;
 
 /// What a data label names.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Variable {
+pub struct Variable {
     pub kind: DataKind,
     pub addr: u32,
     /// Bytes covered: the labelled declaration plus the unlabelled ones of the
@@ -29,11 +29,11 @@ pub(crate) struct Variable {
 
 impl Variable {
     /// Number of elements (characters for strings, bytes for `.space`).
-    pub(crate) fn count(&self) -> u32 {
+    pub fn count(&self) -> u32 {
         self.size / self.kind.element_size()
     }
 
-    pub(crate) fn end(&self) -> u32 {
+    pub fn end(&self) -> u32 {
         self.addr.wrapping_add(self.size)
     }
 
@@ -43,7 +43,7 @@ impl Variable {
     }
 
     /// `.word ×3`, `.asciiz`, `.space 32`, `.double`.
-    pub(crate) fn type_text(&self) -> String {
+    pub fn type_text(&self) -> String {
         let d = self.kind.directive();
         match self.kind {
             DataKind::Ascii | DataKind::Asciiz => d.to_string(),
@@ -54,7 +54,7 @@ impl Variable {
     }
 
     /// One sentence describing the declaration, for tooltips.
-    pub(crate) fn description(&self) -> String {
+    pub fn description(&self) -> String {
         let decls = if self.decls > 1 { format!(" (over {} directive lines)", self.decls) } else { String::new() };
         let n = self.count();
         let what = match self.kind {
@@ -83,7 +83,7 @@ fn continues(prev: DataKind, next: DataKind) -> bool {
 }
 
 /// The variable `sym` names, if it labels a data declaration.
-pub(crate) fn variable_for(program: &Program, sym: &Symbol) -> Option<Variable> {
+pub fn variable_for(program: &Program, sym: &Symbol) -> Option<Variable> {
     if sym.segment().is_code() {
         return None;
     }
@@ -111,13 +111,13 @@ pub(crate) fn variable_for(program: &Program, sym: &Symbol) -> Option<Variable> 
 }
 
 /// For every symbol (same order as `program.symbols`), the variable it names.
-pub(crate) fn variables(program: &Program) -> Vec<Option<Variable>> {
+pub fn variables(program: &Program) -> Vec<Option<Variable>> {
     program.symbols.iter().map(|s| variable_for(program, s)).collect()
 }
 
 /// One element of a variable, as shown in its tooltip.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Element {
+pub struct Element {
     pub addr: u32,
     pub size: u32,
     /// Readable value, e.g. `-7`, `1.5`, `"Hi"`.
@@ -127,7 +127,7 @@ pub(crate) struct Element {
 }
 
 /// Reads one byte of memory without side effects.
-pub(crate) type Peek<'a> = &'a dyn Fn(u32) -> u8;
+pub type Peek<'a> = &'a dyn Fn(u32) -> u8;
 
 fn read_le(peek: Peek, addr: u32, n: u32) -> u64 {
     (0..n).rev().fold(0u64, |acc, i| (acc << 8) | u64::from(peek(addr.wrapping_add(i))))
@@ -159,7 +159,7 @@ fn push_escaped(out: &mut String, b: u8) {
 }
 
 /// `"text"` with escapes, of at most `max_chars` characters (then `…`).
-pub(crate) fn quoted(bytes: &[u8], max_chars: usize) -> String {
+pub fn quoted(bytes: &[u8], max_chars: usize) -> String {
     let mut out = String::from("\"");
     for (i, &b) in bytes.iter().enumerate() {
         if i == max_chars {
@@ -235,7 +235,7 @@ fn element_text(kind: DataKind, addr: u32, peek: Peek, symbols: &[Symbol], singl
 
 /// The current value of `v`, readable and short (at most about `max_chars`
 /// characters): `42`, `[3, 1, 2]`, `[1, 2, … 98 more]`, `"Hello\n"`, `0.1`.
-pub(crate) fn summary(v: &Variable, peek: Peek, symbols: &[Symbol], max_chars: usize) -> String {
+pub fn summary(v: &Variable, peek: Peek, symbols: &[Symbol], max_chars: usize) -> String {
     let max_chars = max_chars.max(8);
     let bytes = |n: u32| -> Vec<u8> { (0..n).map(|i| peek(v.addr.wrapping_add(i))).collect() };
     match v.kind {
@@ -307,7 +307,7 @@ fn list(n: u32, max_chars: usize, item: impl Fn(u32) -> String) -> String {
 
 /// Every element of `v` (at most `limit`), for the tooltip's full listing.
 /// Strings are one element per string.
-pub(crate) fn elements(v: &Variable, peek: Peek, symbols: &[Symbol], limit: usize) -> Vec<Element> {
+pub fn elements(v: &Variable, peek: Peek, symbols: &[Symbol], limit: usize) -> Vec<Element> {
     let hex_of = |addr: u32, n: u32| format!("0x{:0width$x}", read_le(peek, addr, n), width = 2 * n as usize);
     let kind = match v.kind {
         DataKind::Space | DataKind::Extern => match space_view(v, peek) {
@@ -357,7 +357,7 @@ pub(crate) fn elements(v: &Variable, peek: Peek, symbols: &[Symbol], limit: usiz
 }
 
 /// Number of elements [`elements`] would list without a limit.
-pub(crate) fn element_count(v: &Variable, peek: Peek) -> usize {
+pub fn element_count(v: &Variable, peek: Peek) -> usize {
     match v.kind {
         DataKind::Asciiz => {
             let all: Vec<u8> = (0..v.size.min(1 << 16)).map(|i| peek(v.addr.wrapping_add(i))).collect();
@@ -375,7 +375,7 @@ pub(crate) fn element_count(v: &Variable, peek: Peek) -> usize {
 
 /// Whether any byte of `[addr, addr + size)` satisfies `written`. Cheap for
 /// big areas: checks whichever is smaller, the area or the written set.
-pub(crate) fn any_written(addr: u32, size: u32, written: &HashSet<u32>) -> bool {
+pub fn any_written(addr: u32, size: u32, written: &HashSet<u32>) -> bool {
     if (size as usize) <= written.len() {
         (0..size).any(|i| written.contains(&addr.wrapping_add(i)))
     } else {

@@ -15,7 +15,7 @@ use std::ops::Range;
 
 /// A code section of the text table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Section {
+pub enum Section {
     /// User code assembled after `.text` (addresses below `0x80000000`).
     User,
     /// Kernel code assembled after `.ktext` (exception handler and friends).
@@ -24,7 +24,7 @@ pub(crate) enum Section {
 
 impl Section {
     /// The directive that introduces this section.
-    pub(crate) fn directive(self) -> &'static str {
+    pub fn directive(self) -> &'static str {
         match self {
             Section::User => ".text",
             Section::Kernel => ".ktext",
@@ -32,7 +32,7 @@ impl Section {
     }
 
     /// Short plain-language description of the section.
-    pub(crate) fn description(self) -> &'static str {
+    pub fn description(self) -> &'static str {
         match self {
             Section::User => "user code",
             Section::Kernel => "kernel code (exception handler)",
@@ -42,7 +42,7 @@ impl Section {
 
 /// One row of the table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Row {
+pub enum Row {
     /// A header introducing a section.
     Header(Section),
     /// The instruction word at this index of `program.text`.
@@ -51,9 +51,9 @@ pub(crate) enum Row {
 
 /// All rows of the table for one program.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct RowModel {
+pub struct RowModel {
     /// Rows in display order.
-    pub(crate) rows: Vec<Row>,
+    pub rows: Vec<Row>,
     /// Index into `program.text` of the first kernel word (`entries` if none).
     kernel_start: usize,
     /// Total number of instruction words.
@@ -63,7 +63,7 @@ pub(crate) struct RowModel {
 impl RowModel {
     /// Build the rows for `text`, which must be sorted by address (as
     /// [`Program::text`] is).
-    pub(crate) fn build(text: &[TextEntry]) -> Self {
+    pub fn build(text: &[TextEntry]) -> Self {
         let kernel_start = text.partition_point(|e| e.addr < KTEXT_BASE);
         let mut rows = Vec::with_capacity(text.len() + 2);
         if kernel_start > 0 {
@@ -78,7 +78,7 @@ impl RowModel {
     }
 
     /// Indices into `program.text` of the words in `section`.
-    pub(crate) fn section_entries(&self, section: Section) -> Range<usize> {
+    pub fn section_entries(&self, section: Section) -> Range<usize> {
         match section {
             Section::User => 0..self.kernel_start,
             Section::Kernel => self.kernel_start..self.entries,
@@ -86,7 +86,7 @@ impl RowModel {
     }
 
     /// The row that shows `program.text[entry]`.
-    pub(crate) fn row_of_entry(&self, entry: usize) -> Option<usize> {
+    pub fn row_of_entry(&self, entry: usize) -> Option<usize> {
         if entry >= self.entries {
             return None;
         }
@@ -95,13 +95,13 @@ impl RowModel {
     }
 
     /// The row that shows the instruction at `addr`, if there is one.
-    pub(crate) fn row_of_addr(&self, program: &Program, addr: u32) -> Option<usize> {
+    pub fn row_of_addr(&self, program: &Program, addr: u32) -> Option<usize> {
         program.text_index(addr).and_then(|i| self.row_of_entry(i))
     }
 
     /// Text of a section's header row, e.g.
     /// `.text — user code · 12 words · 0x00400000 – 0x0040002f`.
-    pub(crate) fn header_text(&self, section: Section, text: &[TextEntry]) -> String {
+    pub fn header_text(&self, section: Section, text: &[TextEntry]) -> String {
         let range = self.section_entries(section);
         let count = range.len();
         let words = if count == 1 { "1 word".to_string() } else { format!("{count} words") };
@@ -121,13 +121,13 @@ impl RowModel {
 }
 
 /// Every label defined exactly at `addr` (symbols must be sorted by address).
-pub(crate) fn labels_at(symbols: &[Symbol], addr: u32) -> impl Iterator<Item = &Symbol> {
+pub fn labels_at(symbols: &[Symbol], addr: u32) -> impl Iterator<Item = &Symbol> {
     let start = symbols.partition_point(|s| s.addr < addr);
     symbols[start..].iter().take_while(move |s| s.addr == addr)
 }
 
 /// The labels at `addr` joined with `", "` (empty if there are none).
-pub(crate) fn label_names_at(symbols: &[Symbol], addr: u32) -> String {
+pub fn label_names_at(symbols: &[Symbol], addr: u32) -> String {
     let mut out = String::new();
     for s in labels_at(symbols, addr) {
         if !out.is_empty() {
@@ -140,7 +140,7 @@ pub(crate) fn label_names_at(symbols: &[Symbol], addr: u32) -> String {
 
 /// The closest label at or before `addr` in the same memory segment, with the
 /// byte offset from it: `("loop", 8)` reads as `loop+8`.
-pub(crate) fn label_offset(symbols: &[Symbol], addr: u32) -> Option<(&str, u32)> {
+pub fn label_offset(symbols: &[Symbol], addr: u32) -> Option<(&str, u32)> {
     let end = symbols.partition_point(|s| s.addr <= addr);
     let last = symbols.get(end.checked_sub(1)?)?;
     let first_at_that_addr = symbols.partition_point(|s| s.addr < last.addr);
@@ -149,13 +149,13 @@ pub(crate) fn label_offset(symbols: &[Symbol], addr: u32) -> Option<(&str, u32)>
 }
 
 /// `name` or `name+offset` for `addr`, if a label precedes it in its segment.
-pub(crate) fn label_offset_text(symbols: &[Symbol], addr: u32) -> Option<String> {
+pub fn label_offset_text(symbols: &[Symbol], addr: u32) -> Option<String> {
     label_offset(symbols, addr).map(|(name, off)| if off == 0 { name.to_string() } else { format!("{name}+{off}") })
 }
 
 /// Split assembly text into its mnemonic and the rest:
 /// `"addi $t0, $t0, 1"` → `("addi", " $t0, $t0, 1")`.
-pub(crate) fn split_mnemonic(text: &str) -> (&str, &str) {
+pub fn split_mnemonic(text: &str) -> (&str, &str) {
     match text.find(char::is_whitespace) {
         Some(i) => text.split_at(i),
         None => (text, ""),
@@ -164,7 +164,7 @@ pub(crate) fn split_mnemonic(text: &str) -> (&str, &str) {
 
 /// What kind of statement produced a text word, for colouring the Source column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SourceKind {
+pub enum SourceKind {
     /// A real instruction written as-is.
     Real,
     /// A pseudo-instruction (or an alternate form) that the assembler turned
@@ -176,7 +176,7 @@ pub(crate) enum SourceKind {
 
 /// Classify the statement behind `entry`. `decoded` is the real instruction
 /// the word decodes to, if any.
-pub(crate) fn source_kind(entry: &TextEntry, decoded: Option<Op>) -> SourceKind {
+pub fn source_kind(entry: &TextEntry, decoded: Option<Op>) -> SourceKind {
     let (mnemonic, _) = split_mnemonic(entry.source.trim_start());
     if mnemonic.starts_with('.') {
         SourceKind::Directive
@@ -191,7 +191,7 @@ pub(crate) fn source_kind(entry: &TextEntry, decoded: Option<Op>) -> SourceKind 
 
 /// A source location as shown to the user: `12` for the main file,
 /// `macros.asm:12` for an included file.
-pub(crate) fn loc_text(program: &Program, loc: SourceLoc) -> String {
+pub fn loc_text(program: &Program, loc: SourceLoc) -> String {
     if loc.file == 0 {
         return loc.line.to_string();
     }
@@ -204,7 +204,7 @@ pub(crate) fn loc_text(program: &Program, loc: SourceLoc) -> String {
 /// Resolve what the user typed into an address box: a label of the program
 /// (exact, case-sensitive) or an address (`0x00400010`, bare hex `400010`, or
 /// any form [`parse_address`] accepts).
-pub(crate) fn resolve_address(input: &str, program: Option<&Program>) -> Result<u32, String> {
+pub fn resolve_address(input: &str, program: Option<&Program>) -> Result<u32, String> {
     let t = input.trim();
     if t.is_empty() {
         return Err("Type an address (e.g. 0x00400010) or a label name.".to_string());
@@ -223,7 +223,7 @@ pub(crate) fn resolve_address(input: &str, program: Option<&Program>) -> Result<
 
 /// Where a go-to request lands in the text table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GotoTarget {
+pub enum GotoTarget {
     /// There is an instruction exactly at the address.
     Exact(usize),
     /// No instruction at the address itself; this is the next one after it.
@@ -233,7 +233,7 @@ pub(crate) enum GotoTarget {
 /// Find the text entry to show for `addr`: the word at that address, or else
 /// the next word after it within the same section. `None` when `addr` is
 /// outside the assembled code.
-pub(crate) fn goto_target(text: &[TextEntry], addr: u32) -> Option<GotoTarget> {
+pub fn goto_target(text: &[TextEntry], addr: u32) -> Option<GotoTarget> {
     let i = text.partition_point(|e| e.addr < addr);
     let entry = text.get(i)?;
     if entry.addr == addr {
@@ -248,7 +248,7 @@ pub(crate) fn goto_target(text: &[TextEntry], addr: u32) -> Option<GotoTarget> {
 
 /// The address of the instruction word before (`forward == false`) or after
 /// `addr` in `text`. `addr` itself need not be an instruction address.
-pub(crate) fn adjacent_entry(text: &[TextEntry], addr: u32, forward: bool) -> Option<u32> {
+pub fn adjacent_entry(text: &[TextEntry], addr: u32, forward: bool) -> Option<u32> {
     let i = text.partition_point(|e| e.addr < addr);
     let j =
         if forward { if text.get(i).is_some_and(|e| e.addr == addr) { i + 1 } else { i } } else { i.checked_sub(1)? };

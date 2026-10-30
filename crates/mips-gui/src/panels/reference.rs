@@ -10,9 +10,9 @@ pub mod highlight;
 pub mod index;
 pub mod isa_info;
 pub mod markdown;
-mod pages;
+pub mod pages;
 #[cfg(test)]
-pub(crate) mod test_support;
+pub mod test_support;
 pub mod widgets;
 
 use super::{PanelCtx, RefTarget};

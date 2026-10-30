@@ -12,9 +12,9 @@
 //! moves automatically when jumping or paging, so every address is reachable.
 //! All reads use the side-effect-free `Memory::peek_*` accessors.
 
-mod grid;
-pub(crate) mod model;
-mod stack;
+pub mod grid;
+pub mod model;
+pub mod stack;
 
 use super::registers::edit::{EditEvent, InlineEdit};
 use super::registers::values;
@@ -40,7 +40,7 @@ pub enum ViewMode {
 
 /// The value being edited in place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MemKey {
+pub enum MemKey {
     Word(u32),
     Byte(u32),
     /// The 8-byte double at this (8-aligned) address, in the Double format.
@@ -49,11 +49,11 @@ enum MemKey {
 
 /// Formats offered by the memory format selector (besides **Double**, which
 /// is the Float format shown 8 bytes at a time; see [`double_view`]).
-pub(crate) const MEM_FORMATS: [NumFormat; 6] =
+pub const MEM_FORMATS: [NumFormat; 6] =
     [NumFormat::Hex, NumFormat::Signed, NumFormat::Unsigned, NumFormat::Binary, NumFormat::Float, NumFormat::Ascii];
 
 /// Label of the Double choice in the format selector.
-pub(crate) const DOUBLE_LABEL: &str = "Double";
+pub const DOUBLE_LABEL: &str = "Double";
 
 /// Where the Double choice is remembered (in egui's persisted memory, so it
 /// survives restarts like `settings.mem_format` does).
@@ -64,12 +64,12 @@ fn double_id() -> egui::Id {
 /// Whether the Memory panel shows doubles: the Double choice is on and the
 /// memory format is still Float (choosing any other format, here or in the
 /// Settings window, turns it off).
-pub(crate) fn double_view(ctx: &egui::Context, mem_format: NumFormat) -> bool {
+pub fn double_view(ctx: &egui::Context, mem_format: NumFormat) -> bool {
     mem_format == NumFormat::Float && ctx.data_mut(|d| d.get_persisted::<bool>(double_id())).unwrap_or(false)
 }
 
 /// Turn the Double format on (which also selects Float) or off.
-pub(crate) fn set_double_view(ctx: &egui::Context, mem_format: &mut NumFormat, on: bool) {
+pub fn set_double_view(ctx: &egui::Context, mem_format: &mut NumFormat, on: bool) {
     if on {
         *mem_format = NumFormat::Float;
     }
@@ -78,14 +78,14 @@ pub(crate) fn set_double_view(ctx: &egui::Context, mem_format: &mut NumFormat, o
 
 /// The name of the memory format shown: [`DOUBLE_LABEL`] in the Double
 /// format, else the format's own label.
-pub(crate) fn format_label(ctx: &egui::Context, mem_format: NumFormat) -> &'static str {
+pub fn format_label(ctx: &egui::Context, mem_format: NumFormat) -> &'static str {
     if double_view(ctx, mem_format) { DOUBLE_LABEL } else { mem_format.label() }
 }
 
 /// The choices of a memory-format selector: [`MEM_FORMATS`] with **Double**
 /// after Float. Shared by the Memory panel and the Settings window, so both
 /// offer the same formats.
-pub(crate) fn format_choices(ui: &mut egui::Ui, mem_format: &mut NumFormat) {
+pub fn format_choices(ui: &mut egui::Ui, mem_format: &mut NumFormat) {
     let ctx = ui.ctx().clone();
     let double = double_view(&ctx, *mem_format);
     for f in MEM_FORMATS {
@@ -106,12 +106,12 @@ pub(crate) fn format_choices(ui: &mut egui::Ui, mem_format: &mut NumFormat) {
 
 /// `[start, start + bytes)` for `Nav::memory_view`, the end clamped to the
 /// top of the address space.
-fn view_range(start: u32, bytes: u64) -> (u32, u32) {
+pub fn view_range(start: u32, bytes: u64) -> (u32, u32) {
     (start, (u64::from(start) + bytes).min(u64::from(u32::MAX)) as u32)
 }
 
 /// Rows of context kept above a go-to / navigation target.
-const TARGET_CONTEXT_ROWS: usize = 3;
+pub const TARGET_CONTEXT_ROWS: usize = 3;
 
 /// How long a status message stays visible, in seconds.
 const NOTICE_SECS: f64 = 8.0;

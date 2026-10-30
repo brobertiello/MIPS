@@ -4,11 +4,11 @@
 //! first, then kernel `.ktext`, each under a section header). The table is
 //! virtualised, so only the visible rows are laid out each frame.
 
-pub(crate) mod model;
+pub mod model;
 #[cfg(test)]
-pub(crate) mod test_support;
+pub mod test_support;
 #[cfg(test)]
-mod theme_audit;
+pub mod theme_audit;
 
 use self::model::{GotoTarget, Row, RowModel, Section, SourceKind};
 use super::{Action, PanelCtx, RefTarget, Tab};
@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 /// Show a centred, de-emphasised hint that fills the remaining space
 /// (used by panels when there is nothing to display yet).
-pub(crate) fn empty_state(ui: &mut egui::Ui, text: &str) {
+pub fn empty_state(ui: &mut egui::Ui, text: &str) {
     ui.centered_and_justified(|ui| {
         ui.weak(text);
     });
@@ -157,7 +157,7 @@ impl TextSegmentPanel {
 
     /// Select the row at `addr`, as a click does (for tests of the shell).
     #[cfg(test)]
-    pub(crate) fn select(&mut self, addr: u32) {
+    pub fn select(&mut self, addr: u32) {
         self.selected = Some(addr);
     }
 

@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[lib]
+name = "mips_gui"
+path = "src/lib.rs"
+
 [[bin]]
 name = "mips-sim"
 path = "src/main.rs"

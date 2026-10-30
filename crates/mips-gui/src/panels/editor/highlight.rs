@@ -81,7 +81,7 @@ pub struct DocNames {
 
 /// Raw lexical classes, before context (mnemonic vs operand) is considered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Raw {
+pub enum Raw {
     Ws,
     Comment,
     Str,
@@ -172,7 +172,7 @@ fn scan_number(b: &[u8], start: usize) -> usize {
 }
 
 /// Split one line (without its `'\n'`) into raw tokens covering it completely.
-pub(crate) fn lex(line: &str) -> Vec<(Raw, Range<usize>)> {
+pub fn lex(line: &str) -> Vec<(Raw, Range<usize>)> {
     let b = line.as_bytes();
     let len = b.len();
     let mut out = Vec::new();
@@ -566,7 +566,7 @@ pub struct Highlighter {
     names: Arc<DocNames>,
     /// How many lines the last change laid out (for tests).
     #[cfg(test)]
-    pub(crate) relaid: usize,
+    pub relaid: usize,
 }
 
 impl Highlighter {

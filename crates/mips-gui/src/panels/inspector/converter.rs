@@ -15,7 +15,7 @@ use eframe::egui::{self, Align2, Color32, RichText, Sense, Stroke, StrokeKind, T
 
 /// How the typed text is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReadAs {
+pub enum ReadAs {
     /// Decide from the notation: `0x`, `0b`, quotes, a decimal point ...
     Auto,
     Decimal,
@@ -27,10 +27,10 @@ pub(crate) enum ReadAs {
 }
 
 impl ReadAs {
-    pub(crate) const ALL: [ReadAs; 6] =
+    pub const ALL: [ReadAs; 6] =
         [ReadAs::Auto, ReadAs::Decimal, ReadAs::Hex, ReadAs::Binary, ReadAs::Char, ReadAs::Real];
 
-    pub(crate) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             ReadAs::Auto => "Auto",
             ReadAs::Decimal => "Decimal integer",
@@ -44,7 +44,7 @@ impl ReadAs {
 
 /// A parsed value.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Value {
+pub enum Value {
     /// An integer or bit pattern that fits in a 32-bit word (decimal, hex,
     /// binary or characters).
     Word(u32),
@@ -152,7 +152,7 @@ fn parse_real(t: &str) -> Result<Value, String> {
 }
 
 /// Parse what the user typed.
-pub(crate) fn parse(input: &str, read_as: ReadAs) -> Result<Value, String> {
+pub fn parse(input: &str, read_as: ReadAs) -> Result<Value, String> {
     let t = input.trim();
     if t.is_empty() {
         return Err("Type a number: 42, -7, 0x2a, 0b101010, 'A', 3.14 or 1e-3.".to_string());
@@ -214,7 +214,7 @@ fn char_of(b: u8) -> String {
 }
 
 /// Every reading of a 32-bit word: `(label, text, hint)`.
-pub(crate) fn word_rows(w: u32) -> Vec<(&'static str, String, &'static str)> {
+pub fn word_rows(w: u32) -> Vec<(&'static str, String, &'static str)> {
     let bytes = w.to_le_bytes();
     let chars: Vec<String> = bytes.iter().map(|&b| char_of(b)).collect();
     vec![
@@ -256,19 +256,19 @@ fn exact_text(value: f64, places: usize) -> String {
 }
 
 /// The exact value stored for a single-precision pattern.
-pub(crate) fn exact_f32(bits: u32) -> String {
+pub fn exact_f32(bits: u32) -> String {
     exact_text(f64::from(f32::from_bits(bits)), exact_places(f32_parts(bits), 127, 23))
 }
 
 /// The exact value stored for a double-precision pattern.
-pub(crate) fn exact_f64(bits: u64) -> String {
+pub fn exact_f64(bits: u64) -> String {
     exact_text(f64::from_bits(bits), exact_places(f64_parts(bits), 1023, 52))
 }
 
 /// `typed` (a decimal such as `0.1`, `-2.5e-3`, `7`) as a plain decimal
 /// without exponent, leading or trailing zeros, for comparing with
 /// [`exact_f32`] / [`exact_f64`]. `None` for anything else.
-pub(crate) fn plain_decimal(typed: &str) -> Option<String> {
+pub fn plain_decimal(typed: &str) -> Option<String> {
     let t = typed.trim();
     let (neg, t) = match t.strip_prefix('-') {
         Some(r) => (true, r),
@@ -365,12 +365,12 @@ fn ieee_rows(p: FloatParts, bias: i32, exp_bits: u32, frac_bits: u32, value: f64
 }
 
 /// The fields of a single-precision pattern, for the table under its bits.
-pub(crate) fn f32_rows(bits: u32) -> Vec<(&'static str, String)> {
+pub fn f32_rows(bits: u32) -> Vec<(&'static str, String)> {
     ieee_rows(f32_parts(bits), 127, 8, 23, f64::from(f32::from_bits(bits)))
 }
 
 /// The fields of a double-precision pattern.
-pub(crate) fn f64_rows(bits: u64) -> Vec<(&'static str, String)> {
+pub fn f64_rows(bits: u64) -> Vec<(&'static str, String)> {
     ieee_rows(f64_parts(bits), 1023, 11, 52, f64::from_bits(bits))
 }
 
@@ -447,9 +447,9 @@ fn bit_strip(ui: &mut egui::Ui, id: &str, bits: u64, width: u32, fields: &[Field
 }
 
 /// State of the converter.
-pub(crate) struct Converter {
-    pub(crate) input: String,
-    pub(crate) read_as: ReadAs,
+pub struct Converter {
+    pub input: String,
+    pub read_as: ReadAs,
 }
 
 impl Default for Converter {
@@ -459,7 +459,7 @@ impl Default for Converter {
 }
 
 impl Converter {
-    pub(crate) fn ui(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         ui.strong("Number converter");
         ui.weak(
             "Type a value in any form to see how a MIPS program stores it: 42, -7, 0x2a, 0b101010, 'A', \
