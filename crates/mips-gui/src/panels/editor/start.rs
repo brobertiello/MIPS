@@ -10,7 +10,7 @@
 use crate::clock;
 use crate::examples::EXAMPLES;
 use crate::settings::Settings;
-use crate::theme::{Palette, palette};
+use crate::theme::{Palette, ThemeId, palette};
 use crate::wb::text::{self, GlyphText, Weight};
 use crate::wb::{self, TypeRole, focus, metrics, table};
 use eframe::egui::text::{LayoutJob, TextWrapping};
@@ -191,8 +191,9 @@ impl StartChooser {
         let gap = 10.0 * s;
         let pad = 12.0 * s;
         let card_w = (width - 2.0 * gap) / 3.0;
-        let title_font =
-            FontId::new(14.0 * text::scale(ui.style(), false), text::family(ui.ctx(), false, Weight::Bold));
+        // Phosphor sets every text role in Plex Mono.
+        let mono = p.id == ThemeId::Phosphor;
+        let title_font = FontId::new(14.0 * text::scale(ui.style(), false), text::family(ui.ctx(), mono, Weight::Bold));
         let cards = cards();
         let laid: Vec<(GlyphText, GlyphText)> = cards
             .iter()

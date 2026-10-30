@@ -695,6 +695,28 @@ fn fills(output: &egui::FullOutput) -> Vec<(Rect, Color32)> {
     out
 }
 
+/// The text shape a frame painted for exactly `text`: its colour (of the
+/// first glyph) and the font of its first section.
+fn painted_text(output: &egui::FullOutput, text: &str) -> Option<(Color32, egui::FontId)> {
+    fn walk(shape: &egui::Shape, text: &str, out: &mut Option<(Color32, egui::FontId)>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, text, out)),
+            egui::Shape::Text(t) if out.is_none() && t.galley.text() == text => {
+                let first = t.galley.rows.iter().find_map(|r| r.row.visuals.mesh.vertices.first().map(|v| v.color));
+                let color = t.override_text_color.or(first).unwrap_or(t.fallback_color);
+                let font = t.galley.job.sections.first().map(|s| s.format.font_id.clone()).unwrap_or_default();
+                *out = Some((color, font));
+            }
+            _ => {}
+        }
+    }
+    let mut out = None;
+    for c in &output.shapes {
+        walk(&c.shape, text, &mut out);
+    }
+    out
+}
+
 /// A blank document: one editable row with the hint, and the start chooser
 /// (deliberately updated in W-EDITOR: it used to check typing only).
 #[test]
@@ -709,6 +731,10 @@ fn renders_an_empty_document() {
         assert!(shown.iter().any(|t| t == text), "{text:?} in {shown:?}");
     }
     assert!(shown.iter().any(|t| t == start::HINT), "the hint of the empty row");
+    let p = theme::palette_ctx(&h.ctx);
+    let (hint_color, hint_font) = painted_text(&out, start::HINT).expect("the hint is painted");
+    assert_eq!(hint_color, p.disabled, "the hint is `disabled`, not egui's weak text colour");
+    assert_eq!(hint_font, egui::TextStyle::Monospace.resolve(&h.ctx.global_style()), "in the code font");
     assert!(shown.iter().any(|t| t.starts_with("mips_w_editor_no_such_file.asm")), "{shown:?}");
     assert!(panel.start.rows()[0].missing, "a missing recent file");
     // The code area is one row tall: the chooser starts right below it.
@@ -957,6 +983,11 @@ fn the_code_area_is_readable_in_every_theme() {
         draw(&mut h, &mut panel, vec![]);
         let out = painted(&mut h, &mut panel, vec![]);
         readability::assert_readable(&h.ctx, &out);
+        // Card titles are Sans 700, and Plex Mono in Phosphor like every other text role.
+        let (_, font) = painted_text(&out, "Blank program").expect("the first card's title");
+        let mono = theme == ThemeChoice::Phosphor;
+        let family = crate::wb::text::family(&h.ctx, mono, crate::wb::text::Weight::Bold);
+        assert_eq!(font.family, family, "{theme:?}");
     }
 }
 
@@ -1201,6 +1232,9 @@ mod shots {
         shot.app(|app| app.panels.editor.request(EditorRequest::Find));
         shot.frames(2);
         shot.app(|app| app.panels.editor.find.query = "$sp".into());
+        shot.frames(3);
+        // Scroll to the first match, so the matches are in view.
+        shot.app(|app| app.panels.editor.reveal_match(0));
         shot.frames(3);
         shot.save(dir.join("write_find_light.png"));
     }

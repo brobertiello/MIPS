@@ -245,13 +245,19 @@ impl EditorPanel {
         let content_w = galley.size().x + pad_right + char_w;
         let content = vec2(gutter.width + content_w, galley.size().y + 2.0 * pad_y);
 
-        // The text viewport, the ruler at the right, the horizontal bar at the bottom.
-        let ruler_w = if ruler::shows(content.y, area.height(), !markers.diags.is_empty()) {
-            (ruler::RULER_PX * s).round()
-        } else {
-            0.0
-        };
-        let hbar_h = if content.x > area.width() - ruler_w + 0.5 { (ruler::HBAR_PX * s).round() } else { 0.0 };
+        // The text viewport, the ruler at the right, the horizontal bar at the
+        // bottom. Each bar takes room from the other's axis, so the second
+        // pass sees the first one's (a horizontal bar can make the text taller
+        // than what is left of the viewport, and the ruler the reverse).
+        let (mut ruler_w, mut hbar_h) = (0.0, 0.0);
+        for _ in 0..2 {
+            ruler_w = if ruler::shows(content.y, area.height() - hbar_h, !markers.diags.is_empty()) {
+                (ruler::RULER_PX * s).round()
+            } else {
+                0.0
+            };
+            hbar_h = if content.x > area.width() - ruler_w + 0.5 { (ruler::HBAR_PX * s).round() } else { 0.0 };
+        }
         let view = Rect::from_min_max(area.min, pos2(area.right() - ruler_w, area.bottom() - hbar_h));
         let offset = egui::scroll_area::State::load(&ctx, scroll_id).map_or(Vec2::ZERO, |st| st.offset);
         let ticks = markers.ticks();
@@ -391,6 +397,8 @@ impl EditorPanel {
                     .min_size(min_size)
                     .layouter(&mut layouter);
                 if f.blank {
+                    // The TextEdit paints its hint in `weak_text_color`, whatever colour the text has.
+                    ui.visuals_mut().weak_text_color = Some(p.disabled);
                     edit = edit.hint_text(RichText::new(start::HINT).font(f.style.font.clone()).color(p.disabled));
                 }
                 edit.show(ui)

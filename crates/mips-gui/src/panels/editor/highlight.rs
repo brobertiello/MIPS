@@ -1121,6 +1121,10 @@ loop:   addi $t0, $t0, SIZE
     fn the_editor_style_tints_comments_sets_weights_and_centres_rows() {
         let ctx = egui::Context::default();
         crate::panels::testing::install(&ctx);
+        // The installed faces are known from the second pass on (`fonts::installed`).
+        in_frame(&ctx, |ui| {
+            ui.label("x");
+        });
         let src = "main:   li $v0, 4   # one
         add $t0, $t0, $t0   # two
 
@@ -1147,9 +1151,21 @@ loop:   addi $t0, $t0, SIZE
             let glyph = &galley.rows[0].row.glyphs[0];
             let centred = glyph.font_face_ascent + (h - glyph.font_face_height) / 2.0;
             assert!((glyph.pos.y - centred).abs() <= 1.0, "{glyph:?}");
-            // Instructions and label definitions take the strong font.
-            let strong = galley.rows[1].row.glyphs.iter().find(|g| g.chr == 'a').unwrap();
-            assert_eq!(strong.font_face_height, color_of(1, 'a').1);
+            // Instructions and label definitions take the strong font (Plex is
+            // installed, so it is another face than the regular one).
+            assert_ne!(style.strong, style.font);
+            let font_of = |line: usize, word: &str| {
+                let g = highlighter.lines[line].galley.as_ref().expect("laid out");
+                let at = g.job.text.find(word).expect("word in line");
+                let at = egui::text::ByteIndex(at);
+                let section = g.job.sections.iter().find(|s| s.byte_range.contains(&at)).expect("a section");
+                section.format.font_id.clone()
+            };
+            assert_eq!(font_of(0, "main:"), style.strong, "a label definition");
+            assert_eq!(font_of(0, "li"), style.font, "a pseudo-instruction");
+            assert_eq!(font_of(0, "$v0"), style.font, "a register");
+            assert_eq!(font_of(1, "add"), style.strong, "an instruction");
+            assert_eq!(font_of(1, "#"), style.font, "a comment");
             assert!(is_strong(TokenKind::Instruction) && is_strong(TokenKind::LabelDef));
             assert!(!is_strong(TokenKind::Pseudo) && !is_strong(TokenKind::LabelRef));
             // Moving the tint lays out only the two rows it touched.
