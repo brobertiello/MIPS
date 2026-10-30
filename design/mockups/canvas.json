@@ -1,0 +1,1801 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-10-30T07:30:00Z"
+ },
+ "title": "MIPS Simulator UI Redesign",
+ "launch": {
+  "view": "canvas",
+  "page": "wb"
+ },
+ "pages": [
+  {
+   "id": "wb",
+   "name": "Workbench"
+  },
+  {
+   "id": "system",
+   "name": "Design system & themes"
+  },
+  {
+   "id": "states",
+   "name": "States & edge cases"
+  },
+  {
+   "id": "more",
+   "name": "More run states"
+  },
+  {
+   "id": "windows",
+   "name": "Menus, dialogs & windows"
+  },
+  {
+   "id": "run",
+   "name": "Run layouts"
+  },
+  {
+   "id": "lab",
+   "name": "Blueprint Lab"
+  },
+  {
+   "id": "explore",
+   "name": "Explorations"
+  }
+ ],
+ "boards": {
+  "WbWrite.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "Stage 1 · Write",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "WbAssemble.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "Stage 2 · Assemble",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "WbRun.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "Stage 3 · Run & inspect (Workbench)",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "DockRunTop.dc.html": {
+   "x": 0,
+   "y": 1320,
+   "w": 560,
+   "h": 330,
+   "title": "Run top dock · Machine",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "DockRunTopPipeline.dc.html": {
+   "x": 640,
+   "y": 1320,
+   "w": 560,
+   "h": 330,
+   "title": "Run top dock · Pipeline",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "DockRunTopDevices.dc.html": {
+   "x": 1280,
+   "y": 1320,
+   "w": 560,
+   "h": 330,
+   "title": "Run top dock · Devices",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "DockRunTopInspector.dc.html": {
+   "x": 1920,
+   "y": 1320,
+   "w": 560,
+   "h": 330,
+   "title": "Run top dock · Inspector",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "DockRunBottom.dc.html": {
+   "x": 0,
+   "y": 1950,
+   "w": 560,
+   "h": 402,
+   "title": "Run bottom dock · Registers",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "DockRunBottomFpu.dc.html": {
+   "x": 640,
+   "y": 1950,
+   "w": 560,
+   "h": 402,
+   "title": "Run bottom dock · FPU",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "DockRunBottomCp0.dc.html": {
+   "x": 1280,
+   "y": 1950,
+   "w": 560,
+   "h": 402,
+   "title": "Run bottom dock · CP0",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "DockRunBottomMemory.dc.html": {
+   "x": 1920,
+   "y": 1950,
+   "w": 560,
+   "h": 402,
+   "title": "Run bottom dock · Memory",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "DockRunBottomStack.dc.html": {
+   "x": 2560,
+   "y": 1950,
+   "w": 560,
+   "h": 402,
+   "title": "Run bottom dock · Stack",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "DockRunBottomVariables.dc.html": {
+   "x": 3200,
+   "y": 1950,
+   "w": 560,
+   "h": 402,
+   "title": "Run bottom dock · Variables",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "DockConsole.dc.html": {
+   "x": 0,
+   "y": 2652,
+   "w": 824,
+   "h": 196,
+   "title": "Console dock · Console",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "DockConsoleMessages.dc.html": {
+   "x": 904,
+   "y": 2652,
+   "w": 824,
+   "h": 196,
+   "title": "Console dock · Messages",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "DockWrite.dc.html": {
+   "x": 0,
+   "y": 3148,
+   "w": 480,
+   "h": 778,
+   "title": "Write side dock · Reference",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "DockWriteOutline.dc.html": {
+   "x": 560,
+   "y": 3148,
+   "w": 480,
+   "h": 778,
+   "title": "Write side dock · Outline",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "DockWriteProblems.dc.html": {
+   "x": 1120,
+   "y": 3148,
+   "w": 480,
+   "h": 778,
+   "title": "Write side dock · Problems",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "DockWriteExamples.dc.html": {
+   "x": 1680,
+   "y": 3148,
+   "w": 480,
+   "h": 778,
+   "title": "Write side dock · Examples",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "DockAssemble.dc.html": {
+   "x": 0,
+   "y": 4226,
+   "w": 500,
+   "h": 778,
+   "title": "Assemble side dock · Report",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "DockAssembleLabels.dc.html": {
+   "x": 580,
+   "y": 4226,
+   "w": 500,
+   "h": 778,
+   "title": "Assemble side dock · Labels & Variables",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "DockAssembleLayout.dc.html": {
+   "x": 1160,
+   "y": 4226,
+   "w": 500,
+   "h": 778,
+   "title": "Assemble side dock · Memory layout",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "DockAssembleEncoding.dc.html": {
+   "x": 1740,
+   "y": 4226,
+   "w": 500,
+   "h": 778,
+   "title": "Assemble side dock · Encoding",
+   "page": "wb",
+   "is_interactive": true
+  },
+  "WbWriteEmpty.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "Write · File ▸ New (blank)",
+   "page": "states",
+   "is_interactive": true
+  },
+  "WbWriteUnsaved.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "Write · unsaved changes on open",
+   "page": "states",
+   "is_interactive": true
+  },
+  "WbWriteLarge.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "Write · stress: 1,856-line file, 1,283 problems",
+   "page": "states",
+   "is_interactive": true
+  },
+  "WbAssembleFailed.dc.html": {
+   "x": 0,
+   "y": 1320,
+   "w": 1440,
+   "h": 900,
+   "title": "Assemble · failed",
+   "page": "states",
+   "is_interactive": true
+  },
+  "WbAssembleStale.dc.html": {
+   "x": 1520,
+   "y": 1320,
+   "w": 1440,
+   "h": 900,
+   "title": "Assemble · out of date (source edited)",
+   "page": "states",
+   "is_interactive": true
+  },
+  "WbRunRunning.dc.html": {
+   "x": 0,
+   "y": 2640,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · running at max speed",
+   "page": "states",
+   "is_interactive": true
+  },
+  "WbRunBreakpoint.dc.html": {
+   "x": 1520,
+   "y": 2640,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · stopped at a breakpoint",
+   "page": "states",
+   "is_interactive": true
+  },
+  "WbRunException.dc.html": {
+   "x": 3040,
+   "y": 2640,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · runtime exception (AdES)",
+   "page": "states",
+   "is_interactive": true
+  },
+  "WbRunExited.dc.html": {
+   "x": 4560,
+   "y": 2640,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · program exited",
+   "page": "states",
+   "is_interactive": true
+  },
+  "WbRunRewound.dc.html": {
+   "x": 6080,
+   "y": 2640,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · rewound into history",
+   "page": "states",
+   "is_interactive": true
+  },
+  "WbRunStress.dc.html": {
+   "x": 7600,
+   "y": 2640,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · stress: deep recursion, long lines",
+   "page": "states",
+   "is_interactive": true
+  },
+  "WbRunInput.dc.html": {
+   "x": 9120,
+   "y": 2640,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · waiting for read_int input",
+   "page": "states",
+   "is_interactive": true
+  },
+  "EdgeRunTopMachine.dc.html": {
+   "x": 0,
+   "y": 3960,
+   "w": 560,
+   "h": 330,
+   "title": "Machine · PC jumped into .data",
+   "page": "states",
+   "is_interactive": true
+  },
+  "EdgeRunTopPipeline.dc.html": {
+   "x": 640,
+   "y": 3960,
+   "w": 560,
+   "h": 330,
+   "title": "Pipeline · cycle 10k, delay slots, long names",
+   "page": "states",
+   "is_interactive": true
+  },
+  "EdgeRunTopDevices.dc.html": {
+   "x": 1280,
+   "y": 3960,
+   "w": 560,
+   "h": 330,
+   "title": "Devices · bitmap overlaps .data, key overrun",
+   "page": "states",
+   "is_interactive": true
+  },
+  "EdgeRunTopInspector.dc.html": {
+   "x": 1920,
+   "y": 3960,
+   "w": 560,
+   "h": 330,
+   "title": "Inspector · invalid instruction word",
+   "page": "states",
+   "is_interactive": true
+  },
+  "EdgeRunBottomRegisters.dc.html": {
+   "x": 0,
+   "y": 4590,
+   "w": 560,
+   "h": 402,
+   "title": "Registers · decimal extremes + bad edit",
+   "page": "states",
+   "is_interactive": true
+  },
+  "EdgeRunBottomFpu.dc.html": {
+   "x": 640,
+   "y": 4590,
+   "w": 560,
+   "h": 402,
+   "title": "FPU · NaN, ±Inf, denormal, long values",
+   "page": "states",
+   "is_interactive": true
+  },
+  "EdgeRunBottomCp0.dc.html": {
+   "x": 1280,
+   "y": 4590,
+   "w": 560,
+   "h": 402,
+   "title": "CP0 · interrupt pending while masked",
+   "page": "states",
+   "is_interactive": true
+  },
+  "EdgeRunBottomMemory.dc.html": {
+   "x": 1920,
+   "y": 4590,
+   "w": 560,
+   "h": 402,
+   "title": "Memory · binary, gaps, bad address",
+   "page": "states",
+   "is_interactive": true
+  },
+  "EdgeRunBottomStack.dc.html": {
+   "x": 2560,
+   "y": 4590,
+   "w": 560,
+   "h": 402,
+   "title": "Stack · runaway recursion (31k frames)",
+   "page": "states",
+   "is_interactive": true
+  },
+  "EdgeRunBottomVariables.dc.html": {
+   "x": 3200,
+   "y": 4590,
+   "w": 560,
+   "h": 402,
+   "title": "Variables · long names, huge arrays, bad strings",
+   "page": "states",
+   "is_interactive": true
+  },
+  "EdgeConsole.dc.html": {
+   "x": 0,
+   "y": 5292,
+   "w": 824,
+   "h": 196,
+   "title": "Console · trimmed, wrapping, control chars, bad input",
+   "page": "states",
+   "is_interactive": true
+  },
+  "EdgeConsoleMessages.dc.html": {
+   "x": 904,
+   "y": 5292,
+   "w": 824,
+   "h": 196,
+   "title": "Messages · 1,284 messages, ×999+, long paths",
+   "page": "states",
+   "is_interactive": true
+  },
+  "EdgeWriteReference.dc.html": {
+   "x": 0,
+   "y": 5788,
+   "w": 480,
+   "h": 778,
+   "title": "Reference · no results, directive, register",
+   "page": "states",
+   "is_interactive": true
+  },
+  "EdgeWriteOutline.dc.html": {
+   "x": 560,
+   "y": 5788,
+   "w": 480,
+   "h": 778,
+   "title": "Outline · 298 labels, long names, duplicate",
+   "page": "states",
+   "is_interactive": true
+  },
+  "EdgeWriteProblems.dc.html": {
+   "x": 1120,
+   "y": 5788,
+   "w": 480,
+   "h": 778,
+   "title": "Problems · 1,283 grouped",
+   "page": "states",
+   "is_interactive": true
+  },
+  "EdgeAssembleReport.dc.html": {
+   "x": 0,
+   "y": 6866,
+   "w": 500,
+   "h": 778,
+   "title": "Report · large program",
+   "page": "states",
+   "is_interactive": true
+  },
+  "EdgeAssembleLabels.dc.html": {
+   "x": 580,
+   "y": 6866,
+   "w": 500,
+   "h": 778,
+   "title": "Labels · long names and values",
+   "page": "states",
+   "is_interactive": true
+  },
+  "EdgeAssembleLayout.dc.html": {
+   "x": 1160,
+   "y": 6866,
+   "w": 500,
+   "h": 778,
+   "title": "Layout · bitmap/data conflict",
+   "page": "states",
+   "is_interactive": true
+  },
+  "EdgeAssembleEncoding.dc.html": {
+   "x": 1740,
+   "y": 6866,
+   "w": 500,
+   "h": 778,
+   "title": "Encoding · data word, long expansion",
+   "page": "states",
+   "is_interactive": true
+  },
+  "FailedAssembleLabels.dc.html": {
+   "x": 2320,
+   "y": 6866,
+   "w": 500,
+   "h": 778,
+   "title": "Labels · after a failed assemble",
+   "page": "states",
+   "is_interactive": true
+  },
+  "WbRunExit2.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · exited with a non-zero code (exit2)",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbRunBadJump.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · jumped to 0x00000000 (main returned)",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbRunSyscallErr.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · invalid syscall service",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbRunFallOff.dc.html": {
+   "x": 4560,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · finished by dropping off the bottom",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbRunPaused6.dc.html": {
+   "x": 0,
+   "y": 1320,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · paused with F6",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbRunSleeping.dc.html": {
+   "x": 1520,
+   "y": 1320,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · sleeping (syscall 32)",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbRunHandler.dc.html": {
+   "x": 3040,
+   "y": 1320,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · inside your .ktext exception handler",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbRunInterrupt.dc.html": {
+   "x": 4560,
+   "y": 1320,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · keyboard interrupt being handled",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbRunStuck.dc.html": {
+   "x": 6080,
+   "y": 1320,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · handler stuck repeating (EPC not advanced)",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbAssembleIncludeMissing.dc.html": {
+   "x": 0,
+   "y": 2640,
+   "w": 1440,
+   "h": 900,
+   "title": "Assemble · missing include + error in an included file",
+   "page": "more",
+   "is_interactive": true
+  },
+  "ConsoleReadString.dc.html": {
+   "x": 0,
+   "y": 3960,
+   "w": 824,
+   "h": 196,
+   "title": "Console · read_string longer than the buffer",
+   "page": "more",
+   "is_interactive": true
+  },
+  "ConsoleReadChar.dc.html": {
+   "x": 904,
+   "y": 3960,
+   "w": 824,
+   "h": 196,
+   "title": "Console · read_char (one key, no Enter)",
+   "page": "more",
+   "is_interactive": true
+  },
+  "ConsoleReadFloat.dc.html": {
+   "x": 1808,
+   "y": 3960,
+   "w": 824,
+   "h": 196,
+   "title": "Console · read_float with a comma",
+   "page": "more",
+   "is_interactive": true
+  },
+  "ConsolePaste.dc.html": {
+   "x": 2712,
+   "y": 3960,
+   "w": 824,
+   "h": 196,
+   "title": "Console · multi-line paste queued",
+   "page": "more",
+   "is_interactive": true
+  },
+  "ConsoleNoProgram.dc.html": {
+   "x": 3616,
+   "y": 3960,
+   "w": 824,
+   "h": 196,
+   "title": "Console · no program loaded",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbWindow.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "App menu (logo ▾) · every command + shortcut",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinWelcome.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "First run · Welcome + session restore toasts",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinSettings.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "Settings · Machine (with change notice)",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinSettingsArgs.dc.html": {
+   "x": 4560,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "Settings · Program arguments (unclosed quote)",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinBreakpoints.dc.html": {
+   "x": 0,
+   "y": 1320,
+   "w": 1440,
+   "h": 900,
+   "title": "Breakpoints window (with proposed extras)",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinInclude.dc.html": {
+   "x": 1520,
+   "y": 1320,
+   "w": 1440,
+   "h": 900,
+   "title": "Included file window (read-only, changed on disk)",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinReference.dc.html": {
+   "x": 3040,
+   "y": 1320,
+   "w": 1440,
+   "h": 900,
+   "title": "Help ▸ Reference · topic page",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinShortcuts.dc.html": {
+   "x": 4560,
+   "y": 1320,
+   "w": 1440,
+   "h": 900,
+   "title": "Help ▸ Keyboard shortcuts + About",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinConfirm.dc.html": {
+   "x": 0,
+   "y": 2640,
+   "w": 1440,
+   "h": 900,
+   "title": "Syscall 50 · ConfirmDialog",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinInputDialog.dc.html": {
+   "x": 1520,
+   "y": 2640,
+   "w": 1440,
+   "h": 900,
+   "title": "Syscall 54 · InputDialogString (will be cut)",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinMessage.dc.html": {
+   "x": 3040,
+   "y": 2640,
+   "w": 1440,
+   "h": 900,
+   "title": "Syscall 56 · MessageDialogInt + icon kinds",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "RunSplit.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · 1 Code + docked decks (recommended default)",
+   "page": "run"
+  },
+  "RunCockpit.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · 2 Cockpit: code | machine | state",
+   "page": "run"
+  },
+  "RunStage.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · 3 Machine stage + code rail (lecture mode)",
+   "page": "run"
+  },
+  "LabWrite.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "Light · 1 Write",
+   "page": "lab",
+   "is_interactive": true
+  },
+  "LabAssemble.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "Light · 2 Assemble",
+   "page": "lab",
+   "is_interactive": true
+  },
+  "LabRun.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "Light · 3 Run & inspect",
+   "page": "lab",
+   "is_interactive": true
+  },
+  "LabMachine.dc.html": {
+   "x": 4560,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "Light · 3 Run & inspect — Machine view",
+   "page": "lab",
+   "is_interactive": true
+  },
+  "LabWriteDark.dc.html": {
+   "x": 0,
+   "y": 1320,
+   "w": 1440,
+   "h": 900,
+   "title": "Dark · 1 Write",
+   "page": "lab",
+   "is_interactive": true
+  },
+  "LabAssembleDark.dc.html": {
+   "x": 1520,
+   "y": 1320,
+   "w": 1440,
+   "h": 900,
+   "title": "Dark · 2 Assemble",
+   "page": "lab",
+   "is_interactive": true
+  },
+  "LabRunDark.dc.html": {
+   "x": 3040,
+   "y": 1320,
+   "w": 1440,
+   "h": 900,
+   "title": "Dark · 3 Run & inspect",
+   "page": "lab",
+   "is_interactive": true
+  },
+  "LabWritePhosphor.dc.html": {
+   "x": 0,
+   "y": 2640,
+   "w": 1440,
+   "h": 900,
+   "title": "Phosphor · 1 Write",
+   "page": "lab",
+   "is_interactive": true
+  },
+  "LabAssemblePhosphor.dc.html": {
+   "x": 1520,
+   "y": 2640,
+   "w": 1440,
+   "h": 900,
+   "title": "Phosphor · 2 Assemble",
+   "page": "lab",
+   "is_interactive": true
+  },
+  "LabRunPhosphor.dc.html": {
+   "x": 3040,
+   "y": 2640,
+   "w": 1440,
+   "h": 900,
+   "title": "Phosphor · 3 Run & inspect",
+   "page": "lab",
+   "is_interactive": true
+  },
+  "Main.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "A · Midnight IDE",
+   "page": "explore"
+  },
+  "Blueprint.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "B · Blueprint Lab",
+   "page": "explore"
+  },
+  "Terminal.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "C · Phosphor Terminal",
+   "page": "explore"
+  },
+  "Classroom.dc.html": {
+   "x": 4560,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "D · Classroom (guided mode)",
+   "page": "explore"
+  },
+  "Datapath.dc.html": {
+   "x": 0,
+   "y": 1420,
+   "w": 1440,
+   "h": 900,
+   "title": "Feature · Live datapath (interactive)",
+   "is_interactive": true,
+   "page": "explore"
+  },
+  "Machine.dc.html": {
+   "x": 1520,
+   "y": 1420,
+   "w": 1440,
+   "h": 900,
+   "title": "Feature · Whole-computer map",
+   "page": "explore"
+  },
+  "Visualizers.dc.html": {
+   "x": 3040,
+   "y": 1420,
+   "w": 1440,
+   "h": 900,
+   "title": "Feature · Stack, heatmap & time travel",
+   "page": "explore"
+  },
+  "Ideas.dc.html": {
+   "x": 4560,
+   "y": 1420,
+   "w": 1440,
+   "h": 900,
+   "title": "Feature · More ideas",
+   "page": "explore"
+  },
+  "WbRunOverflow.dc.html": {
+   "x": 0,
+   "y": 4620,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · Arithmetic overflow from add (Ov 12), no handler",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbRunTrap.dc.html": {
+   "x": 1520,
+   "y": 4620,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · Trap from teq (Tr 13), no handler",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbRunBreak.dc.html": {
+   "x": 3040,
+   "y": 4620,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · break instruction (Bp 9), no handler",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbRunDivZero.dc.html": {
+   "x": 4560,
+   "y": 4620,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · Division by zero in the div pseudo-instruction (Bp 9)",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbRunDivSilent.dc.html": {
+   "x": 6080,
+   "y": 4620,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · Plain div by zero: no exception, HI/LO unchanged (proposed warning)",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbRunTextStore.dc.html": {
+   "x": 7600,
+   "y": 4620,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · Store into .text blocked (AdES, Self-modifying code off)",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbRunHistStart.dc.html": {
+   "x": 0,
+   "y": 5940,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · Start of history: Back disabled after Reset",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbRunHistOff.dc.html": {
+   "x": 1520,
+   "y": 5940,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · Step-back history off (limit 0)",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbRunStepOver.dc.html": {
+   "x": 3040,
+   "y": 5940,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · Step Over in progress (max speed until the call returns)",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbRunStepOut.dc.html": {
+   "x": 4560,
+   "y": 5940,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · Step Out finished, result logged",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbRunStepOutMain.dc.html": {
+   "x": 6080,
+   "y": 5940,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · Step Out pressed in main runs like Continue",
+   "page": "more",
+   "is_interactive": true
+  },
+  "DockRunBottomMemEdit.dc.html": {
+   "x": 0,
+   "y": 8580,
+   "w": 560,
+   "h": 402,
+   "title": "Run bottom dock · Memory edit in progress (valid word)",
+   "page": "more",
+   "is_interactive": true
+  },
+  "DockRunBottomMemEditBad.dc.html": {
+   "x": 640,
+   "y": 8580,
+   "w": 560,
+   "h": 402,
+   "title": "Run bottom dock · Memory edit, value does not fit in 32 bits",
+   "page": "more",
+   "is_interactive": true
+  },
+  "DockRunBottomMemDouble.dc.html": {
+   "x": 1280,
+   "y": 8580,
+   "w": 560,
+   "h": 402,
+   "title": "Run bottom dock · Memory edit in Double format (valid)",
+   "page": "more",
+   "is_interactive": true
+  },
+  "DockRunBottomMemDoubleBad.dc.html": {
+   "x": 1920,
+   "y": 8580,
+   "w": 560,
+   "h": 402,
+   "title": "Run bottom dock · Memory edit in Double format (invalid 2,5)",
+   "page": "more",
+   "is_interactive": true
+  },
+  "DockRunBottomMemRunning.dc.html": {
+   "x": 2560,
+   "y": 8580,
+   "w": 560,
+   "h": 402,
+   "title": "Run bottom dock · Memory cannot be edited while running",
+   "page": "more",
+   "is_interactive": true
+  },
+  "DockConsoleCapped.dc.html": {
+   "x": 3200,
+   "y": 8580,
+   "w": 824,
+   "h": 196,
+   "title": "Console dock · Messages at the 10,000-entry cap",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbAssembleWarnings.dc.html": {
+   "x": 0,
+   "y": 7260,
+   "w": 1440,
+   "h": 900,
+   "title": "Assemble · assembled with warnings only (Run stays enabled)",
+   "page": "more",
+   "is_interactive": true
+  },
+  "DockAssembleWarnings.dc.html": {
+   "x": 1520,
+   "y": 7260,
+   "w": 500,
+   "h": 778,
+   "title": "Assemble dock · Report with 5 real assembler warnings",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbWriteHover.dc.html": {
+   "x": 2100,
+   "y": 7260,
+   "w": 1440,
+   "h": 900,
+   "title": "Write · hover help card on lw + F1 to Reference",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbWriteNavigate.dc.html": {
+   "x": 3620,
+   "y": 7260,
+   "w": 1440,
+   "h": 900,
+   "title": "Write · Go to line (Ctrl+G, past the end), F1 on a label, gutter breakpoint hover",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WbWriteEncoding.dc.html": {
+   "x": 5140,
+   "y": 7260,
+   "w": 1440,
+   "h": 900,
+   "title": "Write · file-encoding notices on open (UTF-16 converted, U+FFFD, UTF-16 without BOM)",
+   "page": "more",
+   "is_interactive": true
+  },
+  "DockRunTopDevicesConfig.dc.html": {
+   "x": 0,
+   "y": 9360,
+   "w": 560,
+   "h": 330,
+   "title": "Devices · bitmap settings: unit, display, base-address presets",
+   "page": "more",
+   "is_interactive": true
+  },
+  "DockRunTopDevicesKeys.dc.html": {
+   "x": 640,
+   "y": 9360,
+   "w": 560,
+   "h": 330,
+   "title": "Devices · keyboard capture focused, pending keys, custom base error",
+   "page": "more",
+   "is_interactive": true
+  },
+  "DockRunTopDecoder.dc.html": {
+   "x": 1280,
+   "y": 9360,
+   "w": 560,
+   "h": 330,
+   "title": "Inspector · Decoder playground (decode a word, assemble one line)",
+   "page": "more",
+   "is_interactive": true
+  },
+  "DockRunTopConverter.dc.html": {
+   "x": 1920,
+   "y": 9360,
+   "w": 560,
+   "h": 330,
+   "title": "Inspector · Number converter (0.1 as IEEE single, clickable bits)",
+   "page": "more",
+   "is_interactive": true
+  },
+  "DockRunTopPipelineOptions.dc.html": {
+   "x": 2560,
+   "y": 9360,
+   "w": 560,
+   "h": 330,
+   "title": "Pipeline · Forwarding off, branches in EX, Rows 6",
+   "page": "more",
+   "is_interactive": true
+  },
+  "DockRunTopPipelineDropped.dc.html": {
+   "x": 3200,
+   "y": 9360,
+   "w": 560,
+   "h": 330,
+   "title": "Pipeline · older instructions dropped from the trace",
+   "page": "more",
+   "is_interactive": true
+  },
+  "WinStatistics.dc.html": {
+   "x": 0,
+   "y": 3960,
+   "w": 1440,
+   "h": 900,
+   "title": "Statistics window · opened from the step count",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinExportMenu.dc.html": {
+   "x": 1520,
+   "y": 3960,
+   "w": 1440,
+   "h": 900,
+   "title": "File ▸ Export · nothing loaded (greyed items)",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinExportSheet.dc.html": {
+   "x": 3040,
+   "y": 3960,
+   "w": 1440,
+   "h": 900,
+   "title": "Export preview sheet · source changed (proposed)",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinExportRange.dc.html": {
+   "x": 4560,
+   "y": 3960,
+   "w": 1440,
+   "h": 900,
+   "title": "Export memory range · valid + invalid range",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinUnsavedExit.dc.html": {
+   "x": 0,
+   "y": 5280,
+   "w": 1440,
+   "h": 900,
+   "title": "Unsaved changes · Exit (+ New, Example, untitled)",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinSettingsAssembler.dc.html": {
+   "x": 1520,
+   "y": 5280,
+   "w": 1440,
+   "h": 900,
+   "title": "Settings · Assembler",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinSettingsEditor.dc.html": {
+   "x": 3040,
+   "y": 5280,
+   "w": 1440,
+   "h": 900,
+   "title": "Settings · Editor",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinSettingsDisplay.dc.html": {
+   "x": 4560,
+   "y": 5280,
+   "w": 1440,
+   "h": 900,
+   "title": "Settings · Display",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinContextMenus.dc.html": {
+   "x": 0,
+   "y": 6600,
+   "w": 1440,
+   "h": 900,
+   "title": "Context menus · code row and Labels & Variables",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinToasts.dc.html": {
+   "x": 1520,
+   "y": 6600,
+   "w": 1440,
+   "h": 900,
+   "title": "Notifications · toast specimen",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "SysDesignLight.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 2840,
+   "title": "Design system · Light (Blueprint)",
+   "page": "system",
+   "is_interactive": true
+  },
+  "SysDesignDark.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 2840,
+   "title": "Design system · Dark",
+   "page": "system",
+   "is_interactive": true
+  },
+  "SysDesignPhosphor.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 1440,
+   "h": 2950,
+   "title": "Design system · Phosphor (proposed)",
+   "page": "system",
+   "is_interactive": true
+  },
+  "SysRunDark.dc.html": {
+   "x": 0,
+   "y": 3300,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · paused · Dark theme",
+   "page": "system",
+   "is_interactive": true
+  },
+  "SysRunPhosphor.dc.html": {
+   "x": 1520,
+   "y": 3300,
+   "w": 1440,
+   "h": 900,
+   "title": "Run · paused · Phosphor theme (proposed)",
+   "page": "system",
+   "is_interactive": true
+  },
+  "SysNarrow1280.dc.html": {
+   "x": 3040,
+   "y": 3300,
+   "w": 1280,
+   "h": 800,
+   "title": "Run · narrow window 1280 × 800",
+   "page": "system",
+   "is_interactive": true
+  },
+  "SysNarrow1024.dc.html": {
+   "x": 4400,
+   "y": 3300,
+   "w": 1024,
+   "h": 768,
+   "title": "Run · narrow window 1024 × 768 (More ▾, merged dock, console drawer)",
+   "page": "system",
+   "is_interactive": true
+  }
+ },
+ "order": [
+  "Main.dc.html",
+  "WbWrite.dc.html",
+  "WbAssemble.dc.html",
+  "WbRun.dc.html",
+  "DockRunTop.dc.html",
+  "DockRunTopPipeline.dc.html",
+  "DockRunTopDevices.dc.html",
+  "DockRunTopInspector.dc.html",
+  "DockRunBottom.dc.html",
+  "DockRunBottomFpu.dc.html",
+  "DockRunBottomCp0.dc.html",
+  "DockRunBottomMemory.dc.html",
+  "DockRunBottomStack.dc.html",
+  "DockRunBottomVariables.dc.html",
+  "DockConsole.dc.html",
+  "DockConsoleMessages.dc.html",
+  "DockWrite.dc.html",
+  "DockWriteOutline.dc.html",
+  "DockWriteProblems.dc.html",
+  "DockWriteExamples.dc.html",
+  "DockAssemble.dc.html",
+  "DockAssembleLabels.dc.html",
+  "DockAssembleLayout.dc.html",
+  "DockAssembleEncoding.dc.html",
+  "WbWriteEmpty.dc.html",
+  "WbWriteUnsaved.dc.html",
+  "WbWriteLarge.dc.html",
+  "WbAssembleFailed.dc.html",
+  "WbAssembleStale.dc.html",
+  "WbRunRunning.dc.html",
+  "WbRunBreakpoint.dc.html",
+  "WbRunException.dc.html",
+  "WbRunExited.dc.html",
+  "WbRunRewound.dc.html",
+  "WbRunStress.dc.html",
+  "WbRunInput.dc.html",
+  "EdgeRunTopMachine.dc.html",
+  "EdgeRunTopPipeline.dc.html",
+  "EdgeRunTopDevices.dc.html",
+  "EdgeRunTopInspector.dc.html",
+  "EdgeRunBottomRegisters.dc.html",
+  "EdgeRunBottomFpu.dc.html",
+  "EdgeRunBottomCp0.dc.html",
+  "EdgeRunBottomMemory.dc.html",
+  "EdgeRunBottomStack.dc.html",
+  "EdgeRunBottomVariables.dc.html",
+  "EdgeConsole.dc.html",
+  "EdgeConsoleMessages.dc.html",
+  "EdgeWriteReference.dc.html",
+  "EdgeWriteOutline.dc.html",
+  "EdgeWriteProblems.dc.html",
+  "EdgeAssembleReport.dc.html",
+  "EdgeAssembleLabels.dc.html",
+  "EdgeAssembleLayout.dc.html",
+  "EdgeAssembleEncoding.dc.html",
+  "FailedAssembleLabels.dc.html",
+  "WbRunExit2.dc.html",
+  "WbRunBadJump.dc.html",
+  "WbRunSyscallErr.dc.html",
+  "WbRunFallOff.dc.html",
+  "WbRunPaused6.dc.html",
+  "WbRunSleeping.dc.html",
+  "WbRunHandler.dc.html",
+  "WbRunInterrupt.dc.html",
+  "WbRunStuck.dc.html",
+  "WbAssembleIncludeMissing.dc.html",
+  "ConsoleReadString.dc.html",
+  "ConsoleReadChar.dc.html",
+  "ConsoleReadFloat.dc.html",
+  "ConsolePaste.dc.html",
+  "ConsoleNoProgram.dc.html",
+  "WbWindow.dc.html",
+  "WinWelcome.dc.html",
+  "WinSettings.dc.html",
+  "WinSettingsArgs.dc.html",
+  "WinBreakpoints.dc.html",
+  "WinInclude.dc.html",
+  "WinReference.dc.html",
+  "WinShortcuts.dc.html",
+  "WinConfirm.dc.html",
+  "WinInputDialog.dc.html",
+  "WinMessage.dc.html",
+  "RunSplit.dc.html",
+  "RunCockpit.dc.html",
+  "RunStage.dc.html",
+  "LabWrite.dc.html",
+  "LabAssemble.dc.html",
+  "LabRun.dc.html",
+  "LabMachine.dc.html",
+  "LabWriteDark.dc.html",
+  "LabAssembleDark.dc.html",
+  "LabRunDark.dc.html",
+  "LabWritePhosphor.dc.html",
+  "LabAssemblePhosphor.dc.html",
+  "LabRunPhosphor.dc.html",
+  "Blueprint.dc.html",
+  "Terminal.dc.html",
+  "Classroom.dc.html",
+  "Datapath.dc.html",
+  "Machine.dc.html",
+  "Visualizers.dc.html",
+  "Ideas.dc.html",
+  "WbRunOverflow.dc.html",
+  "WbRunTrap.dc.html",
+  "WbRunBreak.dc.html",
+  "WbRunDivZero.dc.html",
+  "WbRunDivSilent.dc.html",
+  "WbRunTextStore.dc.html",
+  "WbRunHistStart.dc.html",
+  "WbRunHistOff.dc.html",
+  "WbRunStepOver.dc.html",
+  "WbRunStepOut.dc.html",
+  "WbRunStepOutMain.dc.html",
+  "DockRunBottomMemEdit.dc.html",
+  "DockRunBottomMemEditBad.dc.html",
+  "DockRunBottomMemDouble.dc.html",
+  "DockRunBottomMemDoubleBad.dc.html",
+  "DockRunBottomMemRunning.dc.html",
+  "DockConsoleCapped.dc.html",
+  "WbAssembleWarnings.dc.html",
+  "DockAssembleWarnings.dc.html",
+  "WbWriteHover.dc.html",
+  "WbWriteNavigate.dc.html",
+  "WbWriteEncoding.dc.html",
+  "DockRunTopDevicesConfig.dc.html",
+  "DockRunTopDevicesKeys.dc.html",
+  "DockRunTopDecoder.dc.html",
+  "DockRunTopConverter.dc.html",
+  "DockRunTopPipelineOptions.dc.html",
+  "DockRunTopPipelineDropped.dc.html",
+  "WinStatistics.dc.html",
+  "WinExportMenu.dc.html",
+  "WinExportSheet.dc.html",
+  "WinExportRange.dc.html",
+  "WinUnsavedExit.dc.html",
+  "WinSettingsAssembler.dc.html",
+  "WinSettingsEditor.dc.html",
+  "WinSettingsDisplay.dc.html",
+  "WinContextMenus.dc.html",
+  "WinToasts.dc.html",
+  "SysDesignLight.dc.html",
+  "SysDesignDark.dc.html",
+  "SysDesignPhosphor.dc.html",
+  "SysRunDark.dc.html",
+  "SysRunPhosphor.dc.html",
+  "SysNarrow1280.dc.html",
+  "SysNarrow1024.dc.html"
+ ],
+ "notes": {
+  "wbStages": {
+   "x": 0,
+   "y": -300,
+   "text": "Workbench · the three stages",
+   "kind": "title1",
+   "maxW": 4480,
+   "page": "wb"
+  },
+  "wbRunTop": {
+   "x": 0,
+   "y": 1020,
+   "text": "Run stage · top dock tabs",
+   "kind": "title1",
+   "maxW": 2480,
+   "page": "wb"
+  },
+  "wbRunBottom": {
+   "x": 0,
+   "y": 1790,
+   "text": "Run stage · bottom dock tabs",
+   "kind": "title1",
+   "maxW": 3760,
+   "page": "wb"
+  },
+  "wbConsole": {
+   "x": 0,
+   "y": 2492,
+   "text": "Run stage · console dock tabs",
+   "kind": "title1",
+   "maxW": 1728,
+   "page": "wb"
+  },
+  "wbWrite": {
+   "x": 0,
+   "y": 2988,
+   "text": "Write stage · side dock tabs",
+   "kind": "title1",
+   "maxW": 2160,
+   "page": "wb"
+  },
+  "wbAssemble": {
+   "x": 0,
+   "y": 4066,
+   "text": "Assemble stage · side dock tabs",
+   "kind": "title1",
+   "maxW": 2240,
+   "page": "wb"
+  },
+  "stWrite": {
+   "x": 0,
+   "y": -300,
+   "text": "Write · states",
+   "kind": "title1",
+   "maxW": 4480,
+   "page": "states"
+  },
+  "stAssemble": {
+   "x": 0,
+   "y": 1020,
+   "text": "Assemble · states",
+   "kind": "title1",
+   "maxW": 2960,
+   "page": "states"
+  },
+  "stRun": {
+   "x": 0,
+   "y": 2340,
+   "text": "Run · states (the default “paused after Step Over” state is on the Workbench page)",
+   "kind": "title1",
+   "maxW": 10560,
+   "page": "states"
+  },
+  "stTop": {
+   "x": 0,
+   "y": 3660,
+   "text": "Edge cases · Run top dock",
+   "kind": "title1",
+   "maxW": 2480,
+   "page": "states"
+  },
+  "stBottom": {
+   "x": 0,
+   "y": 4430,
+   "text": "Edge cases · Run bottom dock",
+   "kind": "title1",
+   "maxW": 3760,
+   "page": "states"
+  },
+  "stConsole": {
+   "x": 0,
+   "y": 5132,
+   "text": "Edge cases · Console dock",
+   "kind": "title1",
+   "maxW": 1728,
+   "page": "states"
+  },
+  "stWriteDock": {
+   "x": 0,
+   "y": 5628,
+   "text": "Edge cases · Write side dock",
+   "kind": "title1",
+   "maxW": 1600,
+   "page": "states"
+  },
+  "stAssembleDock": {
+   "x": 0,
+   "y": 6706,
+   "text": "Edge cases · Assemble side dock",
+   "kind": "title1",
+   "maxW": 2820,
+   "page": "states"
+  },
+  "mRunEnd": {
+   "x": 0,
+   "y": -300,
+   "text": "Run · how programs end",
+   "kind": "title1",
+   "maxW": 6000,
+   "page": "more"
+  },
+  "mRunPause": {
+   "x": 0,
+   "y": 1020,
+   "text": "Run · pausing, sleeping, exceptions & interrupts",
+   "kind": "title1",
+   "maxW": 7520,
+   "page": "more"
+  },
+  "mAsm": {
+   "x": 0,
+   "y": 2340,
+   "text": "Assemble · include problems",
+   "kind": "title1",
+   "maxW": 1440,
+   "page": "more"
+  },
+  "mCon": {
+   "x": 0,
+   "y": 3660,
+   "text": "Console · input modes",
+   "kind": "title1",
+   "maxW": 4440,
+   "page": "more"
+  },
+  "wMenu": {
+   "x": 0,
+   "y": -300,
+   "text": "Menu, first run & settings",
+   "kind": "title1",
+   "maxW": 6000,
+   "page": "windows"
+  },
+  "wWin": {
+   "x": 0,
+   "y": 1020,
+   "text": "Windows",
+   "kind": "title1",
+   "maxW": 6000,
+   "page": "windows"
+  },
+  "wDlg": {
+   "x": 0,
+   "y": 2340,
+   "text": "Syscall dialogs (50–59) — modal over Run",
+   "kind": "title1",
+   "maxW": 4480,
+   "page": "windows"
+  },
+  "runTitle": {
+   "x": 0,
+   "y": -300,
+   "text": "Stage 3 · Run & inspect — layout variations",
+   "kind": "title1",
+   "maxW": 4480,
+   "page": "run"
+  },
+  "labLight": {
+   "x": 0,
+   "y": -300,
+   "text": "Blueprint Lab · Light",
+   "kind": "title1",
+   "maxW": 6000,
+   "page": "lab"
+  },
+  "labDark": {
+   "x": 0,
+   "y": 1020,
+   "text": "Blueprint Lab · Dark",
+   "kind": "title1",
+   "maxW": 4480,
+   "page": "lab"
+  },
+  "labPhosphor": {
+   "x": 0,
+   "y": 2340,
+   "text": "Blueprint Lab · Phosphor overlay",
+   "kind": "title1",
+   "maxW": 4480,
+   "page": "lab"
+  },
+  "themes": {
+   "x": 0,
+   "y": -300,
+   "text": "Theme directions",
+   "kind": "title1",
+   "maxW": 6000,
+   "page": "explore"
+  },
+  "features": {
+   "x": 0,
+   "y": 1120,
+   "text": "Feature concepts",
+   "kind": "title1",
+   "maxW": 6000,
+   "page": "explore"
+  },
+  "mExc": {
+   "x": 0,
+   "y": 4320,
+   "text": "Run · exceptions with no handler (Ov, Tr, Bp, divide by zero, store to .text)",
+   "kind": "title1",
+   "maxW": 7520,
+   "page": "more"
+  },
+  "mHist": {
+   "x": 0,
+   "y": 5640,
+   "text": "Run · step-back limits and Step Over / Step Out",
+   "kind": "title1",
+   "maxW": 7520,
+   "page": "more"
+  },
+  "mWA": {
+   "x": 0,
+   "y": 6960,
+   "text": "Write & Assemble · warnings, editor aids, encodings",
+   "kind": "title1",
+   "maxW": 7520,
+   "page": "more"
+  },
+  "mDock": {
+   "x": 0,
+   "y": 8280,
+   "text": "Docks · Memory editing, Messages cap, Devices, Inspector tools, Pipeline options",
+   "kind": "title1",
+   "maxW": 7520,
+   "page": "more"
+  },
+  "wStat": {
+   "x": 0,
+   "y": 3660,
+   "text": "Statistics & Export",
+   "kind": "title1",
+   "maxW": 7520,
+   "page": "windows"
+  },
+  "wSet": {
+   "x": 0,
+   "y": 4980,
+   "text": "Unsaved changes & the other Settings pages",
+   "kind": "title1",
+   "maxW": 7520,
+   "page": "windows"
+  },
+  "wCtx": {
+   "x": 0,
+   "y": 6300,
+   "text": "Context menus & notifications",
+   "kind": "title1",
+   "maxW": 7520,
+   "page": "windows"
+  },
+  "sTok": {
+   "x": 0,
+   "y": -300,
+   "text": "Design system · tokens, type, components in all three themes",
+   "kind": "title1",
+   "maxW": 7520,
+   "page": "system"
+  },
+  "sThm": {
+   "x": 0,
+   "y": 3000,
+   "text": "Run stage in Dark and Phosphor, and narrow windows",
+   "kind": "title1",
+   "maxW": 7520,
+   "page": "system"
+  }
+ },
+ "designSystems": []
+}

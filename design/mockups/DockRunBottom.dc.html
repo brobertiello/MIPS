@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Run bottom dock</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 560px; height: 402px; box-sizing: border-box; background: #FFFFFF; border: 2px solid #10233F; color: #10233F; font-family: 'IBM Plex Sans', system-ui, sans-serif; display: flex; flex-direction: column; overflow: hidden">
+  <div style="height: 36px; flex-shrink: 0; display: flex; align-items: stretch; padding: 0 8px; border-bottom: 1px solid #10233F">
+    <sc-for list="{{tabs}}" as="t" hint-placeholder-count="6">
+      <button onClick="{{t.pick}}" style="border: 0; background: transparent; padding: 0 9px; font: 600 12px 'IBM Plex Sans', sans-serif; color: {{t.color}}; border-bottom: {{t.bar}}; cursor: pointer; white-space: nowrap">{{t.label}}</button>
+    </sc-for>
+    <sc-if value="{{runningStrip}}" hint-placeholder-val="{{false}}"><span title="Values refresh 4× a second while running at max speed. Pause (F6) to edit." style="margin-left: auto; align-self: center; font-size: 11px; font-weight: 600; color: #15803D; white-space: nowrap">● live snapshot</span></sc-if>
+  </div>
+
+  <!-- REGISTERS -->
+  <sc-if value="{{is.registers}}" hint-placeholder-val="{{true}}">
+    <div style="flex: 1; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; min-height: 0; position: relative">
+      <div style="display: flex; gap: 10px; align-items: center; font-size: 12px"><span style="padding: 2px 8px; border: 1px solid #10233F; white-space: nowrap">{{regFormat}} ▾</span><span style="color: #4A5B74; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{regNote}}</span></div>
+      <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; font-family: 'IBM Plex Mono', monospace; font-size: {{regFont}}">
+        <sc-for list="{{regs}}" as="r" hint-placeholder-count="35">
+          <div style="display: flex; justify-content: space-between; gap: 4px; padding: 3px 6px; border: {{r.border}}; background: {{r.bg}}; white-space: nowrap"><span style="color: {{r.nameColor}}">{{r.name}}</span><span style="color: {{r.valColor}}">{{r.value}}</span></div>
+        </sc-for>
+      </div>
+      <sc-if value="{{regEdit}}" hint-placeholder-val="{{false}}">
+        <div style="position: absolute; left: 152px; top: 84px; width: 270px; background: #FFFFFF; border: 2px solid #B91C1C; box-shadow: 4px 4px 0 rgba(16,35,63,0.15); padding: 8px 10px; font-size: 12px; display: flex; flex-direction: column; gap: 6px">
+          <div style="display: flex; gap: 6px; align-items: center"><b style="font-family: 'IBM Plex Mono', monospace">$t1 =</b><input aria-label="New value for $t1" value="0x1g" style="flex: 1; height: 24px; border: 2px solid #B91C1C; padding: 0 6px; font: 12px 'IBM Plex Mono', monospace; color: #10233F; background: #FFFFFF"></div>
+          <div style="color: #B91C1C">“0x1g” isn’t a number. Try 42, -7, 0x2a, 0b101 or 'A'.</div>
+          <div style="color: #4A5B74">Enter saves · Esc cancels · Back undoes the change</div>
+        </div>
+      </sc-if>
+    </div>
+  </sc-if>
+
+  <!-- FPU -->
+  <sc-if value="{{is.fpu}}" hint-placeholder-val="{{false}}">
+    <div style="flex: 1; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; min-height: 0">
+      <div style="display: flex; gap: 10px; align-items: center; font-size: 12px"><span style="padding: 2px 8px; border: 1px solid #10233F; background: #10233F; color: #FFFFFF">Single</span><span style="padding: 2px 8px; border: 1px solid #10233F">Double (pairs)</span><span style="color: #4A5B74">raw bits + value · long values end in …, full value on hover</span></div>
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 14px; font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; line-height: 17.5px">
+        <sc-for list="{{fprs}}" as="f" hint-placeholder-count="32">
+          <div style="display: grid; grid-template-columns: 40px 76px minmax(0, 1fr); background: {{f.bg}}"><span style="color: #4A5B74">{{f.name}}</span><span>{{f.hex}}</span><span style="text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: {{f.color}}">{{f.val}}</span></div>
+        </sc-for>
+      </div>
+      <div style="display: flex; gap: 6px; align-items: center; font-size: 12px; margin-top: auto"><b>Condition flags</b><sc-for list="{{fcc}}" as="c" hint-placeholder-count="8"><span style="padding: 1px 6px; border: {{c.border}}; background: {{c.bg}}; font-family: 'IBM Plex Mono', monospace">{{c.label}}</span></sc-for></div>
+    </div>
+  </sc-if>
+
+  <!-- CP0 -->
+  <sc-if value="{{is.cp0}}" hint-placeholder-val="{{false}}">
+    <div style="flex: 1; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow: hidden">
+      <sc-if value="{{cp0Banner.show}}" hint-placeholder-val="{{false}}">
+        <div style="background: {{cp0Banner.bg}}; border-left: 4px solid {{cp0Banner.color}}; padding: 5px 10px; font-size: 12px; line-height: 17px; color: {{cp0Banner.fg}}">{{cp0Banner.text}}</div>
+      </sc-if>
+      <sc-for list="{{cp0}}" as="c" hint-placeholder-count="4">
+        <div style="border: {{c.border}}; background: {{c.bg}}; padding: 5px 10px">
+          <div style="display: flex; align-items: baseline; gap: 8px"><b style="font-size: 13px">{{c.name}}</b><span style="font-size: 11px; color: #4A5B74">{{c.num}}</span><span style="margin-left: auto; font-family: 'IBM Plex Mono', monospace; font-size: 13px; font-weight: {{c.weight}}">{{c.value}}</span></div>
+          <div style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; font-family: 'IBM Plex Mono', monospace; font-size: 11px">
+            <sc-for list="{{c.bits}}" as="b" hint-placeholder-count="4"><span style="padding: 0 6px; border: {{b.border}}; background: {{b.bg}}; color: {{b.fg}}">{{b.label}}</span></sc-for>
+          </div>
+          <div style="font-size: 11.5px; color: #2C3E58; margin-top: 2px">{{c.note}}</div>
+        </div>
+      </sc-for>
+    </div>
+  </sc-if>
+
+  <!-- MEMORY -->
+  <sc-if value="{{is.memory}}" hint-placeholder-val="{{false}}">
+    <div style="flex: 1; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow: hidden">
+      <div style="display: flex; gap: 4px; flex-wrap: wrap; font-size: 11px">
+        <sc-for list="{{jumps}}" as="j" hint-placeholder-count="7"><span style="padding: 2px 7px; border: 1px solid #10233F; background: {{j.bg}}; color: {{j.fg}}">{{j.label}}</span></sc-for>
+      </div>
+      <div style="display: flex; gap: 6px; align-items: center; font-size: 12px">
+        <label for="mem-go" style="font-weight: 600">Go to</label>
+        <input id="mem-go" value="{{memGo.value}}" style="width: 120px; height: 24px; border: {{memGo.border}}; padding: 0 6px; font: 12px 'IBM Plex Mono', monospace; color: #10233F; background: #FFFFFF">
+        <span style="padding: 2px 8px; border: 1px solid #10233F">{{memGo.unit}} ▾</span><span style="padding: 2px 8px; border: 1px solid #10233F">{{memGo.fmt}} ▾</span>
+        <span style="margin-left: auto; color: {{memGo.noteColor}}; white-space: nowrap">{{memGo.note}}</span>
+      </div>
+      <sc-if value="{{memNotice.show}}" hint-placeholder-val="{{false}}">
+        <div style="display: flex; align-items: center; gap: 8px; padding: 3px 8px; background: {{memNotice.bg}}; border-left: 4px solid {{memNotice.color}}; font-size: 12px; color: {{memNotice.color}}; font-weight: 600"><span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{memNotice.text}}</span><span style="margin-left: auto; font-weight: 400; color: #4A5B74; white-space: nowrap">{{memNotice.tail}}</span></div>
+      </sc-if>
+      <sc-if value="{{memHex}}" hint-placeholder-val="{{true}}">
+        <div style="display: grid; grid-template-columns: 76px repeat(4, minmax(0, 1fr)) 112px; font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; line-height: 21px">
+          <span style="color: #4A5B74">address</span><span style="color: #4A5B74">+0</span><span style="color: #4A5B74">+4</span><span style="color: #4A5B74">+8</span><span style="color: #4A5B74">+c</span><span style="color: #4A5B74">ascii</span>
+          <sc-for list="{{mem}}" as="m" hint-placeholder-count="8">
+            <span style="color: #4A5B74; background: {{m.rowBg}}">{{m.addr}}</span>
+            <sc-for list="{{m.words}}" as="w" hint-placeholder-count="4"><span style="background: {{w.bg}}; font-weight: {{w.weight}}; outline: {{w.outline}}; color: {{w.color}}">{{w.v}}</span></sc-for>
+            <span style="background: {{m.rowBg}}; white-space: nowrap; overflow: hidden">{{m.ascii}}</span>
+          </sc-for>
+        </div>
+      </sc-if>
+      <sc-if value="{{memBin}}" hint-placeholder-val="{{false}}">
+        <div style="display: flex; flex-direction: column; font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; line-height: 21px">
+          <div style="display: grid; grid-template-columns: 82px minmax(0, 1fr) 90px; color: #4A5B74"><span>address</span><span>binary · one word per row</span><span style="text-align: right">as int</span></div>
+          <sc-for list="{{memB}}" as="m" hint-placeholder-count="8">
+            <sc-if value="{{m.word}}" hint-placeholder-val="{{true}}"><div style="display: grid; grid-template-columns: 82px minmax(0, 1fr) 90px; background: {{m.bg}}"><span style="color: #4A5B74">{{m.addr}}</span><span style="letter-spacing: 0.02em">{{m.bits}}</span><span style="text-align: right">{{m.int}}</span></div></sc-if>
+            <sc-if value="{{m.gap}}" hint-placeholder-val="{{false}}"><div style="margin: 2px 0; padding: 0 8px; border: 1px dashed #9AABC2; background: #F3F6FA; font-family: 'IBM Plex Sans', sans-serif; font-size: 11.5px; color: #4A5B74; display: flex"><span>⋯ {{m.text}}</span><span style="margin-left: auto; color: #1F5FD1">skip ▸</span></div></sc-if>
+          </sc-for>
+        </div>
+      </sc-if>
+      <sc-if value="{{memDbl}}" hint-placeholder-val="{{false}}">
+        <div style="display: grid; grid-template-columns: 76px repeat(2, minmax(0, 1fr)) 112px; font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; line-height: 21px">
+          <span style="color: #4A5B74">address</span><span style="color: #4A5B74">+0 (double)</span><span style="color: #4A5B74">+8 (double)</span><span style="color: #4A5B74">ascii</span>
+          <sc-for list="{{memD}}" as="m" hint-placeholder-count="6">
+            <span style="color: #4A5B74; background: {{m.rowBg}}">{{m.addr}}</span>
+            <sc-for list="{{m.words}}" as="w" hint-placeholder-count="2"><span style="background: {{w.bg}}; font-weight: {{w.weight}}; outline: {{w.outline}}; color: {{w.color}}; margin-right: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{w.v}}</span></sc-for>
+            <span style="background: {{m.rowBg}}; white-space: nowrap; overflow: hidden">{{m.ascii}}</span>
+          </sc-for>
+        </div>
+      </sc-if>
+      <sc-if value="{{memEd.show}}" hint-placeholder-val="{{false}}">
+        <div style="border: 2px solid {{memEd.line}}; background: #FFFFFF; box-shadow: 4px 4px 0 rgba(16,35,63,0.15); padding: 6px 10px; font-size: 12px; line-height: 17px; display: flex; flex-direction: column; gap: 3px">
+          <div style="display: flex; gap: 8px; align-items: baseline; min-width: 0"><b style="white-space: nowrap">{{memEd.title}}</b><span style="font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; color: #4A5B74; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{memEd.where}}</span><span style="margin-left: auto; color: #4A5B74; white-space: nowrap">Enter = apply, Esc = cancel.</span></div>
+          <div style="color: {{memEd.color}}; font-weight: 600">{{memEd.status}}</div>
+          <div style="font-size: 11.5px; color: #4A5B74">{{memEd.log}}</div>
+        </div>
+      </sc-if>
+      <div style="margin-top: auto; font-size: 11.5px; color: #4A5B74; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{memFoot}}</div>
+    </div>
+  </sc-if>
+
+  <!-- STACK -->
+  <sc-if value="{{is.stack}}" hint-placeholder-val="{{false}}">
+    <div style="flex: 1; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow: hidden">
+      <sc-if value="{{stackWarn}}" hint-placeholder-val="{{false}}">
+        <div style="background: #FFF1D6; border-left: 4px solid #C2410C; padding: 5px 10px; font-size: 12px; line-height: 17px; color: #9A3412"><b>Possible runaway recursion</b> — 31,201 frames of msort, 0.5 MB deep, and lo/hi never change. <span style="text-decoration: underline">Show the base case</span></div>
+      </sc-if>
+      <div style="font-size: 12px; color: #4A5B74">{{stackNote}}</div>
+      <div style="display: grid; grid-template-columns: 70px 92px 92px minmax(0, 1fr); font-family: 'IBM Plex Mono', monospace; font-size: 12px; line-height: 22px">
+        <sc-for list="{{stack}}" as="s" hint-placeholder-count="10">
+          <span style="color: #9A3412; font-weight: 600; background: {{s.bg}}; border-top: {{s.rule}}">{{s.off}}</span><span style="color: #4A5B74; background: {{s.bg}}; border-top: {{s.rule}}">{{s.addr}}</span><span style="background: {{s.bg}}; border-top: {{s.rule}}">{{s.word}}</span><span style="font-family: 'IBM Plex Sans', sans-serif; font-size: 12px; background: {{s.bg}}; border-top: {{s.rule}}; color: {{s.color}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{s.meaning}}</span>
+        </sc-for>
+      </div>
+      <div style="margin-top: auto; font-size: 11.5px; color: #4A5B74; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{stackFoot}}</div>
+    </div>
+  </sc-if>
+
+  <!-- VARIABLES -->
+  <sc-if value="{{is.variables}}" hint-placeholder-val="{{false}}">
+    <div style="flex: 1; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow: hidden">
+      <div style="display: flex; gap: 8px; align-items: center; font-size: 12px"><input aria-label="Filter labels" placeholder="Filter labels…" style="width: 160px; height: 24px; border: 1px solid #9AABC2; padding: 0 6px; font: 12px 'IBM Plex Sans', sans-serif; color: #10233F; background: #FFFFFF"><span style="color: #4A5B74; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{varNote}}</span></div>
+      <div style="display: grid; grid-template-columns: 100px 88px minmax(0, 1fr) 68px; font-size: 12px; line-height: 24px">
+        <span style="color: #4A5B74; font-weight: 600">name</span><span style="color: #4A5B74; font-weight: 600">type</span><span style="color: #4A5B74; font-weight: 600">value</span><span style="color: #4A5B74; font-weight: 600">address</span>
+        <sc-for list="{{vars}}" as="v" hint-placeholder-count="7">
+          <span style="font-family: 'IBM Plex Mono', monospace; color: #C2410C; font-weight: 600; border-top: 1px dashed #B7C4D6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 6px">{{v.name}}</span><span style="font-family: 'IBM Plex Mono', monospace; border-top: 1px dashed #B7C4D6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{v.type}}</span><span style="font-family: 'IBM Plex Mono', monospace; border-top: 1px dashed #B7C4D6; background: {{v.bg}}; color: {{v.color}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 6px">{{v.value}}</span><span style="font-family: 'IBM Plex Mono', monospace; color: #4A5B74; border-top: 1px dashed #B7C4D6">{{v.addr}}</span>
+        </sc-for>
+      </div>
+      <div style="margin-top: auto; font-size: 11.5px; color: #4A5B74">{{varFoot}}</div>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"tab":{"editor":"enum","options":["registers","fpu","cp0","memory","stack","variables"],"default":"registers"},"state":{"editor":"enum","options":["normal","running","exception","edge","handler","interrupt","stuck","badjump","reset","overflow","trap","brk","divzero","divraw","textstore","stepover","memedit","memeditbad","memdouble","memdoublebad","memrunning"],"default":"normal"},"pc":{"editor":"text","default":""},"v0":{"editor":"text","default":""},"a0":{"editor":"text","default":""},"$preview":{"width":560,"height":402}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { tab: props.tab || 'registers' }; }
+  renderVals() {
+    const st = this.props.state || 'normal';
+    const exc = st === 'exception', edge = st === 'edge';
+    const errSt = /^(overflow|trap|brk|divzero|textstore)$/.test(st);
+    const memSt = /^mem/.test(st);
+    const liveSt = st === 'running' || st === 'stepover' || st === 'memrunning';
+    const cur = this.state.tab;
+    const defs = [['registers', 'Registers'], ['fpu', 'FPU'], ['cp0', (exc || errSt || /handler|interrupt|stuck|badjump/.test(st)) ? 'CP0 ●' : edge ? 'CP0 ◐' : 'CP0'], ['memory', 'Memory'], ['stack', edge ? 'Stack ▲' : 'Stack'], ['variables', 'Variables']];
+    const tabs = defs.map(([id, label]) => ({ label, color: id === cur ? '#10233F' : ((exc || errSt || st === 'stuck' || st === 'badjump') && id === 'cp0' ? '#B91C1C' : /handler|interrupt/.test(st) && id === 'cp0' ? '#1F5FD1' : edge && id === 'stack' ? '#C2410C' : '#4A5B74'), bar: id === cur ? '3px solid #1F5FD1' : '3px solid transparent', pick: () => this.setState({ tab: id }) }));
+    const is = {}; defs.forEach(([id]) => { is[id] = id === cur; });
+
+    // Registers
+    const names = ['zero','at','v0','v1','a0','a1','a2','a3','t0','t1','t2','t3','t4','t5','t6','t7','s0','s1','s2','s3','s4','s5','s6','s7','t8','t9','k0','k1','gp','sp','fp','ra'];
+    let vals = { at: '10010000', v0: '00000001', a0: '00000001', s0: '00000002', s1: '00000001', gp: '10008000', sp: '7fffeff4', ra: '00400068' };
+    let ch = { v0: 1, ra: 1 }, pc = '00400068', regFormat = 'Hex', regNote = 'changed last step are outlined · double-click a value to edit while paused', regFont = '12px';
+    if (st === 'running') { vals = Object.assign({}, vals, { v0: '00000001', a0: '00000007', s0: '00000009', s1: '00009d80', t1: '00000001', sp: '7fffefe4', ra: '00400068' }); ch = {}; pc = '0040004c'; regNote = 'editing is off while running'; }
+    if (exc) { vals = Object.assign({}, vals, { sp: '7fffeff6', ra: '00400038', a0: '00000003', s0: '00000003' }); ch = { sp: 1 }; pc = '00400044'; }
+    if (edge) {
+      regFormat = 'Decimal (signed)'; regFont = '11px'; regNote = 'widest value is 11 chars — cells shrink the font, never wrap or cut';
+      vals = { at: '268500992', v0: '-2147483648', v1: '2147483647', a0: '-1', a1: '-32768', t0: '1000000000', t1: '-559038737', t2: '42', s0: '-2147483647', s7: '99', gp: '268468224', sp: '2147479508', fp: '0', ra: '4194408', k0: '-1' };
+      ch = { v0: 1, v1: 1, a0: 1, t1: 1, k0: 1 };
+    }
+    const kt = { handler: { k0: '0040004c', k1: '0000000c', pc: '800001ac' }, interrupt: { k0: '00000100', k1: '00000000', pc: '800001b0' }, stuck: { k0: '00400048', k1: '0000000c', pc: '800001a8' } }[st];
+    if (kt) { vals = Object.assign({}, vals, { k0: kt.k0, k1: kt.k1 }); ch = { k0: 1, k1: 1 }; pc = kt.pc; regNote = 'pc is in .ktext — your exception handler'; }
+    if (st === 'badjump') { vals = Object.assign({}, vals, { ra: '00000000', v0: '00000004' }); ch = {}; pc = '00000000'; regNote = '$ra was 0, so jr $ra jumped to address 0'; }
+    let bad = {}, badPc = false, hiV = edge ? '-1' : '00000000', loV = edge ? '-2' : '00000002';
+    const G = { gp: '10008000', sp: '7fffeffc' };
+    const RX = {
+      reset: { vals: G, pc: '00400000', note: 'fresh after Reset: only $gp, $sp and pc are set · nothing has run', lo: '00000000' },
+      overflow: { vals: Object.assign({ at: '10010000', v0: '1c8cfc00', a0: '0000000c', t0: '00000001', t1: '00000001', s0: '0000000c', s2: '7233f000', ra: '00400038' }, G), pc: '00400038', bad: { s2: 1, v0: 1 }, note: '$s2 kept 0x7233f000 (1916006400): an add that overflows writes nothing', lo: '00000000' },
+      trap: { vals: Object.assign({ at: '10010000', v0: '0000000d', s0: '0000000d', t1: '00000000' }, G), pc: '00400020', bad: { t1: 1, zero: 1 }, note: 'teq compared $t1 with $zero: 0 == 0, so it trapped', lo: '00000000' },
+      brk: { vals: Object.assign({ at: '10010000', v0: '0000000d', s0: '0000000d', t1: '00000000' }, G), pc: '0040007c', note: 'break changes no registers · its code (1) is inside the instruction word', lo: '00000000' },
+      divzero: { vals: Object.assign({ at: '10010000', v0: '00000001', t0: '00000001', t1: '00000001', ra: '00400038' }, G), pc: '0040003c', bad: { s0: 1 }, note: '$s0 = 0 is the divisor · the break ran before div, so HI/LO are untouched', lo: '00000000' },
+      divraw: { vals: Object.assign({ at: '10010000', v0: '00000001', t0: '00000001', t1: '00000001', s1: '00000006', ra: '00400038' }, G), pc: '00400040', ch: { s1: 1 }, warn: { lo: 1, hi: 1, s1: 1 }, note: 'div by $s0 = 0 left HI and LO as they were (from n = 4) · mflo copied the old 6', lo: '00000006' },
+      textstore: { vals: { at: '24020000', t0: '00400040', t1: '24020001', gp: '10008000', sp: '7fffeffc' }, pc: '00400010', bad: { t0: 1 }, note: '$t0 = 0x00400040 points into .text (fact) · the store was blocked', lo: '00000000' },
+      stepover: { vals: Object.assign({ at: '10010000', v0: '00001000', a0: '10010840', a1: '00000210', a2: '0000021f', t0: '00000057', t2: '0000005c', s0: '00001000', ra: '00400494' }, G, { sp: '7fffef4c' }), pc: '00400538', note: 'stepping over · live snapshot, refreshed 4× a second', lo: '00000000' },
+    }[st];
+    if (RX) {
+      vals = RX.vals; pc = RX.pc; ch = RX.ch || {}; bad = Object.assign({}, RX.bad || {}); regNote = RX.note; loV = RX.lo; badPc = errSt; hiV = '00000000';
+      if (RX.warn) bad = Object.assign({}, bad, RX.warn);
+    }
+    if (st === 'memrunning') { vals = Object.assign({}, vals, { v0: '00000001', a0: '00000007', s0: '00000009', s1: '00009d80', t1: '00000001', sp: '7fffefe4', ra: '00400068' }); ch = {}; pc = '0040004c'; regNote = 'editing is off while running'; }
+    const warnSt = st === 'divraw';
+    if (this.props.pc) { pc = this.props.pc; ch = {}; }
+    if (this.props.v0) vals = Object.assign({}, vals, { v0: this.props.v0 });
+    if (this.props.a0) vals = Object.assign({}, vals, { a0: this.props.a0 });
+    const badLine = warnSt ? '#B45309' : '#B91C1C', badBg = warnSt ? '#FFF6E5' : '#FDECEC';
+    const R = (name, value, c, o) => { o = o || {}; return { name, value, border: o.bad ? '2px solid ' + badLine : c ? '2px solid #C2410C' : '1px solid #DCE5F0', bg: o.bad ? badBg : c ? '#FFF1D6' : '#FFFFFF', nameColor: o.bad ? badLine : c ? '#9A3412' : '#4A5B74', valColor: o.dim ? '#9AABC2' : '#10233F' }; };
+    const regs = names.map((n) => R('$' + n, vals[n] || (edge ? '0' : '00000000'), ch[n], { dim: n === 'zero', bad: bad[n] })).concat([R('pc', edge ? '4194408' : pc, exc, { bad: badPc }), R('hi', hiV, false, { bad: bad.hi }), R('lo', loV, false, { bad: bad.lo })]);
+
+    // FPU
+    let fv = { 0: ['40490fdb', '3.1415927'], 2: ['3f800000', '1.0'], 12: ['40490fdb', '3.1415927'], 13: ['00000000', '0.0'] };
+    if (edge) fv = {
+      0: ['7fc00000', 'NaN (0/0)'], 1: ['7f800000', '+Infinity'], 2: ['ff800000', '-Infinity'], 3: ['80000000', '-0.0'],
+      4: ['00000001', '1.4e-45 (denormal)'], 5: ['7f7fffff', '3.4028235e38 (max)'], 6: ['3dcccccd', '0.100000001490116119384765625'], 7: ['c0490fdb', '-3.1415927'],
+      12: ['54442d18', '3.141592653589793 (double $f12:$f13)'], 13: ['400921fb', '↑ high half of the double'],
+    };
+    const fprs = [];
+    for (let r = 0; r < 16; r++) {
+      for (const i of [r, r + 16]) {
+        const v = fv[i] || ['00000000', '0.0'];
+        const special = /NaN|Infinity|denormal/.test(v[1]);
+        fprs.push({ name: '$f' + i, hex: v[0], val: v[1], bg: i === 0 && !edge ? '#FFF1D6' : 'transparent', color: special ? '#B45309' : '#10233F' });
+      }
+    }
+    const fcc = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => { const on = edge ? i % 3 === 0 : i === 0; return { label: i + (on ? ' ✓' : ''), border: on ? '2px solid #1F5FD1' : '1px solid #9AABC2', bg: on ? '#E8EEF8' : '#FFFFFF' }; });
+
+    // CP0
+    const B = (label, on, alert) => ({ label, border: alert ? '2px solid #B91C1C' : on ? '2px solid #1F5FD1' : '1px solid #DCE5F0', bg: alert ? '#FDECEC' : on ? '#E8EEF8' : '#FFFFFF', fg: alert ? '#B91C1C' : '#10233F' });
+    const CR = (name, num, value, bits, note, hot) => ({ name, num, value, bits, note, border: hot ? '2px solid #B91C1C' : '1px solid #9AABC2', bg: hot ? '#FFF7F7' : '#FFFFFF', weight: hot ? 700 : 400 });
+    let cp0 = [
+      CR('Status', '$12', '0x0000ff11', [B('IE 1', true), B('EXL 0'), B('UM 1', true), B('IM7..0 = ff', true)], 'Interrupts enabled; not handling an exception.'),
+      CR('Cause', '$13', '0x00000000', [B('BD 0'), B('IP7..0 = 00'), B('ExcCode 0 · Int')], 'Set when an exception happens — also after a crash, so you can see why.'),
+      CR('EPC', '$14', '0x00000000', [], 'Address of the instruction that caused the last exception.'),
+      CR('BadVAddr', '$8', '0x00000000', [], 'The bad address of the last address error (read-only).'),
+    ];
+    let cp0Banner = { show: false };
+    if (exc) {
+      cp0Banner = { show: true, bg: '#FDECEC', color: '#B91C1C', fg: '#7F1D1D', text: 'No exception handler (.ktext) in this program, so the exception stopped it. CP0 still records why, as MARS does.' };
+      cp0 = [
+        CR('Status', '$12', '0x0000ff13', [B('IE 1', true), B('EXL 1', true, true), B('UM 1', true), B('IM7..0 = ff', true)], 'EXL = 1: set as if entering a handler, then the program stopped.', true),
+        CR('Cause', '$13', '0x00000014', [B('BD 0'), B('IP7..0 = 00'), B('ExcCode 5 · AdES', true, true)], 'Address error on store — the address wasn’t a multiple of 4.', true),
+        CR('EPC', '$14', '0x00400044', [], 'line 31 · sw $ra, 4($sp) — the instruction that faulted.', true),
+        CR('BadVAddr', '$8', '0x7fffeffa', [], '$sp + 4 = 0x7fffeff6 + 4 → ends in …a, not a multiple of 4.', true),
+      ];
+    }
+    if (edge) {
+      cp0Banner = { show: true, bg: '#FFF1D6', color: '#C2410C', fg: '#9A3412', text: 'Keyboard interrupt is pending (IP0, Cause bit 8) but your code turned interrupts off (IE = 0), so it will wait.' };
+      cp0 = [
+        CR('Status', '$12', '0x0000ff10', [B('IE 0', false, true), B('EXL 0'), B('UM 1', true), B('IM7..0 = ff', true)], 'IE = 0 — set by “mtc0 $t0, $12” on line 1,210.'),
+        CR('Cause', '$13', '0x00000100', [B('BD 0'), B('IP0 (bit 8) = 1 · keyboard', true), B('ExcCode 0 · Int')], 'An interrupt is waiting; it is taken as soon as IE = 1.'),
+        CR('EPC', '$14', '0x00401a2c', [], 'From the previous exception (syscall at line 1,301).'),
+        CR('BadVAddr', '$8', '0x00000000', [], 'No address error yet.'),
+      ];
+    }
+
+    if (st === 'handler') {
+      cp0Banner = { show: true, bg: '#E8EEF8', color: '#1F5FD1', fg: '#10233F', text: 'Your .ktext handler is running. EXL stays 1 until eret jumps back to EPC.' };
+      cp0 = [
+        CR('Status', '$12', '0x0000ff13', [B('IE 1', true), B('EXL 1', true), B('UM 1', true), B('IM7..0 = ff', true)], 'EXL = 1 while handling — interrupts wait.'),
+        CR('Cause', '$13', '0x00000030', [B('BD 0'), B('IP7..0 = 00'), B('ExcCode 12 · Ov', true)], 'Arithmetic overflow from add on line 18.'),
+        CR('EPC', '$14', '0x0040004c', [B('was 0x00400048', true)], 'Your handler added 4, so eret resumes after the add.'),
+        CR('BadVAddr', '$8', '0x00000000', [], 'Not used by overflow.'),
+      ];
+    }
+    if (st === 'interrupt') {
+      cp0Banner = { show: true, bg: '#E8EEF8', color: '#1F5FD1', fg: '#10233F', text: 'A key arrived: keyboard interrupt (IP0, Cause bit 8) → jumped to 0x80000180 between two instructions.' };
+      cp0 = [
+        CR('Status', '$12', '0x0000ff13', [B('IE 1', true), B('EXL 1', true), B('UM 1', true), B('IM7..0 = ff', true)], 'EXL = 1, so a second key waits until eret.'),
+        CR('Cause', '$13', '0x00000100', [B('BD 0'), B('IP0 (bit 8) = 1 · keyboard', true), B('ExcCode 0 · Int', true)], 'ExcCode 0 means interrupt, not an error. Reading 0xffff0004 clears it.'),
+        CR('EPC', '$14', '0x00400040', [], 'line 16 — the instruction that runs next. Interrupts don’t need +4.'),
+        CR('BadVAddr', '$8', '0x00000000', [], 'Not used by interrupts.'),
+      ];
+    }
+    if (st === 'stuck') {
+      cp0Banner = { show: true, bg: '#FDECEC', color: '#B91C1C', fg: '#7F1D1D', text: 'Same exception 1,000 times: eret returns to the add that overflows, so it fires again.' };
+      cp0 = [
+        CR('Status', '$12', '0x0000ff13', [B('IE 1', true), B('EXL 1', true), B('UM 1', true), B('IM7..0 = ff', true)], 'In the handler again (pass 1,000).'),
+        CR('Cause', '$13', '0x00000030', [B('BD 0'), B('IP7..0 = 00'), B('ExcCode 12 · Ov', true, true)], 'Overflow — again.', true),
+        CR('EPC', '$14', '0x00400048', [B('unchanged ✕', false, true)], 'Still the add on line 18. Add 4 to EPC before eret to skip it.', true),
+        CR('BadVAddr', '$8', '0x00000000', [], 'Not used by overflow.'),
+      ];
+    }
+    if (st === 'badjump') {
+      cp0Banner = { show: true, bg: '#FDECEC', color: '#B91C1C', fg: '#7F1D1D', text: 'Fetching an instruction from 0x00000000 raised AdEL — that address is below .text.' };
+      cp0 = [
+        CR('Status', '$12', '0x0000ff13', [B('IE 1', true), B('EXL 1', true, true), B('UM 1', true), B('IM7..0 = ff', true)], 'EXL = 1: stopped in exception mode.', true),
+        CR('Cause', '$13', '0x00000010', [B('BD 0'), B('IP7..0 = 00'), B('ExcCode 4 · AdEL', true, true)], 'Address error on load — instruction fetches count as loads.', true),
+        CR('EPC', '$14', '0x00000000', [], 'The bad PC itself — there is nothing to return to.', true),
+        CR('BadVAddr', '$8', '0x00000000', [], 'The address the fetch tried to read.', true),
+      ];
+    }
+    const EX = {
+      overflow: ['0x00000030', 'ExcCode 12 · Ov', 'Arithmetic overflow: 1916006400 + 479001600 = 2395008000 needs 33 bits.', '0x00400038', 'line 25 · add $s2, $s2, $v0 — the instruction that overflowed.', '0x00000000', 'Not used by overflow (unchanged).'],
+      trap: ['0x00000034', 'ExcCode 13 · Tr', 'Trap: the condition of teq was true (0 == 0).', '0x00400020', 'line 19 · teq $t1, $zero — the trap that fired.', '0x00000000', 'Not used by traps (unchanged).'],
+      brk: ['0x00000024', 'ExcCode 9 · Bp', 'Breakpoint exception from a break instruction (code 1).', '0x0040007c', 'line 45 · break 1 — at too_big.', '0x00000000', 'Not used by break (unchanged).'],
+      divzero: ['0x00000024', 'ExcCode 9 · Bp', 'Bp, not a divide error: the div pseudo-instruction checks the divisor and runs break.', '0x0040003c', 'line 25 · the break inside div $s1, $v0, $s0 (2nd of its 4 words).', '0x00000000', 'Not used by break (unchanged).'],
+      textstore: ['0x00000014', 'ExcCode 5 · AdES', 'Address error on store: .text is read-only while Self-modifying code is off.', '0x00400010', 'line 13 · sw $t1, 0($t0) — nothing was written.', '0x00400040', 'fact’s first instruction — the address the store tried to write.'],
+    }[st];
+    if (EX) {
+      cp0Banner = { show: true, bg: '#FDECEC', color: '#B91C1C', fg: '#7F1D1D', text: 'No exception handler (.ktext) in this program, so the exception stopped it. CP0 still records why, as MARS does.' };
+      cp0 = [
+        CR('Status', '$12', '0x0000ff13', [B('IE 1', true), B('EXL 1', true, true), B('UM 1', true), B('IM7..0 = ff', true)], 'EXL = 1: set as if entering a handler, then the program stopped.', true),
+        CR('Cause', '$13', EX[0], [B('BD 0'), B('IP7..0 = 00'), B(EX[1], true, true)], EX[2], true),
+        CR('EPC', '$14', EX[3], [], EX[4], true),
+        CR('BadVAddr', '$8', EX[5], [], EX[6], st === 'textstore'),
+      ];
+    }
+    if (st === 'divraw') {
+      cp0Banner = { show: true, bg: '#FFF6E5', color: '#B45309', fg: '#7C2D12', text: 'Nothing here changed: dividing by zero with the div instruction raises no exception (as in MARS). Only HI and LO tell the story.' };
+    }
+    // Memory
+    const jumpOn = memSt && st !== 'memrunning' ? '.data ✓' : '$sp ✓';
+    const jumps = [memSt && st !== 'memrunning' ? '.data ✓' : '.data', '.extern/$gp', 'heap', memSt && st !== 'memrunning' ? '$sp' : '$sp ✓', '.text', '.kdata', 'MMIO'].map((l) => ({ label: l, bg: l === jumpOn ? '#10233F' : '#FFFFFF', fg: l === jumpOn ? '#FFFFFF' : '#10233F' }));
+    const W = (v, hot, bad) => ({ v, bg: hot ? '#FFF1D6' : 'transparent', weight: hot || bad ? 700 : 400, outline: bad ? '2px solid #B91C1C' : 'none', color: bad ? '#B91C1C' : '#10233F' });
+    let mem = [
+      { addr: '7fffefe4', words: [W('00000000'), W('00000000'), W('00000001'), W('00400068')], ascii: '............h.@.', rowBg: 'transparent' },
+      { addr: '▸7fffeff4', words: [W('00000002', true), W('00400038'), W('00000000'), W('00000000')], ascii: '....8.@.........', rowBg: '#EEF2F8' },
+      { addr: '7ffff004', words: [W('00000000'), W('00000000'), W('00000000'), W('00000000')], ascii: '................', rowBg: 'transparent' },
+      { addr: '7ffff014', words: [W('00000000'), W('00000000'), W('00000000'), W('00000000')], ascii: '................', rowBg: 'transparent' },
+      { addr: '10010000', words: [W('75636552'), W('76697372'), W('61662065'), W('726f7463')], ascii: 'Recursive factor', rowBg: 'transparent' },
+      { addr: '10010010', words: [W('0a6c6169'), W('3d202100'), W('33310020'), W('6f642021')], ascii: 'ial..! = .13! do', rowBg: 'transparent' },
+      { addr: '10010020', words: [W('6e207365'), W('6620746f'), W('69207469'), W('3233206e')], ascii: 'es not fit in 32', rowBg: 'transparent' },
+    ];
+    let memGo = { value: '$sp', border: '1px solid #9AABC2', unit: 'Words', fmt: 'Hex', note: '◀ page ▶', noteColor: '#4A5B74' };
+    let memFoot = 'outlined = written recently · ▸ marks $sp · hover a word for int / float / ASCII / instruction · double-click to edit';
+    if (exc) {
+      mem = [
+        { addr: '7fffefe4', words: [W('00000000'), W('00000000'), W('00000000'), W('00000000')], ascii: '................', rowBg: 'transparent' },
+        { addr: '▸7fffeff4', words: [W('00000000'), W('fa→ ✕', false, true), W('00000000'), W('00000000')], ascii: '................', rowBg: '#EEF2F8' },
+      ].concat(mem.slice(4));
+      memFoot = 'red = BadVAddr 0x7fffeffa straddles two words · word stores must start at an address ending in 0, 4, 8 or c';
+    }
+    const BW = (addr, bits, int, hot) => ({ word: true, gap: false, addr, bits, int, bg: hot ? '#FFF1D6' : 'transparent' });
+    const GAP = (text) => ({ word: false, gap: true, text });
+    const memB = [
+      BW('10010000', '01110101 01100011 01100101 01010010', '1969448274'),
+      BW('10010004', '11111111 11111111 11111111 11111111', '-1', true),
+      BW('10010008', '10000000 00000000 00000000 00000000', '-2147483648'),
+      GAP('16,380 words of zeros (0x1001000c – 0x10019ffc)'),
+      BW('1001a000', '00000000 00000000 00000000 00101010', '42'),
+      GAP('1.75 GB not in use (heap end → stack)'),
+      BW('7fffeff4', '00000000 00000000 00000000 00000010', '2'),
+      BW('7fffeff8', '00000000 01000000 00000000 00111000', '4194360'),
+    ];
+    if (edge) { memGo = { value: '0x1234567890', border: '2px solid #B91C1C', unit: 'Words', fmt: 'Binary', note: '✕ needs 8 hex digits or fewer', noteColor: '#B91C1C' }; memFoot = 'Binary doesn’t fit 4 across, so it drops to one word per row. Long empty stretches collapse into one row.'; }
+    let memNotice = { show: false, text: '', tail: '', color: '#B91C1C', bg: '#FDECEC' };
+    let memEd = { show: false, line: '#1F5FD1', title: '', where: '', status: '', color: '#10233F', log: '' };
+    let memD = [];
+    const ED = (v, okv) => ({ v: v + '▏', bg: '#FFFFFF', weight: 600, outline: okv ? '2px solid #1F5FD1' : '2px solid #B91C1C', color: okv ? '#10233F' : '#B91C1C' });
+    const Z = W('00000000');
+    const dataRows = (cell) => [
+      { addr: '10010050', words: [Z, Z, W('00000001'), W('00000001')], ascii: '................', rowBg: 'transparent' },
+      { addr: '10010060', words: [cell, Z, Z, Z], ascii: '................', rowBg: '#EEF2F8' },
+      { addr: '10010070', words: [Z, Z, Z, Z], ascii: '................', rowBg: 'transparent' },
+      { addr: '10010080', words: [Z, Z, Z, W('40490fdb')], ascii: '..............I@', rowBg: 'transparent' },
+      { addr: '10010090', words: [Z, Z, Z, Z], ascii: '................', rowBg: 'transparent' },
+    ];
+    if (st === 'memedit' || st === 'memeditbad') {
+      const okv = st === 'memedit';
+      mem = dataRows(ED(okv ? '2' : '5000000000', okv));
+      memGo = { value: 'results', border: '1px solid #9AABC2', unit: 'Words', fmt: 'Hex', note: '◀ page ▶', noteColor: '#4A5B74' };
+      memEd = okv
+        ? { show: true, line: '#1F5FD1', title: 'Editing word 0x10010060', where: 'results+8 · Hex', status: 'Preview (proposed): 2 → 0x00000002 · signed 2 · unsigned 2', color: '#15803D', log: 'On Enter, Messages logs: “Memory word at 0x10010060 set to 0x00000002 (2).”' }
+        : { show: true, line: '#B91C1C', title: 'Editing word 0x10010060', where: 'results+8 · Hex', status: '\'5000000000\' does not fit in 32 bits (allowed: -2147483648 to 4294967295, or up to 0xffffffff).', color: '#B91C1C', log: 'Enter keeps the editor open until the value fits · clicking away cancels with “Edit cancelled: …”' };
+      memFoot = 'double-click a word to edit · today errors show on hover; this card is proposed';
+    }
+    if (st === 'memdouble' || st === 'memdoublebad') {
+      const okv = st === 'memdouble';
+      const DZ = W('0.0');
+      memD = [
+        { addr: '10010050', words: [DZ, W('2.1219957915e-314', false, false)], ascii: '................', rowBg: 'transparent' },
+        { addr: '10010060', words: [DZ, DZ], ascii: '................', rowBg: 'transparent' },
+        { addr: '10010070', words: [DZ, DZ], ascii: '................', rowBg: 'transparent' },
+        { addr: '10010080', words: [DZ, W('50.123870849609375')], ascii: '..............I@', rowBg: 'transparent' },
+        { addr: '10010090', words: [ED(okv ? '2.5' : '2,5', okv), DZ], ascii: '................', rowBg: '#EEF2F8' },
+        { addr: '100100a0', words: [DZ, DZ], ascii: '................', rowBg: 'transparent' },
+      ];
+      memGo = { value: 'buffer', border: '1px solid #9AABC2', unit: 'Words', fmt: 'Double', note: '8 bytes per value · low word first', noteColor: '#4A5B74' };
+      memEd = okv
+        ? { show: true, line: '#1F5FD1', title: 'Editing double 0x10010090', where: 'buffer · Double', status: 'Preview (proposed): 2.5 → 0x4004000000000000 · low word 0x00000000, high word 0x40040000', color: '#15803D', log: 'On Enter, Messages logs: “Memory doubleword at 0x10010090 set to 2.5 (0x4004000000000000; low word 0x00000000, high word 0x40040000).”' }
+        : { show: true, line: '#B91C1C', title: 'Editing double 0x10010090', where: 'buffer · Double', status: '\'2,5\' is not a number. Type a double such as 1.5, -2e-3, inf or nan.', color: '#B91C1C', log: 'Use a dot for decimals · 0x… (up to 16 hex digits) sets the raw 64-bit pattern' };
+      memFoot = '10010058 holds two ints (1, 1) — read as one double they make a tiny denormal';
+    }
+    if (st === 'memrunning') {
+      mem = [
+        // fact(9) → fact(8) → fact(7), at slti in fact(7); below $sp: stale frames of the earlier fact(8) round.
+        { addr: '7fffefc4', words: [W('00000002'), W('00400068'), W('00000003'), W('00400068')], ascii: '....h.@.....h.@.', rowBg: 'transparent' },
+        { addr: '7fffefd4', words: [W('00000004'), W('00400068'), W('00000005'), W('00400068')], ascii: '....h.@.....h.@.', rowBg: 'transparent' },
+        { addr: '▸7fffefe4', words: [W('00000007'), Object.assign(W('00400068'), { outline: '2px dashed #B91C1C' }), W('00000008'), W('00400068')], ascii: '....h.@.....h.@.', rowBg: '#EEF2F8' },
+        { addr: '7fffeff4', words: [W('00000009'), W('00400038'), Z, Z], ascii: '....8.@.........', rowBg: 'transparent' },
+      ].concat(mem.slice(4));
+      memGo = { value: '$sp', border: '1px solid #DCE5F0', unit: 'Words', fmt: 'Hex', note: '● live snapshot', noteColor: '#15803D' };
+      memNotice = { show: true, text: 'Pause the program to edit memory.', tail: 'F6 pauses', color: '#B91C1C', bg: '#FDECEC' };
+      memFoot = 'running: a live snapshot · double-click shows the notice above, not an editor';
+    }
+
+    // Stack
+    const S = (off, addr, word, meaning, o) => { o = o || {}; return { off, addr, word, meaning, bg: o.hot ? '#FFF1D6' : o.fold ? '#F3F6FA' : 'transparent', rule: o.frame ? '2px solid #10233F' : o.fold ? '1px dashed #9AABC2' : '0 solid transparent', color: o.fold ? '#1F5FD1' : o.dim ? '#5F7088' : '#10233F' }; };
+    let stack = [
+      S('$sp+0', '7fffeff4', '00000002', 'fact(2) · saved n = 2  ← lw reads this', { hot: true, frame: true }),
+      S('$sp+4', '7fffeff8', '00400038', 'fact(2) · saved $ra → main+56 (after jal fact)'),
+      S('$sp+8', '7fffeffc', '00000000', 'initial $sp (main has no frame)', { frame: true, dim: true }),
+    ];
+    let stackNote = 'Words from $sp upward, grouped into call frames';
+    let stackFoot = '$sp = 7fffeff4 · $fp = 0 (not used by this program) · frames: main → fact(2)';
+    if (st === 'running' || st === 'memrunning') {
+      stack = [
+        S('$sp+0', '7fffefe4', '00000007', 'fact(7) · saved n = 7', { frame: true }),
+        S('$sp+4', '7fffefe8', '00400068', 'fact(7) · saved $ra → fact+40 (after jal fact)'),
+        S('$sp+8', '7fffefec', '00000008', 'fact(8) · saved n = 8', { frame: true }),
+        S('$sp+12', '7fffeff0', '00400068', 'fact(8) · saved $ra → fact+40'),
+        S('$sp+16', '7fffeff4', '00000009', 'fact(9) · saved n = 9', { frame: true }),
+        S('$sp+20', '7fffeff8', '00400038', 'fact(9) · saved $ra → main+56 (after jal fact)'),
+        S('$sp+24', '7fffeffc', '00000000', 'initial $sp (main has no frame)', { frame: true, dim: true }),
+      ];
+      stackNote = 'Words from $sp upward, grouped into call frames · live snapshot';
+      stackFoot = '$sp = 7fffefe4 · frames: main → fact(9) → fact(8) → fact(7) · Pause (F6) to inspect';
+    }
+    if (exc) { stack = [S('$sp+0', '7fffeff6', '—', '$sp is misaligned (ends in 6) — every word access here faults', { hot: true, frame: true }), S('$sp+4', '7fffeffa', '—', '← sw $ra tried to write here (BadVAddr)', { hot: true }), S('', '7fffeffc', '00000000', 'initial $sp · main', { frame: true, dim: true })]; stackFoot = '$sp = 7fffeff6 · line 30 subtracted 6 instead of 8'; }
+    let stackWarn = false;
+    if (edge) {
+      stackWarn = true;
+      stackNote = 'Newest frames first · repeated frames fold';
+      stack = [
+        S('$sp+0', '7ff851cc', '004012c8', 'merge_sorted_halves_into_buffer · saved $ra → msort+40', { hot: true, frame: true }),
+        S('$sp+32', '7ff851ec', '00000000', 'msort(lo=0, hi=0) · saved $a0', { frame: true }),
+        S('$sp+44', '7ff851f8', '004012c8', 'saved $ra → msort+40'),
+        S('', '', '', '▸ 31,199 more msort frames, all (lo=0, hi=0) — 499,184 bytes', { fold: true }),
+        S('$sp+…', '7fffefe8', '00000fff', 'msort(lo=0, hi=4095) · saved $a1', { frame: true }),
+        S('', '7fffefec', '00000000', 'saved $a0', { dim: true }),
+        S('', '7fffeff0', '0040002c', 'saved $ra → main+44', { dim: true }),
+        S('', '7fffeff4', '00000000', 'main', { frame: true, dim: true }),
+      ];
+      stackFoot = '$sp = 7ff851cc · 0.5 MB used · heap ends at 10040000 (still far away)';
+    }
+
+    // Variables
+    const V = (name, type, value, addr, o) => { o = o || {}; return { name, type, value, addr, bg: o.hot ? '#FFF1D6' : 'transparent', color: o.warn ? '#B45309' : '#10233F' }; };
+    let vars = [
+      V('s_title', '.asciiz', '"Recursive factorial\\n"', '10010000'),
+      V('s_bang', '.asciiz', '"! = "', '10010015'),
+      V('s_limit', '.asciiz', '"13! does not fit in 32 bits…"', '1001001a'),
+      V('results', '.word ×13', '[1, 1, 0, 0, 0, …]', '10010058', { hot: true }),
+      V('pi', '.float', '3.1415927', '1001008c'),
+      V('buffer', '.space 64', '64 zero bytes', '10010090'),
+    ];
+    let varNote = 'data labels shown as declared · values are live', varFoot = 'click a row to open it in Memory · arrays expand ▸';
+    if (edge) {
+      varNote = '61 labels · showing 7';
+      vars = [
+        V('input_array_of_unsorted_student_scores_for_lab7', '.word ×4096', '[87, 92, -1, 100, 64, 71, 55, 99, …] (4,096) ▸', '10010000'),
+        V('msg_prompt', '.asciiz', '"Enter the number of scores you want to sort (max 4096), then press Enter: " (74 chars)', '10018000'),
+        V('name_buf', '.space 32', '"Ana" NUL BEL "é" — 6 of 32 bytes used', '1001804b', { warn: true }),
+        V('nan_marker', '.float', 'NaN', '1001806c', { warn: true }),
+        V('big', '.double', '1.7976931348623157e308', '10018070'),
+        V('not_terminated', '.ascii', '"ABCD" ⚠ no NUL — print_string would keep reading', '10018078', { warn: true, hot: true }),
+        V('tmp', '.space 16384', '16,384 bytes · 12 non-zero', '10014000'),
+      ];
+      varFoot = 'Values never wrap: long ones end in … and open in full on click. Odd bytes show as NUL / BEL tokens.';
+    }
+
+    return {
+      tabs, is, runningStrip: liveSt, regs, regFormat, regNote, regFont, regEdit: edge, fprs, fcc, cp0, cp0Banner, jumps, mem, memB, memHex: !edge && !memD.length, memBin: edge, memDbl: memD.length > 0, memD, memEd, memNotice, memGo, memFoot,
+      stack, stackNote, stackFoot, stackWarn, vars, varNote, varFoot,
+    };
+  }
+}
+</script>
+</body>
+</html>

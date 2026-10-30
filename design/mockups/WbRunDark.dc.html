@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workbench · Run · Dark</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 1440px; height: 900px; box-sizing: border-box; position: relative; background-color: {{t.bg}}; background-image: {{t.bgImage}}; background-size: {{t.bgSize}}; color: {{t.ink}}; font-family: {{t.sans}}; text-shadow: {{t.glow}}; display: flex; flex-direction: column; overflow: hidden">
+
+  <div style="height: 56px; box-sizing: border-box; flex-shrink: 0; display: flex; align-items: center; gap: 14px; padding: 0 20px; background: {{t.panel}}; border-bottom: {{t.headerRule}}">
+    <span style="font-family: {{t.display}}; font-weight: {{t.displayWeight}}; font-size: {{t.displaySize}}; line-height: 1">MIPS/LAB</span>
+    <div style="display: flex; border-radius: {{t.btnRadius}}; overflow: hidden">
+      <sc-for list="{{stages}}" as="s" hint-placeholder-count="3">
+        <span style="padding: 7px 12px; border: {{t.btnBorderW}} solid {{t.btnBorder}}; border-left-width: {{s.leftW}}; background: {{s.bg}}; color: {{s.fg}}; font-size: 13px; font-weight: 600; white-space: nowrap">{{s.label}}</span>
+      </sc-for>
+    </div>
+    <div style="width: {{t.frameW}}; height: 30px; background: {{t.frameC}}"></div>
+    <div style="display: flex; gap: 4px">
+      <sc-for list="{{controls}}" as="c" hint-placeholder-count="5">
+        <button style="height: 36px; padding: 0 10px; border: {{t.btnBorderW}} solid {{t.btnBorder}}; border-radius: {{t.btnRadius}}; background: {{t.btnBg}}; color: {{t.ink}}; font: 600 12px {{t.sans}}; text-shadow: {{t.glow}}; cursor: pointer; white-space: nowrap">{{c.label}} <span style="font-family: {{t.mono}}; font-weight: 400; color: {{t.keyColor}}">{{c.key}}</span></button>
+      </sc-for>
+      <button style="height: 36px; padding: 0 14px; border: {{t.btnBorderW}} solid {{t.primaryBg}}; border-radius: {{t.btnRadius}}; background: {{t.primaryBg}}; color: {{t.primaryFg}}; font: 600 12px {{t.sans}}; cursor: pointer; white-space: nowrap">Continue <span style="font-family: {{t.mono}}; font-weight: 400">F5</span></button>
+    </div>
+    <button style="height: 36px; padding: 0 10px; border: {{t.btnBorderW}} solid {{t.btnBorder}}; border-radius: {{t.btnRadius}}; background: {{t.btnBg}}; color: {{t.ink}}; font: 600 12px {{t.sans}}; text-shadow: {{t.glow}}; cursor: pointer; white-space: nowrap">Speed 30/s ▾</button>
+    <div style="margin-left: auto; display: flex; gap: 4px; align-items: center">
+      <span title="Mockup label, not part of the UI" style="margin-right: 8px; padding: 2px 8px; border: 1px dashed {{t.label}}; color: {{t.label}}; font-size: 11px; font-weight: 600; letter-spacing: .06em; white-space: nowrap">{{themeTag}}</span>
+      <button style="height: 36px; padding: 0 10px; border: {{t.btnBorderW}} solid {{t.btnBorder}}; border-radius: {{t.btnRadius}}; background: {{t.btnBg}}; color: {{t.ink}}; font: 600 12px {{t.sans}}; text-shadow: {{t.glow}}; cursor: pointer; white-space: nowrap">Breakpoints 1</button>
+      <button aria-label="Settings" style="width: 36px; height: 36px; border: {{t.btnBorderW}} solid {{t.btnBorder}}; border-radius: {{t.btnRadius}}; background: {{t.btnBg}}; cursor: pointer; display: flex; align-items: center; justify-content: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="{{t.ink}}" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg></button>
+      <button aria-label="Help and reference" style="width: 36px; height: 36px; border: {{t.btnBorderW}} solid {{t.btnBorder}}; border-radius: {{t.btnRadius}}; background: {{t.btnBg}}; color: {{t.ink}}; font: 700 15px {{t.sans}}; text-shadow: {{t.glow}}; cursor: pointer">?</button>
+    </div>
+  </div>
+
+  <div style="flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 560px; gap: 16px; padding: 16px 20px; min-height: 0">
+    <div style="display: flex; flex-direction: column; gap: 16px; min-height: 0">
+      <div style="flex: 1; background: {{t.panel}}; border: {{t.frame}}; border-radius: {{t.radius}}; display: flex; flex-direction: column; min-height: 0; overflow: hidden">
+        <div style="display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: {{t.rule}}; font-size: 12px; min-width: 0">
+          <b style="letter-spacing: .1em">CODE</b><span style="color: {{t.muted}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0">fact.asm · main ▸ fact(2) ▸ line 40</span>
+          <span style="margin-left: auto; color: {{t.muted}}; white-space: nowrap">click the gutter for a breakpoint · <span style="color: {{t.accent}}; text-decoration: underline">Edit source</span></span>
+        </div>
+        <div style="flex: 1; padding: 6px 0; font-family: {{t.mono}}; font-size: 13px; line-height: 25px; overflow: hidden">
+          <sc-for list="{{lines}}" as="ln" hint-placeholder-count="17">
+            <div style="display: flex; align-items: center; background: {{ln.bg}}; box-shadow: {{ln.bar}}; min-width: 0; text-shadow: {{ln.glow}}">
+              <span style="width: 26px; flex-shrink: 0; display: flex; justify-content: center"><sc-if value="{{ln.bp}}" hint-placeholder-val="{{false}}"><span style="width: 10px; height: 10px; border-radius: 50%; background: {{t.bp}}"></span></sc-if></span>
+              <span style="width: 32px; flex-shrink: 0; text-align: right; padding-right: 14px; color: {{ln.numColor}}">{{ln.n}}</span>
+              <span style="width: 86px; flex-shrink: 0; color: {{ln.labColor}}; font-weight: {{t.synW.lab}}; white-space: nowrap">{{ln.label}}</span>
+              <span style="width: 54px; flex-shrink: 0; color: {{ln.insColor}}; font-weight: {{t.synW.ins}}">{{ln.mn}}</span>
+              <span style="width: 230px; flex-shrink: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 8px; color: {{ln.regColor}}">{{ln.ops}}</span>
+              <span style="flex: 1; min-width: 0; color: {{ln.comColor}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{ln.comment}}</span>
+              <span style="flex-shrink: 0; margin: 0 14px 0 10px; font-size: 12px; color: {{ln.hintColor}}; font-weight: {{ln.hintWeight}}; white-space: nowrap">{{ln.hint}}</span>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+
+      <div style="height: 196px; flex-shrink: 0; box-sizing: border-box; background: {{t.panel}}; border: {{t.frame}}; border-radius: {{t.radius}}; display: flex; flex-direction: column; overflow: hidden">
+        <div style="height: 32px; flex-shrink: 0; display: flex; align-items: stretch; padding: 0 8px; border-bottom: {{t.rule}}">
+          <span style="display: flex; align-items: center; padding: 0 10px; font-size: 12px; font-weight: 600; color: {{t.ink}}; border-bottom: {{t.tabBar}}">Console</span>
+          <span style="display: flex; align-items: center; padding: 0 10px; font-size: 12px; font-weight: 600; color: {{t.muted}}; border-bottom: 3px solid transparent">Messages · 5</span>
+          <div style="margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 11.5px">
+            <sc-for list="{{conActions}}" as="a" hint-placeholder-count="4"><span style="padding: 2px 8px; border: 1px solid {{t.border}}; border-radius: {{t.btnRadius}}; color: {{t.ink}}">{{a}}</span></sc-for>
+          </div>
+        </div>
+        <div style="flex: 1; padding: 6px 12px; font-family: {{t.mono}}; font-size: 12.5px; line-height: 19px; white-space: pre-wrap; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; color: {{t.ink}}"><div>{{conOut}}</div></div>
+        <div style="height: 36px; flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-top: 1px dashed {{t.dashed}}">
+          <span style="font-family: {{t.mono}}; font-size: 12px; color: {{t.muted}}; font-weight: 600">Input ▸</span>
+          <div role="textbox" aria-label="Program input" style="flex: 1; height: 24px; box-sizing: border-box; display: flex; align-items: center; border: 1px solid {{t.border}}; border-radius: {{t.btnRadius}}; padding: 0 8px; font: 13px {{t.mono}}; color: {{t.faint}}; background: {{t.inputBg}}; white-space: nowrap; overflow: hidden">Type ahead — used by the next read syscall</div>
+          <span style="font-size: 11.5px; color: {{t.faint}}; white-space: nowrap">nothing is waiting yet</span>
+        </div>
+      </div>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 16px; min-height: 0">
+      <div style="height: 330px; flex-shrink: 0; box-sizing: border-box; background: {{t.panel}}; border: {{t.frame}}; border-radius: {{t.radius}}; display: flex; flex-direction: column; overflow: hidden">
+        <div style="height: 36px; flex-shrink: 0; display: flex; align-items: stretch; padding: 0 8px; border-bottom: {{t.rule}}">
+          <sc-for list="{{topTabs}}" as="tb" hint-placeholder-count="4"><span style="display: flex; align-items: center; padding: 0 10px; font-size: 12px; font-weight: 600; color: {{tb.color}}; border-bottom: {{tb.bar}}">{{tb.label}}</span></sc-for>
+          <span style="margin-left: auto; align-self: center; font-size: 12px; font-weight: 500; color: {{t.accent}}">Machine stage ⤢</span>
+        </div>
+        <div style="flex: 1; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; min-height: 0">
+          <div style="font-size: 12px; color: {{t.muted}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Next: <b style="font-family: {{t.mono}}; color: {{t.ink}}">lw $a0, 0($sp)</b> — the parts it uses light up</div>
+          <div style="display: flex; align-items: stretch; gap: 4px">
+            <sc-for list="{{path}}" as="p" hint-placeholder-count="5">
+              <div style="flex: 1; min-width: 0; border: 2px solid {{p.border}}; border-radius: {{t.btnRadius}}; background: {{p.bg}}; padding: 6px 4px; text-align: center; font-size: 11px; line-height: 15px; text-shadow: {{p.glow}}"><b style="font-size: 12px; color: {{p.fg}}">{{p.name}}</b><br><span style="font-family: {{t.mono}}; color: {{p.fg}}; white-space: nowrap">{{p.value}}</span></div>
+              <sc-if value="{{p.arrow}}" hint-placeholder-val="{{true}}"><span style="align-self: center; color: {{t.accent}}; font-weight: 700">→</span></sc-if>
+            </sc-for>
+          </div>
+          <div style="display: flex; flex-direction: column">
+            <div style="border: 2px solid {{t.label}}; border-top: 0; height: 14px; margin: -6px 6% 0 30%"></div>
+            <div style="font-size: 12px; color: {{t.label}}; font-weight: 600; text-align: center; margin-top: 2px">↺ write back $a0 ← 2</div>
+          </div>
+          <div style="display: flex; gap: 4px; font-size: 11px; margin-top: auto">
+            <sc-for list="{{segs}}" as="s" hint-placeholder-count="6"><span style="flex: {{s.grow}}; padding: 5px 6px; border: {{s.border}}; border-radius: {{t.btnRadius}}; background: {{s.bg}}; color: {{s.fg}}; text-shadow: {{s.glow}}; text-align: center; white-space: nowrap">{{s.name}}</span></sc-for>
+          </div>
+          <div style="display: flex; font-size: 12px; color: {{t.muted}}"><span>Bus: address 7fffeff4 (stack) → data 2</span><span style="margin-left: auto">Hover a part for its reference</span></div>
+        </div>
+      </div>
+
+      <div style="height: 402px; flex-shrink: 0; box-sizing: border-box; background: {{t.panel}}; border: {{t.frame}}; border-radius: {{t.radius}}; display: flex; flex-direction: column; overflow: hidden">
+        <div style="height: 36px; flex-shrink: 0; display: flex; align-items: stretch; padding: 0 8px; border-bottom: {{t.rule}}">
+          <sc-for list="{{botTabs}}" as="tb" hint-placeholder-count="6"><span style="display: flex; align-items: center; padding: 0 9px; font-size: 12px; font-weight: 600; color: {{tb.color}}; border-bottom: {{tb.bar}}; white-space: nowrap">{{tb.label}}</span></sc-for>
+        </div>
+        <div style="flex: 1; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; min-height: 0">
+          <div style="display: flex; gap: 10px; align-items: center; font-size: 12px"><span style="padding: 2px 8px; border: 1px solid {{t.btnBorder}}; border-radius: {{t.btnRadius}}; white-space: nowrap">Hex ▾</span><span style="color: {{t.muted}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">changed last step are outlined · double-click a value to edit while paused</span></div>
+          <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; font-family: {{t.mono}}; font-size: 12px">
+            <sc-for list="{{regs}}" as="r" hint-placeholder-count="35">
+              <div style="display: flex; justify-content: space-between; gap: 4px; padding: 3px 6px; border: {{r.border}}; border-radius: {{r.radius}}; background: {{r.bg}}; white-space: nowrap; text-shadow: {{r.glow}}"><span style="color: {{r.nameColor}}">{{r.name}}</span><span style="color: {{r.valColor}}">{{r.value}}</span></div>
+            </sc-for>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div style="height: 30px; box-sizing: border-box; flex-shrink: 0; display: flex; align-items: center; gap: 12px; padding: 0 20px; background: {{t.panel}}; border-top: {{t.headerRule}}; font-size: 12px">
+    <b style="letter-spacing: .1em">HISTORY</b>
+    <div style="flex: 1; height: 12px; position: relative; background: {{t.raised}}; border-radius: {{t.btnRadius}}">
+      <sc-for list="{{marks}}" as="m" hint-placeholder-count="3"><span style="position: absolute; top: 0; bottom: 0; width: 2px; left: {{m}}; background: {{t.accent}}"></span></sc-for>
+      <span style="position: absolute; left: 100%; top: -4px; bottom: -4px; width: 4px; margin-left: -4px; background: {{t.label}}"></span>
+    </div>
+    <span style="font-family: {{t.mono}}; white-space: nowrap">step 52 · ticks = breakpoint hits · drag to rewind</span>
+  </div>
+  <div style="height: 34px; flex-shrink: 0; display: flex; align-items: center; gap: 22px; padding: 0 20px; background: {{t.statusBg}}; color: {{t.statusFg}}; font-size: 12px; font-family: {{t.mono}}; text-shadow: none; min-width: 0">
+    <span style="white-space: nowrap; font-weight: 600">● PAUSED</span>
+    <sc-for list="{{statusItems}}" as="s" hint-placeholder-count="3"><span style="white-space: nowrap">{{s}}</span></sc-for>
+    <span style="margin-left: auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">STEPPED OVER THE CALL (9 INSTRUCTIONS)</span>
+  </div>
+
+  <sc-if value="{{t.scan}}" hint-placeholder-val="{{false}}">
+    <div aria-hidden="true" style="position: absolute; inset: 0; pointer-events: none; background-image: repeating-linear-gradient(0deg, rgba(0,0,0,0.28) 0, rgba(0,0,0,0.28) 1px, transparent 1px, transparent 3px); box-shadow: inset 0 0 120px rgba(0,0,0,0.55)"></div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = {
+      "id": "dark",
+      "name": "Dark · warm graphite",
+      "short": "Dark",
+      "bg": "#1E1F22",
+      "grid": "#25272B",
+      "bgImage": "linear-gradient(#25272B 1px, transparent 1px), linear-gradient(90deg, #25272B 1px, transparent 1px)",
+      "bgSize": "24px 24px",
+      "scan": false,
+      "glow": "none",
+      "panel": "#2B2D31",
+      "raised": "#35373C",
+      "field": "#383A40",
+      "inputBg": "#1E1F22",
+      "ink": "#F2F3F5",
+      "body": "#DBDEE1",
+      "muted": "#B5BAC1",
+      "faint": "#949BA4",
+      "disabled": "#6D6F78",
+      "accent": "#E8915A",
+      "onAccent": "#1E1F22",
+      "label": "#F0B232",
+      "hiBg": "#3A3226",
+      "hiInk": "#F0B232",
+      "border": "#4E5058",
+      "dashed": "#3F4147",
+      "cellBorder": "#3F4147",
+      "rule": "1px solid #3F4147",
+      "frame": "1px solid #4E5058",
+      "frameW": "1px",
+      "frameC": "#4E5058",
+      "headerRule": "1px solid #3F4147",
+      "radius": "8px",
+      "btnRadius": "6px",
+      "btnBg": "#383A40",
+      "btnHover": "#404249",
+      "btnBorder": "#4E5058",
+      "btnBorderW": "1px",
+      "disabledBorder": "#3F4147",
+      "keyColor": "#B5BAC1",
+      "keyOff": "#5C5E66",
+      "error": "#F2777A",
+      "errorBg": "#3D2526",
+      "errorInk": "#FBD0D1",
+      "ok": "#6FCF97",
+      "okBg": "#22332A",
+      "okInk": "#BFEFD2",
+      "warn": "#F0B232",
+      "warnBg": "#352C1A",
+      "warnInk": "#F7D58A",
+      "infoBg": "#35373C",
+      "infoLine": "#E8915A",
+      "infoInk": "#F2F3F5",
+      "statusBg": "#111214",
+      "statusFg": "#DBDEE1",
+      "statusOk": "#6FCF97",
+      "statusErr": "#F2777A",
+      "statusWarn": "#F0B232",
+      "statusInfo": "#E8915A",
+      "bp": "#F2777A",
+      "bpOff": "#6D6F78",
+      "focus": "#F0B232",
+      "focusStyle": "solid",
+      "primaryBg": "#F2F3F5",
+      "primaryFg": "#1E1F22",
+      "pauseBg": "#F0B232",
+      "pauseFg": "#1E1F22",
+      "tabOnBg": "#E8915A",
+      "tabOnFg": "#1E1F22",
+      "tabBar": "3px solid #E8915A",
+      "shadow": "0 8px 24px rgba(0,0,0,0.45)",
+      "shadowMenu": "0 8px 16px rgba(0,0,0,0.40)",
+      "shadowPop": "0 4px 12px rgba(0,0,0,0.35)",
+      "sans": "'IBM Plex Sans', system-ui, sans-serif",
+      "mono": "'IBM Plex Mono', monospace",
+      "display": "'IBM Plex Mono', monospace",
+      "displaySize": "17px",
+      "displayWeight": "600",
+      "cpuBorder": "#E8915A",
+      "cpuBg": "#35373C",
+      "cpuFg": "#F2F3F5",
+      "memBorder": "#F0B232",
+      "memBg": "#3A3226",
+      "memFg": "#F2F3F5",
+      "offBorder": "#3F4147",
+      "offFg": "#6D6F78",
+      "chgBorder": "1px solid #F0B232",
+      "chgBg": "#3A3226",
+      "chgName": "#F0B232",
+      "chgValue": "#F2F3F5",
+      "curBg": "#3A3226",
+      "curBar": "#F0B232",
+      "curInk": "",
+      "runBg": "#35373C",
+      "runBar": "#E8915A",
+      "badBg": "#3D2526",
+      "warnLineBg": "#352C1A",
+      "syn": {
+      "ins": "#E8915A",
+      "pseudo": "#F2B48A",
+      "dir": "#C8A2E0",
+      "reg": "#F2F3F5",
+      "num": "#8FD19E",
+      "str": "#E3C08D",
+      "com": "#949BA4",
+      "lab": "#F0B232",
+      "mac": "#E39BD0"
+      },
+      "synW": {
+      "ins": 600,
+      "lab": 600
+      },
+      "stage": {
+      "IF": [
+      "#35373C",
+      "#F2F3F5"
+      ],
+      "ID": [
+      "#4E5058",
+      "#F2F3F5"
+      ],
+      "EX": [
+      "#E8915A",
+      "#1E1F22"
+      ],
+      "MEM": [
+      "#F0B232",
+      "#1E1F22"
+      ],
+      "WB": [
+      "#F2F3F5",
+      "#1E1F22"
+      ],
+      "ST": [
+      "#3A3226",
+      "#F0B232"
+      ],
+      "FL": [
+      "#25272B",
+      "#6D6F78"
+      ]
+      },
+      "screen": "#111214",
+      "screenFg": "#DBDEE1"
+      };
+    const themeTag = "DARK THEME";
+    const inv = !!t.curInk;
+    const L = (n, label, mn, ops, comment, hint, o) => {
+      o = o || {};
+      const cur = o.k === 'cur';
+      return {
+        n, label, mn, ops, comment, hint, bp: !!o.bp,
+        bg: cur ? t.curBg : 'transparent',
+        bar: cur ? 'inset 4px 0 0 ' + t.curBar : 'none',
+        glow: cur && inv ? 'none' : t.glow,
+        numColor: cur && inv ? t.curInk : t.faint,
+        labColor: cur && inv ? t.curInk : t.syn.lab,
+        insColor: cur && inv ? t.curInk : t.syn.ins,
+        regColor: cur && inv ? t.curInk : t.syn.reg,
+        comColor: cur && inv ? t.curInk : t.syn.com,
+        hintColor: cur ? (inv ? t.curInk : t.hiInk) : t.faint,
+        hintWeight: cur ? 700 : 400,
+      };
+    };
+    const base = [
+      [28, '', '', '', '# int fact(int n)'],
+      [29, '', '', '', '#   returns n! in $v0'],
+      [30, 'fact:', 'addi', '$sp, $sp, -8', '# push frame'],
+      [31, '', 'sw', '$ra, 4($sp)', ''],
+      [32, '', 'sw', '$a0, 0($sp)', ''],
+      [33, '', 'slti', '$t0, $a0, 2', '# n < 2 ?'],
+      [34, '', 'beq', '$t0, $zero, recurse', ''],
+      [35, '', 'li', '$v0, 1', '# base case'],
+      [36, '', 'addi', '$sp, $sp, 8', ''],
+      [37, '', 'jr', '$ra', ''],
+      [38, 'recurse:', 'addi', '$a0, $a0, -1', ''],
+      [39, '', 'jal', 'fact', '# fact(n-1)'],
+      [40, '', 'lw', '$a0, 0($sp)', '# restore n'],
+      [41, '', 'lw', '$ra, 4($sp)', ''],
+      [42, '', 'mul', '$v0, $a0, $v0', ''],
+      [43, '', 'addi', '$sp, $sp, 8', '# pop frame'],
+      [44, '', 'jr', '$ra', ''],
+    ];
+    const hints = { 30: '$sp = 7fffeff4', 31: 'mem ← 00400038', 32: 'mem ← 2', 33: '$t0 = 0', 34: 'taken', 38: '$a0 = 1', 39: 'returned $v0 = 1', 40: 'next → $a0 = 2' };
+    const lines = base.map(([n, label, mn, ops, comment]) => L(n, label, mn, ops, comment, hints[n] || '', { bp: n === 34, k: n === 40 ? 'cur' : '' }));
+
+    const stages = [['1 Write', false], ['2 Assemble', false], ['3 Run', true]].map(([label, on], i) => ({ label, leftW: i === 0 ? t.btnBorderW : '0px', bg: on ? t.tabOnBg : t.btnBg, fg: on ? t.tabOnFg : t.ink }));
+    const controls = [['◀ Back', 'F8'], ['Step', 'F7'], ['Over', 'F10'], ['Out', 'F11'], ['Reset', 'F12']].map(([label, key]) => ({ label, key }));
+
+    const tab = (label, on) => ({ label, color: on ? t.ink : t.muted, bar: on ? t.tabBar : '3px solid transparent' });
+    const topTabs = [tab('Machine', true), tab('Pipeline'), tab('Devices'), tab('Inspector')];
+    const botTabs = [tab('Registers', true), tab('FPU'), tab('CP0'), tab('Memory'), tab('Stack'), tab('Variables')];
+
+    const P = (name, value, kind, arrow) => {
+      const mem = kind === 'mem';
+      return { name, value, arrow, border: mem ? t.memBorder : t.cpuBorder, bg: mem ? t.memBg : t.cpuBg, fg: mem ? t.memFg : t.cpuFg, glow: mem && inv ? 'none' : t.glow };
+    };
+    const path = [P('PC', '…0068', 'cpu', true), P('Instr', '8fa40000', 'cpu', true), P('Regs', '$sp', 'cpu', true), P('ALU', '+0', 'cpu', true), P('Data mem', '→ 2', 'mem', false)];
+    const SG = (name, grow, hot) => ({ name, grow, border: hot ? '2px solid ' + t.label : '1px solid ' + t.border, bg: hot ? t.hiBg : t.panel, fg: hot ? t.hiInk : t.ink, glow: hot && inv ? 'none' : t.glow });
+    const segs = [SG('.text', 1), SG('.data', 1), SG('heap', 1), SG('free', 2), SG('stack ←', 1, true), SG('MMIO', 1)];
+
+    const names = ['zero', 'at', 'v0', 'v1', 'a0', 'a1', 'a2', 'a3', 't0', 't1', 't2', 't3', 't4', 't5', 't6', 't7', 's0', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 't8', 't9', 'k0', 'k1', 'gp', 'sp', 'fp', 'ra'];
+    const vals = { at: '10010000', v0: '00000001', a0: '00000001', s0: '00000002', s1: '00000001', gp: '10008000', sp: '7fffeff4', ra: '00400068' };
+    const ch = { v0: 1, ra: 1 };
+    const R = (name, value, c, dim) => ({
+      name, value,
+      border: c ? t.chgBorder : '1px solid ' + t.cellBorder,
+      radius: t.btnRadius === '0px' ? '0px' : '4px',
+      bg: c ? t.chgBg : t.panel,
+      nameColor: c ? t.chgName : t.muted,
+      valColor: c ? t.chgValue : dim ? t.disabled : t.ink,
+      glow: c && inv ? 'none' : t.glow,
+    });
+    const regs = names.map((n) => R('$' + n, vals[n] || '00000000', ch[n], n === 'zero')).concat([R('pc', '00400068'), R('hi', '00000000'), R('lo', '00000002')]);
+
+    return {
+      t, themeTag, stages, controls, lines, topTabs, botTabs, path, segs, regs,
+      conActions: ['Load input…', 'Copy', 'Save…', 'Clear'],
+      conOut: 'Recursive factorial\nEnter n (0–12): 1\n1! = 1\nEnter n (0–12): 2\n2',
+      marks: ['31%', '58%', '88%'],
+      statusItems: ['PC 0x00400068', 'STEP 52', 'DELAY SLOTS OFF'],
+    };
+  }
+}
+</script>
+</body>
+</html>

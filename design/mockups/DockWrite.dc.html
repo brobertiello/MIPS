@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Write side dock</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 480px; height: 778px; box-sizing: border-box; background: #FFFFFF; border: 2px solid #10233F; color: #10233F; font-family: 'IBM Plex Sans', system-ui, sans-serif; display: flex; flex-direction: column; overflow: hidden">
+  <div style="height: 36px; flex-shrink: 0; display: flex; align-items: stretch; padding: 0 8px; border-bottom: 1px solid #10233F">
+    <sc-for list="{{tabs}}" as="t" hint-placeholder-count="4">
+      <button onClick="{{t.pick}}" style="border: 0; background: transparent; padding: 0 10px; font: 600 12px 'IBM Plex Sans', sans-serif; color: {{t.color}}; border-bottom: {{t.bar}}; cursor: pointer; white-space: nowrap">{{t.label}}</button>
+    </sc-for>
+  </div>
+
+  <!-- REFERENCE -->
+  <sc-if value="{{is.reference}}" hint-placeholder-val="{{true}}">
+    <div style="flex: 1; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: hidden">
+      <input aria-label="Search reference" value="{{query}}" placeholder="Search instructions, syscalls, directives…" style="height: 30px; flex-shrink: 0; border: {{queryBorder}}; padding: 0 10px; font: 13px 'IBM Plex Sans', sans-serif; color: #10233F; background: #FFFFFF">
+      <div style="display: flex; gap: 4px; font-size: 11.5px">
+        <sc-for list="{{refCats}}" as="c" hint-placeholder-count="6"><span style="padding: 2px 8px; border: 1px solid #10233F; background: {{c.bg}}; color: {{c.fg}}">{{c.label}}</span></sc-for>
+      </div>
+
+      <sc-if value="{{ref.normal}}" hint-placeholder-val="{{true}}">
+        <div style="display: flex; flex-direction: column; gap: 12px">
+          <div style="font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: #C2410C">UNDER CURSOR · LINE 40</div>
+          <div style="border: 2px solid #10233F; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px">
+            <div style="display: flex; align-items: baseline; gap: 10px"><b style="font-family: 'IBM Plex Mono', monospace; font-size: 20px">lw</b><span style="font-size: 13px; color: #4A5B74">Load Word · I-type · opcode 0x23</span></div>
+            <div style="font-family: 'IBM Plex Mono', monospace; font-size: 13px; background: #EEF2F8; padding: 6px 8px">lw $rt, offset($rs)</div>
+            <div style="font-size: 13px; line-height: 19px">Reads the 4-byte word at <b>$rs + offset</b> and puts it in <b>$rt</b>. The address must be a multiple of 4.</div>
+            <div style="display: grid; grid-template-columns: 6fr 5fr 5fr 16fr; font-family: 'IBM Plex Mono', monospace; font-size: 11px; text-align: center">
+              <span style="border: 1px solid #10233F; padding: 3px 0; background: #E8EEF8">100011</span><span style="border: 1px solid #10233F; border-left: 0; padding: 3px 0">rs</span><span style="border: 1px solid #10233F; border-left: 0; padding: 3px 0">rt</span><span style="border: 1px solid #10233F; border-left: 0; padding: 3px 0">offset (signed 16)</span>
+            </div>
+            <div style="font-size: 12.5px; color: #2C3E58"><b>Example</b> <span style="font-family: 'IBM Plex Mono', monospace">lw $a0, 0($sp)</span> — reload the saved argument</div>
+            <div style="font-size: 12.5px; color: #B45309"><b>Watch out</b> unaligned address → Address Error (load) exception</div>
+            <div style="font-size: 12px; color: #1F5FD1">See also: lh · lb · lwc1 · sw · Insert template</div>
+          </div>
+          <div style="font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: #4A5B74; margin-top: 4px">RESULTS FOR “l”</div>
+          <div style="display: flex; flex-direction: column">
+            <sc-for list="{{refList}}" as="r" hint-placeholder-count="8">
+              <div style="display: grid; grid-template-columns: 70px minmax(0, 1fr) 60px; padding: 6px 0; border-top: 1px dashed #B7C4D6; font-size: 12.5px"><b style="font-family: 'IBM Plex Mono', monospace">{{r.op}}</b><span style="color: #2C3E58">{{r.desc}}</span><span style="color: #4A5B74; font-size: 11px; text-align: right">{{r.kind}}</span></div>
+            </sc-for>
+          </div>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{ref.empty}}" hint-placeholder-val="{{false}}">
+        <div style="display: flex; flex-direction: column; gap: 12px">
+          <div style="border: 1px dashed #9AABC2; padding: 16px; text-align: center; font-size: 13px; color: #2C3E58; line-height: 20px">Put the cursor on an instruction, register or directive<br>and its reference card appears here.</div>
+          <div style="font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: #4A5B74">BROWSE</div>
+          <sc-for list="{{browse}}" as="b" hint-placeholder-count="7">
+            <div style="display: grid; grid-template-columns: minmax(0, 1fr) 60px 16px; padding: 7px 0; border-top: 1px dashed #B7C4D6; font-size: 13px"><span><b>{{b.name}}</b> <span style="color: #4A5B74; font-size: 12px">{{b.eg}}</span></span><span style="color: #4A5B74; font-size: 12px; text-align: right">{{b.n}}</span><span style="color: #4A5B74; text-align: right">›</span></div>
+          </sc-for>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{ref.edge}}" hint-placeholder-val="{{false}}">
+        <div style="display: flex; flex-direction: column; gap: 12px">
+          <div style="border: 1px solid #9AABC2; padding: 12px 14px; font-size: 13px; line-height: 20px">
+            <b>No results for “lwz”</b><br><span style="color: #2C3E58">That instruction isn’t part of MIPS32. Did you mean</span>
+            <div style="display: flex; gap: 6px; margin-top: 6px; font-family: 'IBM Plex Mono', monospace; font-size: 12.5px"><span style="padding: 1px 8px; border: 1px solid #1F5FD1; color: #1F5FD1">lw</span><span style="padding: 1px 8px; border: 1px solid #1F5FD1; color: #1F5FD1">lwc1</span><span style="padding: 1px 8px; border: 1px solid #1F5FD1; color: #1F5FD1">lwl</span></div>
+            <div style="font-size: 12px; color: #4A5B74; margin-top: 6px">lwz is PowerPC — a common mix-up from other courses.</div>
+          </div>
+          <div style="font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: #C2410C">UNDER CURSOR · LINE 1,207 · DIRECTIVE</div>
+          <div style="border: 2px solid #10233F; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px">
+            <div style="display: flex; align-items: baseline; gap: 10px"><b style="font-family: 'IBM Plex Mono', monospace; font-size: 20px">.align</b><span style="font-size: 13px; color: #4A5B74">Directive · no machine code</span></div>
+            <div style="font-family: 'IBM Plex Mono', monospace; font-size: 13px; background: #EEF2F8; padding: 6px 8px">.align n   # 0 = byte, 1 = half, 2 = word, 3 = double</div>
+            <div style="font-size: 13px; line-height: 19px">Pads the next data item so its address is a multiple of 2ⁿ.</div>
+          </div>
+          <div style="font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: #C2410C">UNDER CURSOR · REGISTER</div>
+          <div style="border: 1px solid #9AABC2; padding: 10px 14px; font-size: 13px; line-height: 19px"><b style="font-family: 'IBM Plex Mono', monospace">$k0</b> <span style="color: #4A5B74">register 26 · reserved for the exception handler</span><div style="color: #B45309; margin-top: 4px">Your code writes $k0 on line 1,211 — the handler may overwrite it at any time.</div></div>
+        </div>
+      </sc-if>
+    </div>
+  </sc-if>
+
+  <!-- OUTLINE -->
+  <sc-if value="{{is.outline}}" hint-placeholder-val="{{false}}">
+    <div style="flex: 1; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow: hidden">
+      <sc-if value="{{isEmpty}}" hint-placeholder-val="{{false}}">
+        <div style="border: 1px dashed #9AABC2; padding: 18px 16px; text-align: center; font-size: 13px; color: #2C3E58; line-height: 20px">No sections or labels yet.<br>Write <span style="font-family: 'IBM Plex Mono', monospace">.data</span>, <span style="font-family: 'IBM Plex Mono', monospace">.text</span> or <span style="font-family: 'IBM Plex Mono', monospace">name:</span> and they’ll be listed here.</div>
+      </sc-if>
+      <sc-if value="{{hasOutline}}" hint-placeholder-val="{{true}}">
+        <div style="display: flex; flex-direction: column; gap: 10px">
+          <div style="display: flex; gap: 8px; align-items: center; font-size: 12.5px; color: #4A5B74"><span style="flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{outlineNote}}</span><sc-if value="{{outlineFilter}}" hint-placeholder-val="{{false}}"><input aria-label="Filter outline" placeholder="Filter…" style="width: 110px; height: 24px; border: 1px solid #9AABC2; padding: 0 6px; font: 12px 'IBM Plex Sans', sans-serif; color: #10233F; background: #FFFFFF"></sc-if></div>
+          <sc-for list="{{outline}}" as="s" hint-placeholder-count="3">
+            <div style="display: flex; flex-direction: column">
+              <div style="display: flex; align-items: baseline; gap: 8px; padding: 6px 0; border-bottom: 2px solid #10233F"><b style="font-family: 'IBM Plex Mono', monospace; font-size: 13px">{{s.head}}</b><span style="font-size: 11.5px; color: #4A5B74">{{s.note}}</span></div>
+              <sc-for list="{{s.items}}" as="i" hint-placeholder-count="4">
+                <div style="display: grid; grid-template-columns: 20px minmax(0, 1fr) 76px; padding: 5px 0 5px 4px; border-bottom: 1px dashed #B7C4D6; font-size: 12.5px; background: {{i.bg}}"><span style="color: {{i.iconColor}}">{{i.icon}}</span><span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis"><b style="font-family: 'IBM Plex Mono', monospace; color: {{i.color}}">{{i.name}}</b> <span style="color: #4A5B74">{{i.detail}}</span></span><span style="font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; color: #4A5B74; text-align: right">{{i.line}}</span></div>
+              </sc-for>
+            </div>
+          </sc-for>
+          <div style="border: 1px dashed #9AABC2; padding: 8px 10px; font-size: 12px; color: #2C3E58">{{outlineFoot}}</div>
+        </div>
+      </sc-if>
+    </div>
+  </sc-if>
+
+  <!-- PROBLEMS -->
+  <sc-if value="{{is.problems}}" hint-placeholder-val="{{false}}">
+    <div style="flex: 1; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow: hidden">
+      <sc-if value="{{isEmpty}}" hint-placeholder-val="{{false}}">
+        <div style="border: 2px solid #15803D; padding: 18px 16px; text-align: center; font-size: 13px; color: #2C3E58; line-height: 20px"><div style="font-size: 26px; color: #15803D">✓</div><b style="color: #10233F">No problems</b><br>Checked as you type. Errors and warnings will show up here.</div>
+      </sc-if>
+      <sc-if value="{{hasProblems}}" hint-placeholder-val="{{true}}">
+        <div style="display: flex; flex-direction: column; gap: 10px">
+          <div style="display: flex; gap: 6px; align-items: center; font-size: 12px">
+            <span style="padding: 2px 8px; border: 1px solid #B91C1C; color: #B91C1C; font-weight: 600; white-space: nowrap">{{probErr}}</span><span style="padding: 2px 8px; border: 1px solid #B45309; color: #B45309; font-weight: 600; white-space: nowrap">{{probWarn}}</span><span style="margin-left: auto; color: #4A5B74; white-space: nowrap">{{probSort}}</span>
+          </div>
+          <sc-if value="{{probTip}}" hint-placeholder-val="{{false}}">
+            <div style="background: #FFF1D6; border-left: 4px solid #C2410C; padding: 8px 10px; font-size: 12.5px; line-height: 18px; color: #9A3412">Start with the <b>first</b> error — one typo often causes dozens of follow-on errors below it.</div>
+          </sc-if>
+          <sc-for list="{{problems}}" as="p" hint-placeholder-count="3">
+            <div style="border: 1px solid #9AABC2; border-left: 4px solid {{p.color}}; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px">
+              <div style="display: flex; gap: 8px; align-items: baseline; font-size: 12px; min-width: 0"><b style="color: {{p.color}}">{{p.kind}}</b><span style="font-family: 'IBM Plex Mono', monospace; color: #1F5FD1; text-decoration: underline; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{p.loc}}</span><span style="margin-left: auto; font-family: 'IBM Plex Mono', monospace; font-weight: 600; color: {{p.color}}">{{p.count}}</span></div>
+              <div style="font-size: 13px; line-height: 18px; overflow-wrap: anywhere">{{p.text}}</div>
+              <div style="font-family: 'IBM Plex Mono', monospace; font-size: 12px; background: #EEF2F8; padding: 4px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{p.code}}</div>
+              <div style="font-size: 12px; color: #2C3E58">{{p.fix}}</div>
+            </div>
+          </sc-for>
+          <div style="font-size: 12px; color: {{probFootColor}}">{{probFoot}}</div>
+        </div>
+      </sc-if>
+    </div>
+  </sc-if>
+
+  <!-- EXAMPLES -->
+  <sc-if value="{{is.examples}}" hint-placeholder-val="{{false}}">
+    <div style="flex: 1; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; min-height: 0">
+      <div style="font-size: 12.5px; color: #4A5B74">Open a copy in a new editor tab — your file is untouched</div>
+      <sc-for list="{{examples}}" as="g" hint-placeholder-count="4">
+        <div style="display: flex; flex-direction: column">
+          <div style="font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: #C2410C; padding: 4px 0">{{g.cat}}</div>
+          <sc-for list="{{g.items}}" as="e" hint-placeholder-count="3">
+            <div style="display: grid; grid-template-columns: minmax(0, 1fr) 84px; align-items: center; padding: 6px 0; border-top: 1px dashed #B7C4D6"><span style="font-size: 13px"><b>{{e.name}}</b> <span style="color: #4A5B74; font-size: 12px">{{e.desc}}</span></span><span style="font-size: 11px; color: #4A5B74; text-align: right">{{e.tags}}</span></div>
+          </sc-for>
+        </div>
+      </sc-for>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"tab":{"editor":"enum","options":["reference","outline","problems","examples"],"default":"reference"},"state":{"editor":"enum","options":["normal","empty","edge"],"default":"normal"},"$preview":{"width":480,"height":778}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { tab: props.tab || 'reference' }; }
+  renderVals() {
+    const st = this.props.state || 'normal';
+    const empty = st === 'empty', edge = st === 'edge';
+    const cur = this.state.tab;
+    const probLabel = empty ? 'Problems' : edge ? 'Problems · 1,283' : 'Problems · 3';
+    const defs = [['reference', 'Reference'], ['outline', 'Outline'], ['problems', probLabel], ['examples', 'Examples']];
+    const tabs = defs.map(([id, label]) => ({ label, color: id === cur ? '#10233F' : '#4A5B74', bar: id === cur ? '3px solid #1F5FD1' : '3px solid transparent', pick: () => this.setState({ tab: id }) }));
+    const is = {}; defs.forEach(([id]) => { is[id] = id === cur; });
+
+    const ref = { normal: st === 'normal', empty, edge };
+    const query = edge ? 'lwz' : '';
+    const queryBorder = edge ? '2px solid #1F5FD1' : '1px solid #9AABC2';
+    const refCats = ['All', 'Topics', 'Instructions', 'Pseudo', 'Directives', 'Syscalls'].map((l, i) => ({ label: l, bg: i === 0 ? '#10233F' : '#FFFFFF', fg: i === 0 ? '#FFFFFF' : '#10233F' }));
+    const refList = [
+      ['lb', 'load byte (sign-extended)', 'I-type'], ['lbu', 'load byte unsigned', 'I-type'], ['lh', 'load halfword', 'I-type'],
+      ['lui', 'load upper immediate', 'I-type'], ['lw', 'load word', 'I-type'], ['lwc1', 'load word to FPU', 'FPU'],
+      ['la', 'load address', 'pseudo'], ['li', 'load immediate', 'pseudo'],
+    ].map(([op, desc, kind]) => ({ op, desc, kind }));
+    const browse = [
+      ['Arithmetic & logic', 'add, sub, and, sll…', '38'], ['Load & store', 'lw, sb, lui…', '16'], ['Branches & jumps', 'beq, j, jal, jr…', '20'],
+      ['Floating point', 'add.s, cvt.w.d…', '64'], ['Pseudo-instructions', 'li, la, move, blt…', '41'], ['Syscalls', 'print_int, read_string…', '30'], ['Directives', '.word, .asciiz, .align…', '17'],
+    ].map(([name, eg, n]) => ({ name, eg, n }));
+
+    const I = (icon, name, detail, line, o) => { o = o || {}; return { icon, name, detail, line, color: o.color || '#10233F', iconColor: o.iconColor || '#C2410C', bg: o.hot ? '#FFF1D6' : o.bad ? '#FDECEC' : 'transparent' }; };
+    let outline = [
+      { head: '.data', note: '6 labels · 144 bytes + .space 64', items: [I('▪', 's_title', '.asciiz', 'line 3'), I('▪', 'results', '.word ×13', 'line 6'), I('▪', 'pi', '.float', 'line 7'), I('▪', 'buffer', '.space 64', 'line 8')] },
+      { head: '.text', note: '2 procedures', items: [I('▶', 'main', 'entry · calls fact, syscalls 4/5/1/10', 'line 12'), I('·', 'ask', 'local label', 'line 15'), I('ƒ', 'fact', 'recursive · saves $ra, $a0', 'line 30', { hot: true, color: '#C2410C' }), I('·', 'recurse', 'local label', 'line 38')] },
+    ];
+    let outlineNote = 'Sections, labels and procedures in fact.asm — click to jump';
+    let outlineFoot = '.include files appear as their own branch · labels used but never defined are flagged in Problems';
+    if (edge) {
+      outline = [
+        { head: '.data', note: '61 labels · 18.4 KB', items: [I('▪', 'input_array_of_unsorted_student_scores_for_lab7', '.word ×4096', '1,031'), I('▪', 'tmp', '.space 16384', '1,033'), I('✕', 'tmp', 'duplicate — already defined on line 1,033', '1,140', { bad: true, color: '#B91C1C', iconColor: '#B91C1C' }), I('▸', '58 more data labels', '', '')] },
+        { head: '.text', note: '23 procedures · 214 local labels', items: [I('▶', 'main', 'entry', '1,102'), I('ƒ', 'msort', 'recursive', '1,185', { hot: true, color: '#C2410C' }), I('ƒ', 'merge_sorted_halves_into_buffer', 'leaf', '1,199'), I('▸', '20 more procedures', '', ''), I('▸', '214 local labels (loop, done, L1…)', 'collapsed', '')] },
+        { head: 'macros.asm', note: '.include · 9 macros', items: [I('◇', 'print_int', 'macro (%n)', 'm:4'), I('◇', 'push_ra_and_saved_registers_s0_through_s7', 'macro', 'm:22')] },
+      ];
+      outlineNote = 'sorting_lab.asm · 1,856 lines · 298 labels';
+      outlineFoot = 'Long names are cut with … — hover for the full name. Local labels are folded once there are more than 20.';
+    }
+
+    const P = (kind, color, loc, text, code, fix, count) => ({ kind, color, loc, text, code, fix, count: count || '' });
+    let problems = [
+      P('Error', '#B91C1C', 'line 24', 'Unknown label “fac” — did you mean “fact”?', 'jal fac', 'Quick fix: change to fact'),
+      P('Warning', '#B45309', 'line 8', '“buffer” is declared but never used (proposed check — the assembler has no such warning yet).', 'buffer: .space 64', 'Remove it, or ignore this warning'),
+      P('Warning', '#B45309', 'line 34', 'Delay-slot check: if delay slots are turned on, line 35 would also run when this branch is taken.', 'beq $t0, $zero, recurse', 'Add a nop after it to behave the same in both modes'),
+    ];
+    let probErr = '1 error', probWarn = '2 warnings', probSort = 'checked as you type';
+    let probFoot = 'Errors block Assemble; warnings don’t. Delay-slot hints appear only here, while you write.', probFootColor = '#4A5B74';
+    if (edge) {
+      probErr = '212 errors'; probWarn = '1,071 warnings'; probSort = 'grouped by message ▾';
+      problems = [
+        P('Error', '#B91C1C', 'line 1,186 (first)', 'Missing “)” — expected offset($reg).', 'lw   $t0, 0($sp', 'Quick fix: add “)”', ''),
+        P('Error', '#B91C1C', 'lines 1,201 – 1,790', 'Unknown instruction “lwz”. Did you mean “lw”?', 'lwz $t1, 4($a0)', 'Fix all 38 at once', '×38'),
+        P('Error', '#B91C1C', 'macros.asm:88 · used on 173 lines', 'Macro “print_int” expects 1 argument, got 3 — the macro definition is in an included file, so the error is reported at each use.', 'print_int($t0, $t1, $t2)', 'Open macros.asm:88', '×173'),
+        P('Warning', '#B45309', 'lines 12 – 1,840', 'Unaligned .word after .byte — padding added.', '.byte 1, 2, 3', 'Add .align 2 before the .word', '×1,071'),
+      ];
+      probFoot = 'Showing 4 groups (1,283 problems). Only the first 50 per group are listed — fix the first error and re-check.'; probFootColor = '#9A3412';
+    }
+
+    const E = (name, desc, tags) => ({ name, desc, tags });
+    const examples = [
+      { cat: 'BASICS', items: [E('Hello world', 'print a string', 'syscall'), E('Add two numbers', 'read_int + print', 'syscall'), E('Loops', 'sum 1..n', 'branch')] },
+      { cat: 'MEMORY & PROCEDURES', items: [E('Arrays', 'index with sll + add', 'lw/sw'), E('Recursive factorial', 'stack frames', 'jal/jr'), E('Strings', 'length & reverse', 'lb/sb')] },
+      { cat: 'FLOATING POINT', items: [E('Circle area', 'π r² in single', 'FPU'), E('Quadratic roots', 'doubles & sqrt.d', 'FPU')] },
+      { cat: 'DEVICES & EXCEPTIONS', items: [E('Bitmap gradient', 'draw to 0x10010000', 'MMIO'), E('Keyboard echo', 'poll / interrupt', 'MMIO'), E('Overflow trap', 'custom .ktext handler', 'CP0')] },
+    ];
+    return {
+      tabs, is, ref, query, queryBorder, refCats, refList, browse,
+      isEmpty: empty, hasOutline: !empty, hasProblems: !empty, outline, outlineNote, outlineFoot, outlineFilter: edge,
+      problems, probErr, probWarn, probSort, probTip: edge, probFoot, probFootColor, examples,
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,725 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workbench · windows 2</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 1440px; height: 900px; position: relative; overflow: hidden; color: #10233F; font-family: 'IBM Plex Sans', system-ui, sans-serif">
+  <sc-if value="{{bg.run}}" hint-placeholder-val="{{true}}"><dc-import name="WbRun" hint-size="1440px,900px"></dc-import></sc-if>
+  <sc-if value="{{bg.write}}" hint-placeholder-val="{{false}}"><dc-import name="WbWrite" hint-size="1440px,900px"></dc-import></sc-if>
+  <sc-if value="{{bg.stale}}" hint-placeholder-val="{{false}}"><dc-import name="WbAssemble" state="stale" hint-size="1440px,900px"></dc-import></sc-if>
+  <sc-if value="{{bg.vars}}" hint-placeholder-val="{{false}}"><div style="position: absolute; left: 860px; top: 418px; width: 560px; height: 402px"><dc-import name="DockRunBottom" tab="variables" hint-size="560px,402px"></dc-import></div></sc-if>
+
+  <div style="position: absolute; inset: 0; background: {{dim}}"></div>
+
+  <!-- STATISTICS (View ▸ Statistics…, or click the instruction count in the status bar) -->
+  <sc-if value="{{is.statistics}}" hint-placeholder-val="{{true}}">
+    <div role="dialog" aria-label="Statistics" style="position: absolute; left: 250px; top: 88px; width: 560px; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.22); display: flex; flex-direction: column">
+      <div style="height: 44px; flex-shrink: 0; display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid #10233F"><b style="font-size: 15px">Statistics</b><span style="font-size: 12px; color: #4A5B74">live while running · Back (F8) takes counts back</span><span style="margin-left: auto; font-size: 16px; color: #4A5B74">✕</span></div>
+      <div style="padding: 12px 18px 8px; display: flex; align-items: baseline; gap: 10px"><span style="font-family: 'IBM Plex Mono', monospace; font-size: 30px; font-weight: 600; line-height: 36px">{{stats.total}}</span><span style="font-size: 14px">instructions executed</span><span style="margin-left: auto; font-size: 12px; color: #4A5B74; white-space: nowrap">since fact.asm was loaded or reset</span></div>
+      <div style="margin: 0 18px; display: grid; grid-template-columns: 124px 64px 70px minmax(0, 1fr); gap: 0 12px; padding-bottom: 4px; border-bottom: 2px solid #10233F; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; color: #4A5B74"><span>KIND</span><span style="text-align: right">COUNT</span><span style="text-align: right">SHARE</span><span></span></div>
+      <div style="margin: 0 18px; display: flex; flex-direction: column">
+        <sc-for list="{{stats.mix}}" as="m" hint-placeholder-count="8">
+          <div title="{{m.tip}}" style="display: grid; grid-template-columns: 124px 64px 70px minmax(0, 1fr); gap: 0 12px; align-items: center; height: 27px; border-bottom: 1px dashed #DCE5F0; font-size: 13px; color: {{m.fg}}">
+            <span style="display: flex; align-items: center; gap: 7px; white-space: nowrap"><span style="width: 9px; height: 9px; background: {{m.color}}; flex-shrink: 0"></span>{{m.label}}</span>
+            <span style="font-family: 'IBM Plex Mono', monospace; text-align: right">{{m.count}}</span>
+            <span style="font-family: 'IBM Plex Mono', monospace; text-align: right">{{m.share}}</span>
+            <span style="height: 10px; background: #EEF2F8; position: relative"><span style="position: absolute; left: 0; top: 0; bottom: 0; width: {{m.w}}; background: {{m.color}}"></span></span>
+          </div>
+        </sc-for>
+      </div>
+      <div style="margin: 10px 18px 0; display: grid; grid-template-columns: 136px 212px minmax(0, 1fr); font-size: 13px; line-height: 26px">
+        <sc-for list="{{stats.more}}" as="r" hint-placeholder-count="4"><span style="border-bottom: 1px dashed #DCE5F0">{{r.k}}</span><span style="border-bottom: 1px dashed #DCE5F0; font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; white-space: nowrap">{{r.v}}</span><span style="border-bottom: 1px dashed #DCE5F0; font-size: 11.5px; color: #5F7088; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.hint}}</span></sc-for>
+      </div>
+      <div style="margin: 14px 18px 0; padding-top: 10px; border-top: 2px solid #10233F; display: flex; flex-direction: column; gap: 4px">
+        <div style="font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: #C2410C">PIPELINE MODEL</div>
+        <div style="font-size: 13.5px; line-height: 20px">{{stats.pipe}}</div>
+        <div style="font-size: 12.5px; color: #4A5B74">{{stats.pipe2}}</div>
+        <div style="display: flex; align-items: center; gap: 8px; margin-top: 6px"><span style="font-size: 11px; color: #4A5B74; white-space: nowrap">70 cycles</span><div style="flex: 1; display: flex; height: 14px; border: 1px solid #10233F"><sc-for list="{{stats.cycles}}" as="c" hint-placeholder-count="4"><span style="width: {{c.w}}; background: {{c.color}}"></span></sc-for></div><span style="font-size: 10.5px; font-weight: 700; padding: 0 5px; background: #FFF1D6; color: #9A3412">PROPOSED</span></div>
+        <div style="display: flex; gap: 14px; font-size: 11.5px; color: #4A5B74"><sc-for list="{{stats.cycles}}" as="c" hint-placeholder-count="4"><span style="display: flex; align-items: center; gap: 5px; white-space: nowrap"><span style="width: 9px; height: 9px; background: {{c.color}}"></span>{{c.label}}</span></sc-for></div>
+      </div>
+      <div style="margin-top: 14px; padding: 10px 18px; border-top: 1px dashed #B7C4D6; display: flex; align-items: center; gap: 10px; font-size: 12px; color: #4A5B74">
+        <span style="padding: 6px 12px; border: 1px solid #9AABC2; color: #10233F; font-size: 13px; font-weight: 600">Copy as text</span><span>copies the report shown on the right</span><span style="margin-left: auto; white-space: nowrap">model options live in the Pipeline tab</span>
+      </div>
+    </div>
+    <div style="position: absolute; left: 844px; top: 88px; width: 556px; box-sizing: border-box; background: #F3F6FA; border: 2px dashed #9AABC2; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px">
+      <div style="font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: #C2410C">COPY AS TEXT → CLIPBOARD</div>
+      <div style="font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; line-height: 17px; color: #10233F">
+        <sc-for list="{{stats.report}}" as="ln" hint-placeholder-count="14"><div style="white-space: pre-wrap; min-height: 17px">{{ln}}</div></sc-for>
+      </div>
+    </div>
+    <div style="position: absolute; left: 208px; top: 868px; width: 64px; height: 30px; box-sizing: border-box; border: 2px solid #F0B232"></div>
+    <div style="position: absolute; left: 239px; top: 830px; width: 2px; height: 38px; background: #F0B232"></div>
+    <div style="position: absolute; left: 200px; top: 778px; width: 470px; box-sizing: border-box; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 4px 4px 0 rgba(16,35,63,0.2); padding: 7px 10px; font-size: 12px; line-height: 17px; color: #2C3E58"><b style="color: #10233F">Click the step count to open Statistics.</b> Its hover text: “Instructions executed since the program was loaded or reset. Click for the instruction mix (View › Statistics).”</div>
+  </sc-if>
+
+  <!-- FILE ▸ EXPORT MENU (no program loaded yet) -->
+  <sc-if value="{{is.exportmenu}}" hint-placeholder-val="{{false}}">
+    <div style="position: absolute; left: 12px; top: 8px; height: 40px; padding: 0 10px; display: flex; align-items: center; gap: 6px; background: #10233F; color: #FFFFFF; font-family: 'IBM Plex Mono', monospace; font-weight: 600; font-size: 17px">MIPS/LAB <span style="font-size: 12px">▾</span></div>
+    <div role="menu" style="position: absolute; left: 12px; top: 52px; width: 352px; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.18); padding: 10px 0; display: flex; flex-direction: column">
+      <div style="padding: 0 14px 6px; font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: #C2410C">FILE</div>
+      <sc-for list="{{xmenu.items}}" as="i" hint-placeholder-count="16">
+        <div style="display: flex; align-items: center; gap: 8px; padding: 0 14px 0 {{i.indent}}; height: {{i.h}}; background: {{i.bg}}; color: {{i.color}}; font-size: {{i.size}}; border-top: {{i.rule}}"><span style="width: 14px; color: #1F5FD1">{{i.check}}</span><span style="flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{i.label}}</span><span style="font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #5F7088; white-space: nowrap">{{i.key}}</span></div>
+      </sc-for>
+    </div>
+    <div style="position: absolute; left: 372px; top: 396px; width: 330px; box-sizing: border-box; background: #10233F; color: #E8EEF8; padding: 8px 12px; font-size: 12.5px; line-height: 18px; box-shadow: 4px 4px 0 rgba(16,35,63,0.25)"><span style="color: #F0B232; font-weight: 600">Greyed ·</span> Assemble the program (F3) first; this exports its current state.</div>
+    <div style="position: absolute; left: 740px; top: 52px; width: 680px; box-sizing: border-box; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.18); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px">
+      <div style="font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: #C2410C">WHAT A CLICK DOES</div>
+      <sc-for list="{{xmenu.flow}}" as="f" hint-placeholder-count="3">
+        <div style="display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; align-items: start"><span style="width: 24px; height: 24px; border: 2px solid #10233F; font-family: 'IBM Plex Mono', monospace; font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: center">{{f.n}}</span><div style="display: flex; flex-direction: column; gap: 3px; min-width: 0"><b style="font-size: 13.5px">{{f.title}}</b><span style="font-size: 12.5px; line-height: 18px; color: #2C3E58">{{f.text}}</span><span style="font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; color: #4A5B74; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{f.code}}</span></div></div>
+      </sc-for>
+    </div>
+    <div style="position: absolute; left: 400px; top: 476px; width: 1020px; box-sizing: border-box; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.18); padding: 12px 16px; display: flex; flex-direction: column">
+      <div style="display: flex; align-items: baseline; gap: 10px; padding-bottom: 6px"><span style="font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: #C2410C">WHEN EACH EXPORT IS AVAILABLE</span><span style="font-size: 12px; color: #4A5B74">greyed items stay in the menu; hover says why</span></div>
+      <div style="display: grid; grid-template-columns: minmax(0, 1fr) 200px 130px 150px 120px; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: #4A5B74; padding-bottom: 4px; border-bottom: 2px solid #10233F"><span>EXPORT</span><span>SAVES AS</span><span>EMPTY EDITOR</span><span>NOT ASSEMBLED</span><span>ASSEMBLED</span></div>
+      <sc-for list="{{xmenu.matrix}}" as="r" hint-placeholder-count="7">
+        <div style="display: grid; grid-template-columns: minmax(0, 1fr) 200px 130px 150px 120px; align-items: center; height: 30px; border-bottom: 1px dashed #DCE5F0; font-size: 13px; border-top: {{r.rule}}">
+          <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.label}}</span>
+          <span style="font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: #4A5B74">{{r.file}}</span>
+          <span style="color: {{r.c1c}}; font-size: 12.5px; white-space: nowrap">{{r.c1}}</span>
+          <span style="color: {{r.c2c}}; font-size: 12.5px; white-space: nowrap">{{r.c2}}</span>
+          <span style="color: {{r.c3c}}; font-size: 12.5px; white-space: nowrap">{{r.c3}}</span>
+        </div>
+      </sc-for>
+      <div style="padding-top: 8px; font-size: 12px; line-height: 18px; color: #4A5B74">Disabled reasons (hover): empty editor → “Write a program first.” · state exports → “Assemble the program (F3) first; this exports its current state.” · With nothing loaded, the text-segment and listing exports assemble a copy of the source without loading it, so a run is never reset.</div>
+    </div>
+  </sc-if>
+
+  <!-- EXPORT SHEET (proposed: preview before the Save dialog) -->
+  <sc-if value="{{is.exportsheet}}" hint-placeholder-val="{{false}}">
+    <div role="dialog" aria-label="Export" style="position: absolute; left: 200px; top: 64px; width: 1040px; height: 772px; box-sizing: border-box; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.25); display: flex; flex-direction: column">
+      <div style="height: 48px; flex-shrink: 0; display: flex; align-items: center; gap: 10px; padding: 0 18px; border-bottom: 1px solid #10233F"><b style="font-size: 16px">Export</b><span style="font-size: 10.5px; font-weight: 700; padding: 1px 6px; background: #FFF1D6; color: #9A3412">PROPOSED</span><span style="font-size: 12px; color: #4A5B74; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">today each File ▸ Export item goes straight to the system Save dialog; this sheet adds a preview first</span><span style="margin-left: auto; font-size: 18px; color: #4A5B74">✕</span></div>
+      <div style="flex-shrink: 0; display: flex; align-items: flex-start; gap: 10px; padding: 9px 18px; background: #FFF6E5; border-bottom: 1px solid #B45309; font-size: 12.5px; line-height: 18px; color: #7C2D12">
+        <span style="width: 18px; height: 18px; flex-shrink: 0; border-radius: 50%; background: #B45309; color: #FFFFFF; font-weight: 700; font-size: 12px; display: flex; align-items: center; justify-content: center">!</span>
+        <span style="flex: 1; min-width: 0"><b>Source changed since assembling.</b> {{sheet.stale}}</span>
+        <span style="flex-shrink: 0; padding: 2px 8px; border: 1px solid #B45309; background: #FFFFFF; color: #10233F; font-weight: 600; white-space: nowrap">Assemble F3</span>
+      </div>
+      <div style="flex: 1; display: grid; grid-template-columns: 320px minmax(0, 1fr); min-height: 0">
+        <div style="border-right: 1px solid #DCE5F0; padding: 8px 0; display: flex; flex-direction: column; overflow: hidden">
+          <sc-for list="{{sheet.groups}}" as="g" hint-placeholder-count="3">
+            <div style="padding: 8px 18px 4px; font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: #C2410C">{{g.title}}</div>
+            <sc-for list="{{g.items}}" as="it" hint-placeholder-count="3">
+              <div onClick="{{it.pick}}" style="padding: 7px 18px; cursor: pointer; background: {{it.bg}}; box-shadow: {{it.bar}}; display: flex; flex-direction: column; gap: 2px">
+                <span style="font-size: 13.5px; font-weight: {{it.weight}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{it.label}}</span>
+                <span style="font-size: 12px; line-height: 16px; color: #4A5B74; max-height: 32px; overflow: hidden">{{it.desc}}</span>
+              </div>
+            </sc-for>
+          </sc-for>
+        </div>
+        <div style="padding: 14px 20px; display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0">
+          <div style="display: flex; align-items: baseline; gap: 10px; min-width: 0"><b style="font-family: 'IBM Plex Mono', monospace; font-size: 14px; white-space: nowrap">{{sheet.file}}</b><span style="font-size: 12.5px; color: #4A5B74; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{sheet.meta}}</span></div>
+          <sc-if value="{{sheet.hasPreview}}" hint-placeholder-val="{{true}}">
+            <div style="flex: 1; min-height: 0; overflow: hidden; background: #F3F6FA; border: 1px solid #9AABC2; padding: 10px 12px; font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; line-height: 18px; color: #10233F">
+              <sc-for list="{{sheet.lines}}" as="ln" hint-placeholder-count="26"><div style="white-space: pre; height: 18px; overflow: hidden">{{ln}}</div></sc-for>
+              <div style="color: #5F7088; font-family: 'IBM Plex Sans', sans-serif; font-size: 12px; padding-top: 4px">{{sheet.more}}</div>
+            </div>
+          </sc-if>
+          <sc-if value="{{sheet.noPreview}}" hint-placeholder-val="{{false}}">
+            <div style="flex: 1; border: 1px dashed #9AABC2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; font-size: 13.5px; color: #2C3E58; text-align: center; padding: 0 60px; line-height: 20px">
+              <b style="font-size: 15px; color: #10233F">Choose the range next</b>
+              <span>Memory range… opens its own window: start and end as addresses, labels or registers (0x10010000, results+8, $sp-16), then the format.</span>
+            </div>
+          </sc-if>
+        </div>
+      </div>
+      <div style="height: 58px; flex-shrink: 0; box-sizing: border-box; padding: 0 18px; border-top: 1px dashed #B7C4D6; display: flex; align-items: center; gap: 10px; font-size: 13px">
+        <label for="xfile" style="font-weight: 600; white-space: nowrap">File name</label>
+        <input id="xfile" value="{{sheet.file}}" style="width: 240px; height: 30px; border: 1px solid #9AABC2; padding: 0 8px; font: 13px 'IBM Plex Mono', monospace; color: #10233F; background: #FFFFFF">
+        <span style="font-size: 12px; color: #4A5B74; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0">{{sheet.foot}}</span>
+        <span style="margin-left: auto; padding: 8px 14px; border: 1px solid #9AABC2; white-space: nowrap">Cancel</span>
+        <span style="padding: 8px 14px; background: #1F5FD1; color: #FFFFFF; font-weight: 600; white-space: nowrap">{{sheet.primary}}</span>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- EXPORT MEMORY RANGE -->
+  <sc-if value="{{is.exportrange}}" hint-placeholder-val="{{false}}">
+    <div role="dialog" aria-label="Export memory range" style="position: absolute; left: 240px; top: 96px; width: 600px; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.25); display: flex; flex-direction: column">
+      <div style="height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 16px; border-bottom: 1px solid #10233F"><b style="font-size: 15px">Export memory range</b><span style="font-size: 12px; color: #4A5B74">File ▸ Export ▸ Memory range…</span><span style="margin-left: auto; font-size: 16px; color: #4A5B74">✕</span></div>
+      <div style="padding: 14px 16px; display: flex; flex-direction: column; gap: 12px">
+        <div style="font-size: 13px; line-height: 19px; color: #2C3E58">Save part of memory as it is now. Use addresses (bare digits are hexadecimal), labels or registers, optionally plus or minus an offset: <span style="font-family: 'IBM Plex Mono', monospace">0x10010000</span>, <span style="font-family: 'IBM Plex Mono', monospace">array+40</span>, <span style="font-family: 'IBM Plex Mono', monospace">$sp-16</span>. The end is exclusive, or a length such as <span style="font-family: 'IBM Plex Mono', monospace">+256</span>.</div>
+        <div style="display: grid; grid-template-columns: 70px 260px minmax(0, 1fr); gap: 8px 12px; align-items: center; font-size: 13px">
+          <label for="rs" style="font-weight: 600">Start</label><input id="rs" value="0x10010000" style="height: 30px; border: 1px solid #9AABC2; padding: 0 8px; font: 13px 'IBM Plex Mono', monospace; color: #10233F; background: #FFFFFF"><span style="font-size: 12px; color: #4A5B74">= s_title</span>
+          <label for="re" style="font-weight: 600">End</label><input id="re" value="0x10010100" style="height: 30px; border: 1px solid #9AABC2; padding: 0 8px; font: 13px 'IBM Plex Mono', monospace; color: #10233F; background: #FFFFFF"><span style="font-size: 12px; color: #4A5B74">exclusive</span>
+        </div>
+        <div style="background: #E8EEF8; border-left: 4px solid #1F5FD1; padding: 6px 10px; font-size: 12.5px; color: #10233F">Filled in from the rows the Memory tab was showing. With that tab closed: the program’s first data area (s_title), or 0x10010000 +256. Your last range is kept.</div>
+        <div style="display: flex; align-items: center; gap: 6px; font-size: 12px"><span style="color: #4A5B74">Quick picks:</span><sc-for list="{{range.picks}}" as="p" hint-placeholder-count="3"><span title="{{p.tip}}" style="padding: 2px 9px; border: 1px solid #10233F; font-family: 'IBM Plex Mono', monospace">{{p.label}}</span></sc-for></div>
+        <div style="display: flex; flex-direction: column">
+          <div style="font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: #4A5B74; padding-bottom: 4px; border-bottom: 2px solid #10233F">FORMAT</div>
+          <sc-for list="{{range.formats}}" as="f" hint-placeholder-count="3">
+            <div onClick="{{f.pick}}" style="display: flex; align-items: center; gap: 10px; height: 32px; border-bottom: 1px dashed #DCE5F0; cursor: pointer; font-size: 13px">
+              <span style="width: 14px; height: 14px; border-radius: 50%; border: 2px solid #10233F; box-sizing: border-box; background: {{f.dot}}; box-shadow: inset 0 0 0 2px #FFFFFF"></span>
+              <span style="flex: 1; font-weight: {{f.weight}}">{{f.label}}</span>
+              <span style="font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: #4A5B74">{{f.ext}}</span>
+            </div>
+          </sc-for>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px; font-family: 'IBM Plex Mono', monospace; font-size: 13px; color: #1F5FD1; font-weight: 600"><span>✓</span><span>0x10010000 - 0x100100ff (256 bytes)</span></div>
+        <div style="display: flex; flex-direction: column; gap: 4px">
+          <div style="display: flex; align-items: center; gap: 8px"><span style="font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: #4A5B74">FIRST LINES OF</span><span style="font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; font-weight: 600">{{range.file}}</span><span style="font-size: 10.5px; font-weight: 700; padding: 0 5px; background: #FFF1D6; color: #9A3412">PROPOSED</span></div>
+          <div style="background: #F3F6FA; border: 1px solid #9AABC2; padding: 8px 10px; font-family: 'IBM Plex Mono', monospace; font-size: 11px; line-height: 17px; height: 85px; box-sizing: border-box; overflow: hidden">
+            <sc-for list="{{range.preview}}" as="ln" hint-placeholder-count="4"><div style="white-space: pre; height: 17px; overflow: hidden">{{ln}}</div></sc-for>
+          </div>
+        </div>
+      </div>
+      <div style="padding: 10px 16px; border-top: 1px dashed #B7C4D6; display: flex; gap: 8px; justify-content: flex-end; font-size: 13px">
+        <span style="padding: 7px 14px; border: 1px solid #9AABC2">Cancel</span>
+        <span style="padding: 7px 14px; background: #1F5FD1; color: #FFFFFF; font-weight: 600">Export…</span>
+      </div>
+    </div>
+    <div style="position: absolute; left: 852px; top: 96px; width: 548px; display: flex; flex-direction: column; gap: 14px">
+      <div style="background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.18); display: flex; flex-direction: column">
+        <div style="padding: 8px 14px; border-bottom: 1px solid #10233F; display: flex; align-items: baseline; gap: 8px"><span style="font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: #C2410C">SAME WINDOW · INVALID RANGE</span><span style="font-size: 12px; color: #4A5B74">Export… stays disabled</span></div>
+        <div style="padding: 12px 14px; display: grid; grid-template-columns: 50px 220px minmax(0, 1fr); gap: 8px 10px; align-items: center; font-size: 13px">
+          <b>Start</b><input aria-label="Start" value="results" style="height: 28px; border: 1px solid #9AABC2; padding: 0 8px; font: 13px 'IBM Plex Mono', monospace; color: #10233F; background: #FFFFFF"><span style="font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: #4A5B74">= 0x10010058</span>
+          <b>End</b><input aria-label="End" value="s_title" style="height: 28px; border: 2px solid #B91C1C; padding: 0 8px; font: 13px 'IBM Plex Mono', monospace; color: #10233F; background: #FFFFFF"><span style="font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: #4A5B74">= 0x10010000</span>
+        </div>
+        <div style="margin: 0 14px; padding: 7px 10px; background: #FDECEC; border-left: 4px solid #B91C1C; font-size: 12.5px; color: #7F1D1D">✕ The end (0x10010000) must be after the start (0x10010058).</div>
+        <div style="padding: 12px 14px; display: flex; justify-content: flex-end; gap: 8px; font-size: 13px"><span style="padding: 6px 14px; border: 1px solid #9AABC2">Cancel</span><span style="padding: 6px 14px; background: #EEF2F8; color: #9AABC2; border: 1px solid #DCE5F0; font-weight: 600">Export…</span></div>
+      </div>
+      <div style="background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.18); padding: 10px 14px; display: flex; flex-direction: column">
+        <div style="font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: #C2410C; padding-bottom: 6px">OTHER MESSAGES IN THAT SPOT</div>
+        <sc-for list="{{range.errors}}" as="e" hint-placeholder-count="5">
+          <div style="display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 10px; padding: 5px 0; border-top: 1px dashed #DCE5F0; font-size: 12px; line-height: 17px"><span style="font-family: 'IBM Plex Mono', monospace; color: #4A5B74; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{e.input}}</span><span style="color: #B91C1C">{{e.msg}}</span></div>
+        </sc-for>
+      </div>
+      <div style="background: #FFF6E5; border-left: 4px solid #B45309; padding: 8px 12px; font-size: 12.5px; line-height: 18px; color: #7C2D12"><b>Source changed since assembling?</b> The export still runs, and Messages adds: “The source changed since it was last assembled: the export shows the loaded (previously assembled) program as it is now. Press F3 to assemble your changes (that resets the program).”</div>
+    </div>
+  </sc-if>
+
+  <!-- UNSAVED CHANGES · EXIT (+ New, Open Example) -->
+  <sc-if value="{{is.unsavedexit}}" hint-placeholder-val="{{false}}">
+    <div style="position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px">
+      <div role="dialog" aria-label="Unsaved changes" style="width: 480px; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.25); display: flex; flex-direction: column">
+        <div style="padding: 14px 18px; border-bottom: 1px solid #10233F; font-size: 16px; font-weight: 700">Save changes to fact.asm?</div>
+        <div style="padding: 14px 18px; font-size: 13.5px; line-height: 20px; color: #2C3E58; display: flex; flex-direction: column; gap: 10px">
+          <span>You’re quitting MIPS/LAB. fact.asm has 6 unsaved edits since 10:38.</span>
+          <span style="font-size: 12.5px; color: #4A5B74">If you don’t save, the edits are gone — the draft isn’t brought back next time. Cancel (Esc) keeps the window open.</span>
+        </div>
+        <div style="padding: 12px 18px; border-top: 1px dashed #B7C4D6; display: flex; gap: 8px; justify-content: flex-end">
+          <span style="padding: 8px 14px; border: 1px solid #9AABC2; font-size: 13px">Cancel</span>
+          <span style="padding: 8px 14px; border: 2px solid #10233F; font-size: 13px; font-weight: 600">Don’t save</span>
+          <span style="padding: 8px 14px; background: #1F5FD1; color: #FFFFFF; font-size: 13px; font-weight: 600">Save &amp; quit</span>
+        </div>
+      </div>
+      <div style="width: 1000px; display: flex; flex-direction: column; gap: 8px">
+        <div style="align-self: flex-start; background: #10233F; padding: 4px 10px; font-size: 12px; font-weight: 600; color: #FFFFFF; letter-spacing: 0.04em">THE SAME PROMPT FROM THE OTHER COMMANDS · title and buttons stay put, only the sentence and the verb change</div>
+        <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px">
+          <sc-for list="{{unsaved.variants}}" as="v" hint-placeholder-count="3">
+            <div style="background: #FFFFFF; border: 2px solid #10233F; display: flex; flex-direction: column">
+              <div style="padding: 8px 12px; border-bottom: 1px solid #10233F; display: flex; align-items: baseline; gap: 8px"><b style="font-size: 13px; white-space: nowrap">{{v.title}}</b><span style="margin-left: auto; font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #4A5B74; white-space: nowrap">{{v.from}}</span></div>
+              <div style="padding: 8px 12px; font-size: 12.5px; line-height: 18px; color: #2C3E58; min-height: 54px">{{v.body}}</div>
+              <div style="padding: 8px 12px; border-top: 1px dashed #B7C4D6; display: flex; gap: 6px; justify-content: flex-end; font-size: 12px">
+                <span style="padding: 4px 8px; border: 1px solid #9AABC2; white-space: nowrap">Cancel</span>
+                <span style="padding: 4px 8px; border: 2px solid #10233F; font-weight: 600; white-space: nowrap">Don’t save</span>
+                <span style="padding: 4px 8px; background: #1F5FD1; color: #FFFFFF; font-weight: 600; white-space: nowrap">{{v.primary}}</span>
+              </div>
+            </div>
+          </sc-for>
+        </div>
+        <div style="background: #FFF1D6; border-left: 4px solid #C2410C; padding: 8px 12px; font-size: 12.5px; line-height: 18px; color: #9A3412"><b>Real today:</b> heading “Unsaved changes”, “Do you want to save the changes to fact.asm before quitting?” (… creating a new file / opening another file / opening the example) and the buttons Save · Don’t save · Cancel. <b>Proposed:</b> the verb on the Save button, the edit count and time, and the 7-day recovery copy promised in the Open variant (there is no File ▸ Recover yet).</div>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- SETTINGS · ASSEMBLER / EDITOR / DISPLAY (same window as WbWindow) -->
+  <sc-if value="{{settings.show}}" hint-placeholder-val="{{false}}">
+    <div role="dialog" aria-label="Settings" style="position: absolute; left: 270px; top: 90px; width: 900px; height: 700px; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.25); display: flex; flex-direction: column">
+      <div style="height: 48px; flex-shrink: 0; display: flex; align-items: center; padding: 0 18px; border-bottom: 1px solid #10233F"><b style="font-size: 16px">Settings</b><span style="margin-left: 12px; font-size: 12px; color: #4A5B74">changes apply immediately and are remembered</span><span style="margin-left: auto; font-size: 18px; color: #4A5B74">✕</span></div>
+      <div style="flex: 1; display: grid; grid-template-columns: 190px minmax(0, 1fr); min-height: 0">
+        <div style="border-right: 1px solid #DCE5F0; padding: 10px 0; display: flex; flex-direction: column">
+          <sc-for list="{{settings.nav}}" as="n" hint-placeholder-count="5"><div onClick="{{n.pick}}" style="padding: 9px 18px; font-size: 13.5px; cursor: pointer; font-weight: {{n.weight}}; background: {{n.bg}}; box-shadow: {{n.bar}}">{{n.label}}</div></sc-for>
+          <div style="margin-top: auto; padding: 0 18px; font-size: 12px; color: #1F5FD1">Restore defaults</div>
+        </div>
+        <div style="padding: 16px 22px; display: flex; flex-direction: column; gap: 14px; overflow: hidden">
+          <sc-if value="{{settings.themes}}" hint-placeholder-val="{{false}}">
+            <div style="display: flex; flex-direction: column">
+              <div style="font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: #4A5B74; padding-bottom: 4px; border-bottom: 2px solid #10233F">THEME</div>
+              <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding-top: 10px">
+                <sc-for list="{{settings.themeCards}}" as="t" hint-placeholder-count="4">
+                  <div style="border: {{t.border}}; padding: 8px; display: flex; flex-direction: column; gap: 6px">
+                    <div style="height: 46px; background: {{t.bg}}; border: 1px solid #9AABC2; display: flex; flex-direction: column; gap: 4px; padding: 6px">
+                      <span style="height: 6px; width: 70%; background: {{t.c1}}"></span><span style="height: 6px; width: 45%; background: {{t.c2}}"></span><span style="height: 6px; width: 58%; background: {{t.c3}}"></span>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 6px; font-size: 13px"><span style="width: 12px; height: 12px; border-radius: 50%; border: 2px solid #10233F; background: {{t.dot}}; box-shadow: inset 0 0 0 2px #FFFFFF; flex-shrink: 0"></span><b style="white-space: nowrap">{{t.label}}</b></div>
+                    <span style="font-size: 11.5px; color: {{t.noteColor}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{t.note}}</span>
+                  </div>
+                </sc-for>
+              </div>
+            </div>
+          </sc-if>
+          <sc-for list="{{settings.groups}}" as="g" hint-placeholder-count="3">
+            <div style="display: flex; flex-direction: column">
+              <div style="font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: #4A5B74; padding-bottom: 4px; border-bottom: 2px solid #10233F">{{g.title}}</div>
+              <sc-for list="{{g.rows}}" as="r" hint-placeholder-count="4">
+                <div style="display: grid; grid-template-columns: 26px minmax(0, 1fr) 200px; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px dashed #DCE5F0">
+                  <span style="width: 16px; height: 16px; border: 2px solid #10233F; background: {{r.boxBg}}; color: #FFFFFF; font-size: 11px; line-height: 14px; text-align: center; visibility: {{r.boxVis}}">{{r.tick}}</span>
+                  <div style="min-width: 0"><div style="font-size: 13.5px; font-weight: 600">{{r.label}}</div><div style="font-size: 12px; color: #4A5B74; line-height: 17px">{{r.help}}</div></div>
+                  <span style="justify-self: end; font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; padding: {{r.ctlPad}}; border: {{r.ctlBorder}}; color: {{r.ctlColor}}; white-space: nowrap">{{r.ctl}}</span>
+                </div>
+              </sc-for>
+            </div>
+          </sc-for>
+          <sc-if value="{{settings.asmNote}}" hint-placeholder-val="{{false}}">
+            <div style="background: #FFF1D6; border-left: 4px solid #C2410C; padding: 8px 12px; font-size: 13px; line-height: 19px; color: #9A3412; display: flex; flex-direction: column; gap: 4px">
+              <div style="display: flex; align-items: center; gap: 8px"><b>Before you switch pseudo-instructions off</b><span style="font-size: 10.5px; font-weight: 700; padding: 0 5px; background: #FFFFFF; color: #9A3412; border: 1px solid #C2410C">PROPOSED · HOVER PREVIEW</span></div>
+              <span>12 lines of fact.asm would become errors: la ×2, li ×6, move ×4. Changing the setting re-assembles the program (and resets a run).</span>
+            </div>
+          </sc-if>
+          <sc-if value="{{settings.preview}}" hint-placeholder-val="{{false}}">
+            <div style="display: flex; flex-direction: column; gap: 6px">
+              <div style="display: flex; align-items: center; gap: 8px; padding-bottom: 4px; border-bottom: 2px solid #10233F"><span style="font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: #4A5B74">PREVIEW</span><span style="font-size: 10.5px; font-weight: 700; padding: 0 5px; background: #FFF1D6; color: #9A3412">PROPOSED</span><span style="margin-left: auto; font-size: 12px; color: #4A5B74">14 pt code · two Tabs = 8 spaces (·)</span></div>
+              <div style="border: 1px solid #9AABC2; background: #FFFFFF; padding: 6px 0; font-family: 'IBM Plex Mono', monospace; font-size: 14px; line-height: 24px">
+                <sc-for list="{{settings.code}}" as="c" hint-placeholder-count="5"><div style="display: flex; background: {{c.bg}}"><span style="width: 40px; text-align: right; padding-right: 14px; color: #5F7088; flex-shrink: 0">{{c.n}}</span><span style="white-space: pre; color: {{c.color}}">{{c.code}}</span></div></sc-for>
+              </div>
+              <div style="font-size: 12px; color: #4A5B74">Also on the keyboard: View ▸ Larger text / Smaller text / Reset text size change both sizes together.</div>
+            </div>
+          </sc-if>
+          <sc-if value="{{settings.fmtNote}}" hint-placeholder-val="{{false}}">
+            <div style="font-size: 12px; color: #4A5B74; line-height: 18px">The app’s default theme is <b style="color: #10233F">Dark</b>; these mockups show Light (Blueprint). The Registers and Memory tabs keep their own format menus — these set what they start with.</div>
+          </sc-if>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- CONTEXT MENUS -->
+  <sc-if value="{{is.contextmenus}}" hint-placeholder-val="{{false}}">
+    <div style="position: absolute; left: 22px; top: 263px; width: 820px; height: 25px; box-sizing: border-box; border: 2px solid #1F5FD1"></div>
+    <div style="position: absolute; left: 872px; top: 592px; width: 536px; height: 25px; box-sizing: border-box; border: 2px solid #1F5FD1"></div>
+    <sc-for list="{{ctx.menus}}" as="mn" hint-placeholder-count="2">
+      <div role="menu" style="position: absolute; left: {{mn.x}}; top: {{mn.y}}; width: {{mn.w}}; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 6px 6px 0 rgba(16,35,63,0.22); padding: 4px 0; display: flex; flex-direction: column">
+        <div style="padding: 4px 12px 6px; font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: #5F7088; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid #DCE5F0">{{mn.title}}</div>
+        <sc-for list="{{mn.items}}" as="i" hint-placeholder-count="11">
+          <div style="display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px; background: {{i.bg}}; color: {{i.color}}; font-size: 13px; border-top: {{i.rule}}"><span style="flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{i.label}}</span><span style="font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #5F7088; white-space: nowrap">{{i.key}}</span><span style="display: {{i.tagShow}}; font-size: 10px; font-weight: 700; padding: 0 5px; background: #FFF1D6; color: #9A3412">PROPOSED</span></div>
+        </sc-for>
+      </div>
+      <svg width="16" height="22" viewBox="0 0 16 22" aria-hidden="true" style="position: absolute; left: {{mn.cx}}; top: {{mn.cy}}"><path d="M1 1 L1 17 L5 13 L8 20 L11 19 L8 12 L14 12 Z" fill="#FFFFFF" stroke="#10233F" stroke-width="1.5" stroke-linejoin="round"></path></svg>
+      <div style="position: absolute; left: {{mn.tx}}; top: {{mn.ty}}; width: {{mn.tw}}; box-sizing: border-box; background: #10233F; color: #E8EEF8; padding: 7px 10px; font-size: 12px; line-height: 17px; box-shadow: 4px 4px 0 rgba(16,35,63,0.25)">{{mn.tip}}</div>
+    </sc-for>
+    <div style="position: absolute; left: 36px; top: 548px; width: 256px; box-sizing: border-box; background: #FFF1D6; border-left: 4px solid #C2410C; padding: 6px 10px; font-size: 12px; line-height: 17px; color: #9A3412">Same menu on the Assemble listing’s rows. Greyed items say why on hover, e.g. Run to here: “The program is not runnable. Assemble or reset it (F12) first.”</div>
+  </sc-if>
+
+  <!-- NOTIFICATIONS / TOASTS SPECIMEN -->
+  <sc-if value="{{is.toasts}}" hint-placeholder-val="{{false}}">
+    <div style="position: absolute; left: 20px; top: 72px; width: 940px; height: 756px; box-sizing: border-box; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.22); padding: 14px 20px; display: flex; flex-direction: column; gap: 6px; overflow: hidden">
+      <div style="display: flex; align-items: baseline; gap: 10px"><b style="font-size: 17px">Notifications</b><span style="font-size: 10.5px; font-weight: 700; padding: 1px 6px; background: #FFF1D6; color: #9A3412">TOAST CARDS PROPOSED</span><span style="flex: 1; min-width: 0; font-size: 12px; line-height: 16px; color: #4A5B74">today the same text shows for 6 s at the end of the status bar; most are also logged in Messages (not Removed N breakpoints, Layout reset or Nothing to undo.)</span></div>
+      <sc-for list="{{toast.kinds}}" as="t" hint-placeholder-count="5">
+        <div style="display: grid; grid-template-columns: 390px minmax(0, 1fr); gap: 22px; padding: 6px 0; border-top: 1px dashed #B7C4D6; align-items: start">
+          <div style="position: relative; background: {{t.bg}}; border: {{t.border}}; color: {{t.fg}}; padding: 10px 12px; display: flex; align-items: flex-start; gap: 10px; font-size: 12.5px; line-height: 18px; box-shadow: 4px 4px 0 rgba(16,35,63,0.25)">
+            <span style="width: 18px; height: 18px; flex-shrink: 0; border-radius: 50%; background: {{t.iconBg}}; color: {{t.iconFg}}; font-weight: 700; font-size: 11px; display: flex; align-items: center; justify-content: center">{{t.icon}}</span>
+            <span style="flex: 1; min-width: 0"><b>{{t.title}}</b> {{t.text}}</span>
+            <span style="color: {{t.actColor}}; font-weight: 700; white-space: nowrap">{{t.action}}</span>
+            <span style="color: {{t.closeColor}}">✕</span>
+            <span style="position: absolute; left: 0; bottom: 0; height: 3px; width: {{t.timer}}; background: {{t.actColor}}"></span>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 3px; min-width: 0">
+            <div style="display: flex; align-items: baseline; gap: 8px"><span style="font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: {{t.nameColor}}">{{t.name}}</span><span style="font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #5F7088">{{t.tokens}}</span></div>
+            <div style="font-size: 12.5px; line-height: 18px; color: #2C3E58">{{t.rule}}</div>
+            <div style="font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; line-height: 17px; color: #4A5B74; max-height: 34px; overflow: hidden">{{t.examples}}</div>
+          </div>
+        </div>
+      </sc-for>
+      <div style="border-top: 2px solid #10233F; padding-top: 8px; display: flex; flex-direction: column; gap: 6px">
+        <div style="font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: #C2410C">TODAY · THE STATUS BAR NOTE (REAL)</div>
+        <sc-for list="{{toast.bars}}" as="b" hint-placeholder-count="4">
+          <div style="height: 26px; display: flex; align-items: center; gap: 18px; padding: 0 12px; background: #10233F; color: #E8EEF8; font-family: 'IBM Plex Mono', monospace; font-size: 11.5px"><span style="white-space: nowrap">● PAUSED</span><span style="white-space: nowrap">PC 0x00400068</span><span style="white-space: nowrap">STEP 52</span><span style="color: #5F7088">|</span><span style="color: {{b.color}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{b.text}}</span><span style="margin-left: auto; color: #9AABC2; white-space: nowrap">{{b.kind}}</span></div>
+        </sc-for>
+      </div>
+      <div style="font-size: 12px; line-height: 18px; color: #4A5B74"><b style="color: #10233F">Placement (proposed):</b> bottom-right above the history bar, newest at the bottom, at most 3; hovering pauses the timer; they never cover the run controls or the code.</div>
+    </div>
+    <div style="position: absolute; right: 24px; bottom: 76px; width: 380px; display: flex; flex-direction: column; gap: 10px">
+      <sc-for list="{{toast.live}}" as="t" hint-placeholder-count="2">
+        <div style="position: relative; background: {{t.bg}}; border: {{t.border}}; color: {{t.fg}}; padding: 10px 12px; display: flex; align-items: flex-start; gap: 10px; font-size: 12.5px; line-height: 18px; box-shadow: 4px 4px 0 rgba(16,35,63,0.25)">
+          <span style="width: 18px; height: 18px; flex-shrink: 0; border-radius: 50%; background: {{t.iconBg}}; color: {{t.iconFg}}; font-weight: 700; font-size: 11px; display: flex; align-items: center; justify-content: center">{{t.icon}}</span>
+          <span style="flex: 1; min-width: 0"><b>{{t.title}}</b> {{t.text}}</span>
+          <span style="color: {{t.actColor}}; font-weight: 700; white-space: nowrap">{{t.action}}</span>
+          <span style="color: {{t.closeColor}}">✕</span>
+          <span style="position: absolute; left: 0; bottom: 0; height: 3px; width: {{t.timer}}; background: {{t.actColor}}"></span>
+        </div>
+      </sc-for>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"kind":{"editor":"enum","options":["statistics","exportmenu","exportsheet","exportrange","unsavedexit","settingsassembler","settingseditor","settingsdisplay","contextmenus","toasts"],"default":"statistics"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { sel: 'data', fmt: 'hexdump', page: '', forKind: '' };
+  }
+  renderVals() {
+    const k = this.props.kind || 'statistics';
+    const kinds = ['statistics', 'exportmenu', 'exportsheet', 'exportrange', 'unsavedexit', 'settingsassembler', 'settingseditor', 'settingsdisplay', 'contextmenus', 'toasts'];
+    const is = {}; kinds.forEach((x) => { is[x] = x === k; });
+    const isSettings = k.indexOf('settings') === 0;
+    const bg = {
+      run: ['statistics', 'exportrange', 'contextmenus', 'toasts'].indexOf(k) >= 0 || isSettings,
+      write: k === 'exportmenu' || k === 'unsavedexit',
+      stale: k === 'exportsheet',
+      vars: k === 'contextmenus',
+    };
+    const dim = (k === 'exportsheet' || k === 'unsavedexit' || isSettings) ? 'rgba(16,35,63,0.35)' : 'transparent';
+
+    const hex8 = (n) => (n >>> 0).toString(16).padStart(8, '0');
+    const hex2 = (n) => n.toString(16).padStart(2, '0');
+    const signed = (n) => String(n | 0);
+    const printable = (b) => (b >= 0x20 && b < 0x7f ? String.fromCharCode(b) : '.');
+
+    // ---------------------------------------------------------------- memory model of fact.asm
+    const DATA = 0x10010000;
+    const data = new Array(0xd0).fill(0);
+    const putS = (off, s) => { for (let i = 0; i < s.length; i++) data[off + i] = s.charCodeAt(i); };
+    const putW = (off, w) => { for (let i = 0; i < 4; i++) data[off + i] = (w >>> (8 * i)) & 255; };
+    putS(0x00, 'Recursive factorial\n');
+    putS(0x15, '! = ');
+    putS(0x1a, '13! does not fit in 32 bits - enter a number from 0 to 12.\n');
+    putW(0x58, 1); putW(0x5c, 1);
+    putW(0x8c, 0x40490fdb);
+    const stackWords = [0x00400068, 2, 0x00400038, 0];
+    const read = (a) => {
+      if (a >= DATA && a < DATA + data.length) return data[a - DATA];
+      if (a >= 0x7fffeff0 && a < 0x7ffff000) { const o = a - 0x7fffeff0; return (stackWords[o >> 2] >>> (8 * (o & 3))) & 255; }
+      return 0;
+    };
+    const dumpRow = (addr) => {
+      const bytes = []; for (let i = 0; i < 16; i++) bytes.push(read(addr + i));
+      let s = '0x' + hex8(addr) + ': ';
+      bytes.forEach((b, i) => { if (i === 8) s += ' '; s += ' ' + hex2(b); });
+      return s + '  |' + bytes.map(printable).join('') + '|';
+    };
+    const word = (a) => (read(a) | (read(a + 1) << 8) | (read(a + 2) << 16) | (read(a + 3) << 24)) >>> 0;
+
+    // ---------------------------------------------------------------- 1 · statistics
+    const total = 52;
+    const mixDef = [
+      ['ALU', 26, '#1F5FD1', 'Arithmetic, logical, shift, compare, multiply/divide and conditional moves.'],
+      ['Loads', 4, '#15803D', 'Memory reads: lb, lbu, lh, lhu, lw, lwl, lwr, ll, lwc1, ldc1.'],
+      ['Stores', 8, '#B45309', 'Memory writes: sb, sh, sw, swl, swr, sc, swc1, sdc1.'],
+      ['Branches', 5, '#C2410C', 'Conditional branches (beq, bne, bgez, bc1t, ...), taken or not.'],
+      ['Jumps', 6, '#B91C1C', 'j, jal, jr and jalr.'],
+      ['Syscalls', 3, '#10233F', 'syscall instructions (services such as print_int or exit).'],
+      ['Floating point', 0, '#5F7088', 'FPU arithmetic, conversions, comparisons and moves.'],
+      ['Other', 0, '#9AABC2', 'Everything else: traps, break, eret, mfc0/mtc0 and nop-like system instructions.'],
+    ];
+    const pct = (n, t) => (t === 0 ? 0 : (100 * n) / t);
+    const mix = mixDef.map(([label, n, color, tip]) => ({ label, count: String(n), share: pct(n, total).toFixed(1) + '%', w: pct(n, total).toFixed(2) + '%', color, tip, fg: n === 0 ? '#9AABC2' : '#10233F' }));
+    const report = ['Instructions executed: ' + total]
+      .concat(mixDef.map(([label, n]) => '  ' + label.padEnd(15) + ' ' + String(n).padStart(12) + '  ' + pct(n, total).toFixed(1).padStart(5) + '%'))
+      .concat([
+        'Branches taken: 3 of 5 (60.0%)',
+        'Memory accesses: 12 (23.1% of instructions)',
+        'Exceptions: 0',
+        'Interrupts: 0',
+        'Pipeline model (last 52 instructions; forwarding on, branches resolved in ID): 70 cycles, CPI 1.35 (1.27 without the pipeline fill), 5 stalls, 9 flushed slots',
+      ]);
+    const stats = {
+      total: String(total), mix, report,
+      more: [
+        { k: 'Branches taken', v: '3 of 5 (60.0%)', hint: 'a taken branch makes a pipeline discard what it fetched' },
+        { k: 'Memory accesses', v: '12 (23.1% of instructions)', hint: 'loads + stores' },
+        { k: 'Exceptions', v: '0', hint: 'overflow, address error, trap, …' },
+        { k: 'Interrupts', v: '0', hint: 'device or software interrupts taken' },
+      ],
+      pipe: 'Last 52 instructions: 70 cycles, CPI 1.35 (1.27 without the 4 fill cycles).',
+      pipe2: '5 stalls, 9 flushed slots; forwarding on, branches resolved in ID.',
+      cycles: [['52 issue', 52, '#1F5FD1'], ['4 fill', 4, '#9AABC2'], ['5 stalls', 5, '#B45309'], ['9 flushed', 9, '#C2410C']].map(([label, n, color]) => ({ label, color, w: ((100 * n) / 70).toFixed(2) + '%' })),
+    };
+
+    // ---------------------------------------------------------------- 2 · export menu, nothing loaded
+    const MI = (label, key, o) => { o = o || {}; return { label, key: key || '', check: o.check || '', indent: o.sub ? '36px' : '14px', h: o.sub ? '24px' : '28px', size: o.sub ? '12.5px' : '13.5px', bg: o.hot ? '#E8EEF8' : 'transparent', color: o.off ? '#9AABC2' : '#10233F', rule: o.rule ? '1px solid #DCE5F0' : '0 solid transparent' }; };
+    const xmenu = {
+      items: [
+        MI('New', 'Ctrl+N'), MI('Open…', 'Ctrl+O'), MI('Open Recent', '▸'), MI('Examples', '▸'),
+        MI('Save', 'Ctrl+S', { rule: true }), MI('Save As…', 'Ctrl+⇧+S'),
+        MI('Export', '▾', { rule: true }),
+        MI('Text segment as hex words…', '', { sub: true }), MI('Text segment as binary text…', '', { sub: true }), MI('Text segment as raw bytes…', '', { sub: true }),
+        MI('Data segment dump…', '', { sub: true, off: true, rule: true }), MI('Memory range…', '', { sub: true, off: true }), MI('Registers…', '', { sub: true, off: true, hot: true }),
+        MI('Listing (address, code, source)…', '', { sub: true, rule: true }),
+        MI('Exit', 'Alt+F4', { rule: true }),
+      ],
+      flow: [
+        { n: '1', title: 'Pick an export', text: 'No dialog of its own — the item goes straight to the system Save dialog. Memory range… is the exception: it opens its window first.', code: 'File ▸ Export ▸ Text segment as hex words…' },
+        { n: '2', title: 'Save dialog titled “Export”', text: 'The name and type are filled in from the source file and the format.', code: 'fact_text.hex   ·   Hexadecimal text (*.hex)' },
+        { n: '3', title: 'Written, and said so twice', text: 'A success note in the status bar, and the full path and size in Messages. A failure says “Export failed - see Messages”.', code: 'Exported Text segment as hex words to …\\fact_text.hex (342 bytes).' },
+      ],
+      matrix: [
+        ['Text segment as hex words…', 'fact_text.hex', 'p'], ['Text segment as binary text…', 'fact_text_bin.txt', 'p'], ['Text segment as raw bytes…', 'fact_text.bin', 'p'],
+        ['Data segment dump…', 'fact_data.txt', 's', true], ['Memory range…', 'fact_memory_10010000.txt', 's'], ['Registers…', 'fact_registers.txt', 's'],
+        ['Listing (address, code, source)…', 'fact_listing.lst', 'p', true],
+      ].map(([label, file, kind, rule]) => ({
+        label, file, rule: rule ? '1px solid #9AABC2' : '0 solid transparent',
+        c1: '— write first', c1c: '#9AABC2',
+        c2: kind === 'p' ? '✓ assembles a copy' : '— assemble first', c2c: kind === 'p' ? '#15803D' : '#9AABC2',
+        c3: kind === 'p' ? '✓' : '✓ as it is now', c3c: '#15803D',
+      })),
+    };
+
+    // ---------------------------------------------------------------- 3 · export sheet (proposed)
+    const textRows = [
+      [0x00400000, 0x3c011001, 'lui $at, 4097', '12', 'la $a0, s_title', 'main'],
+      [0x00400004, 0x34240000, 'ori $a0, $at, 0', '', ''],
+      [0x00400008, 0x24020004, 'addiu $v0, $zero, 4', '13', 'li $v0, 4'],
+      [0x0040000c, 0x0000000c, 'syscall', '14', 'syscall'],
+      [0x00400010, 0x24020005, 'addiu $v0, $zero, 5', '15', 'li $v0, 5', 'ask'],
+      [0x00400014, 0x0000000c, 'syscall', '16', 'syscall'],
+      [0x00400018, 0x00028021, 'addu $s0, $zero, $v0', '17', 'move $s0, $v0'],
+      [0x0040001c, 0x2a09000d, 'slti $t1, $s0, 13', '18', 'slti $t1, $s0, 13'],
+      [0x00400020, 0x11200016, 'beq $t1, $zero, too_big', '19', 'beq $t1, $zero, too_big'],
+      [0x00400024, 0x00102021, 'addu $a0, $zero, $s0', '20', 'move $a0, $s0'],
+      [0x00400028, 0x24020001, 'addiu $v0, $zero, 1', '21', 'li $v0, 1'],
+      [0x0040002c, 0x0000000c, 'syscall', '22', 'syscall'],
+      [0x00400030, 0x00102021, 'addu $a0, $zero, $s0', '23', 'move $a0, $s0'],
+      [0x00400034, 0x0c100010, 'jal fact', '24', 'jal fact'],
+      [0x00400038, 0x00028821, 'addu $s1, $zero, $v0', '25', 'move $s1, $v0'],
+      [0x0040003c, 0x08100022, 'j print', '26', 'j print'],
+      [0x00400040, 0x23bdfff8, 'addi $sp, $sp, -8', '30', 'addi $sp, $sp, -8', 'fact'],
+      [0x00400044, 0xafbf0004, 'sw $ra, 4($sp)', '31', 'sw $ra, 4($sp)'],
+      [0x00400048, 0xafa40000, 'sw $a0, 0($sp)', '32', 'sw $a0, 0($sp)'],
+      [0x0040004c, 0x28880002, 'slti $t0, $a0, 2', '33', 'slti $t0, $a0, 2'],
+      [0x00400050, 0x11000003, 'beq $t0, $zero, recurse', '34', 'beq $t0, $zero, recurse'],
+      [0x00400054, 0x24020001, 'addiu $v0, $zero, 1', '35', 'li $v0, 1'],
+      [0x00400058, 0x23bd0008, 'addi $sp, $sp, 8', '36', 'addi $sp, $sp, 8'],
+      [0x0040005c, 0x03e00008, 'jr $ra', '37', 'jr $ra'],
+      [0x00400060, 0x2084ffff, 'addi $a0, $a0, -1', '38', 'addi $a0, $a0, -1', 'recurse'],
+      [0x00400064, 0x0c100010, 'jal fact', '39', 'jal fact'],
+      [0x00400068, 0x8fa40000, 'lw $a0, 0($sp)', '40', 'lw $a0, 0($sp)'],
+      [0x0040006c, 0x8fbf0004, 'lw $ra, 4($sp)', '41', 'lw $ra, 4($sp)'],
+      [0x00400070, 0x70821002, 'mul $v0, $a0, $v0', '42', 'mul $v0, $a0, $v0'],
+      [0x00400074, 0x23bd0008, 'addi $sp, $sp, 8', '43', 'addi $sp, $sp, 8'],
+      [0x00400078, 0x03e00008, 'jr $ra', '44', 'jr $ra'],
+      [0x0040007c, 0x3c011001, 'lui $at, 4097', '45', 'la $a0, s_limit', 'too_big'],
+    ];
+    const SHOW = 26;
+    const cap = (lines, totalLines) => ({ lines: lines.slice(0, SHOW), more: totalLines > SHOW ? '… ' + (totalLines - SHOW) + ' more lines in the file' : 'end of file' });
+
+    const pvHex = cap(textRows.map((r) => hex8(r[1])), 38);
+    const pvBin = cap(textRows.map((r) => (r[1] >>> 0).toString(2).padStart(32, '0')), 38);
+    const rawRows = [];
+    for (let i = 0; i < 8; i++) {
+      const bytes = [];
+      textRows.slice(i * 4, i * 4 + 4).forEach((r) => { for (let b = 0; b < 4; b++) bytes.push((r[1] >>> (8 * b)) & 255); });
+      rawRows.push(hex8(i * 16).slice(4) + ':  ' + bytes.map(hex2).join(' '));
+    }
+    const pvRaw = { lines: ['(binary file — shown as bytes, lowest address first)', ''].concat(rawRows), more: '… 24 more bytes in the file' };
+
+    const dataLabels = [['s_title', 0x00, '.asciiz, 21 bytes'], ['s_bang', 0x15, '.asciiz, 5 bytes'], ['s_limit', 0x1a, '.asciiz, 60 bytes'], ['results', 0x58, '.word x 13, 52 bytes'], ['pi', 0x8c, '.float, 4 bytes'], ['buffer', 0x90, '.space, 64 bytes']];
+    const labelLines = dataLabels.map(([n, off, decl]) => '# ' + n.padEnd(7) + '  0x' + hex8(DATA + off) + '  (.data)  ' + decl);
+    const dataLines = ['# Data segment dump of fact.asm (current memory contents)', '# .data: 0x10010000 - 0x100100cf (208 bytes)', '# stack (from $sp up): 0x7fffeff0 - 0x7fffefff (16 bytes)', '#', '# Data labels:']
+      .concat(labelLines).concat(['', '# ---- .data ----']);
+    for (let a = DATA; a < DATA + 0xd0; a += 16) dataLines.push(dumpRow(a));
+    dataLines.push('', '# ---- stack (from $sp up) ----');
+    for (let a = 0x7fffeff0; a < 0x7ffff000; a += 16) dataLines.push(dumpRow(a));
+    const pvData = cap(dataLines, dataLines.length);
+
+    const gprNames = ['zero', 'at', 'v0', 'v1', 'a0', 'a1', 'a2', 'a3', 't0', 't1', 't2', 't3', 't4', 't5', 't6', 't7', 's0', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 't8', 't9', 'k0', 'k1', 'gp', 'sp', 'fp', 'ra'];
+    const gv = { at: 0x10010000, v0: 1, a0: 1, s0: 2, s1: 1, gp: 0x10008000, sp: 0x7fffeff4, ra: 0x00400068 };
+    const regLines = ['# Registers of fact.asm after 52 instructions (PC = 0x00400068)', '', '# ---- integer registers ----', '# Name    Number  Hex           Signed decimal']
+      .concat(gprNames.map((n, i) => { const v = gv[n] || 0; return ('$' + n).padEnd(8) + '  ' + ('$' + String(i).padEnd(5)) + '  0x' + hex8(v) + '  ' + signed(v).padStart(14); }))
+      .concat([['pc', 0x00400068], ['hi', 0], ['lo', 2]].map(([n, v]) => n.padEnd(8) + '  ' + ''.padEnd(6) + '  0x' + hex8(v) + '  ' + signed(v).padStart(14)));
+    const pvRegs = cap(regLines, regLines.length + 46);
+
+    const basicW = Math.max.apply(null, textRows.map((r) => r[2].length));
+    const listLines = ['# Listing of fact.asm', '# 38 instruction words in .text, 0 in .ktext, 144 bytes of initialised data', '#',
+      '# ' + 'Address'.padEnd(10) + '  ' + 'Code'.padEnd(10) + '  ' + 'Basic'.padEnd(basicW) + '  ' + 'Line'.padStart(4) + '  Source', '', '# ---- .text (user code) ----'];
+    textRows.forEach((r) => {
+      if (r[5]) listLines.push(''.padEnd(24) + r[5] + ':');
+      listLines.push(('0x' + hex8(r[0]) + '  0x' + hex8(r[1]) + '  ' + r[2].padEnd(basicW) + '  ' + r[3].padStart(4) + '  ' + r[4]).replace(/\s+$/, ''));
+    });
+    const pvList = cap(listLines, 74);
+
+    const STALE_STATE = 'The export shows the loaded (previously assembled) program as it is now. Press F3 to assemble your changes (that resets the program).';
+    const STALE_PROG = 'The export uses the loaded (previously assembled) program. Press F3 first if your changes should be in it.';
+    const sheetDefs = {
+      texthex: { label: 'Text segment as hex words', desc: 'One 32-bit word per line in hexadecimal (e.g. 3c011001); gaps filled with zeros.', file: 'fact_text.hex', meta: 'Hexadecimal text (*.hex) · 342 bytes · 38 lines', pv: pvHex, state: false },
+      textbin: { label: 'Text segment as binary text', desc: 'One word per line, written as 32 binary digits.', file: 'fact_text_bin.txt', meta: 'Binary text (*.txt) · 1,254 bytes · 38 lines', pv: pvBin, state: false },
+      textraw: { label: 'Text segment as raw bytes', desc: '4 bytes per instruction, little-endian, exactly as it sits in memory.', file: 'fact_text.bin', meta: 'Raw binary (*.bin) · 152 bytes', pv: pvRaw, state: false },
+      data: { label: 'Data segment dump', desc: '.data, .extern, .kdata (.space included), heap and stack in use — current contents.', file: 'fact_data.txt', meta: 'Text (*.txt) · about 2.6 KB · after 52 instructions', pv: pvData, state: true },
+      range: { label: 'Memory range…', desc: 'Any part of memory as it is now: addresses, labels or registers such as $sp.', file: 'fact_memory_10010000.txt', meta: 'Text (*.txt) or Raw binary (*.bin)', pv: null, state: true },
+      regs: { label: 'Registers', desc: 'Integer, HI/LO/PC, floating point and CP0 — in hexadecimal and decimal.', file: 'fact_registers.txt', meta: 'Text (*.txt) · about 3.1 KB · after 52 instructions', pv: pvRegs, state: true },
+      listing: { label: 'Listing (address, code, source)', desc: 'Address, machine code, basic instruction and source line per word, then the data.', file: 'fact_listing.lst', meta: 'Listing (*.lst) · about 4.4 KB · register names as in Settings ▸ Display', pv: pvList, state: false },
+    };
+    const sel = sheetDefs[this.state.sel] ? this.state.sel : 'data';
+    const sd = sheetDefs[sel];
+    const SI = (id) => ({ label: sheetDefs[id].label, desc: sheetDefs[id].desc, bg: id === sel ? '#E8EEF8' : 'transparent', bar: id === sel ? 'inset 4px 0 0 #1F5FD1' : 'none', weight: id === sel ? 700 : 500, pick: () => this.setState({ sel: id }) });
+    const sheet = {
+      groups: [
+        { title: 'PROGRAM IMAGE', items: ['texthex', 'textbin', 'textraw'].map(SI) },
+        { title: 'MACHINE STATE · AS IT IS NOW', items: ['data', 'range', 'regs'].map(SI) },
+        { title: 'LISTING', items: ['listing'].map(SI) },
+      ],
+      stale: sd.state ? STALE_STATE : STALE_PROG,
+      file: sd.file, meta: sd.meta,
+      hasPreview: !!sd.pv, noPreview: !sd.pv,
+      lines: sd.pv ? sd.pv.lines : [], more: sd.pv ? sd.pv.more : '',
+      foot: sd.pv ? 'Save… opens the system Save dialog · nothing is re-assembled or reset' : 'the range window opens next',
+      primary: sd.pv ? 'Save…' : 'Choose range…',
+    };
+
+    // ---------------------------------------------------------------- 4 · memory range
+    const fmt = ['hexdump', 'words', 'raw'].indexOf(this.state.fmt) >= 0 ? this.state.fmt : 'hexdump';
+    const fmtDefs = [['hexdump', 'Hex + ASCII dump (16 bytes per line)', '.txt'], ['words', 'Words (hex and decimal, one per line)', '.txt'], ['raw', 'Raw bytes (binary file)', '.bin']];
+    const rHead = '# Memory 0x10010000 - 0x100100ff (256 bytes, current contents)';
+    const wordLine = (a) => { const w = word(a); return '0x' + hex8(a) + ':  0x' + hex8(w) + '  ' + signed(w).padStart(11) + '  ' + String(w).padStart(10); };
+    const rangePreview = {
+      hexdump: [rHead, dumpRow(DATA), dumpRow(DATA + 16), dumpRow(DATA + 32)],
+      words: [rHead, '# Address      Hex          Signed       Unsigned', wordLine(DATA), wordLine(DATA + 4)],
+      raw: ['(binary file: the 256 bytes exactly as in memory)', '52 65 63 75 72 73 69 76 65 20 66 61 63 74 6f 72 …', '', ''],
+    }[fmt];
+    const bigSpan = 0x7fffeff4 - 0x10010000;
+    const range = {
+      file: fmt === 'raw' ? 'fact_memory_10010000.bin' : 'fact_memory_10010000.txt',
+      preview: rangePreview,
+      picks: [
+        { label: '.data', tip: 'The start of the data segment.' },
+        { label: 'heap', tip: 'Everything sbrk has allocated so far.' },
+        { label: 'stack', tip: 'From $sp to the top of the stack.' },
+      ],
+      formats: fmtDefs.map(([id, label, ext]) => ({ label, ext, dot: id === fmt ? '#1F5FD1' : '#FFFFFF', weight: id === fmt ? 600 : 400, pick: () => this.setState({ fmt: id }) })),
+      errors: [
+        { input: '(empty)', msg: 'Start: Enter an address, a label or a register.' },
+        { input: 'end  bufer+64', msg: "End: 'bufer' is not a label, register or address." },
+        { input: 'start  $t99', msg: "Start: '$t99' is not a register." },
+        { input: 'end  +lots', msg: "End: 'lots' is not a length." },
+        { input: 's_title → $sp', msg: bigSpan + ' bytes is too much to export at once (at most 16777216 bytes, 16 MiB).' },
+      ],
+    };
+
+    // ---------------------------------------------------------------- 5 · unsaved changes
+    const unsaved = {
+      variants: [
+        { title: 'Save changes to fact.asm?', from: 'New · Ctrl+N', body: 'You’re starting a new program from the template. fact.asm has 6 unsaved edits.', primary: 'Save & start new' },
+        { title: 'Save changes to fact.asm?', from: 'Examples ▸', body: 'You’re opening the example “Recursive factorial”. It replaces what’s in the editor.', primary: 'Save & open example' },
+        { title: 'Save changes to untitled.asm?', from: 'never saved', body: 'Save & … asks for a name first (Save As). Cancelling that cancels the whole command.', primary: 'Save as & quit…' },
+      ],
+    };
+
+    // ---------------------------------------------------------------- 6–8 · settings pages
+    const R = (label, help, o) => { o = o || {}; const box = o.box !== false; return { label, help, tick: o.on ? '✓' : '', boxBg: o.on ? '#1F5FD1' : '#FFFFFF', boxVis: box ? 'visible' : 'hidden', ctl: o.ctl || '', ctlPad: o.ctl ? '3px 8px' : '0', ctlBorder: o.ctl && !o.link ? '1px solid #9AABC2' : '0 solid transparent', ctlColor: o.ctlColor || '#10233F' }; };
+    const pageOf = { settingsassembler: 'Assembler', settingseditor: 'Editor', settingsdisplay: 'Display' };
+    const page = (this.state.forKind === k && this.state.page) ? this.state.page : (pageOf[k] || 'Assembler');
+    const pages = ['Assembler', 'Editor', 'Display'];
+    const groupsByPage = {
+      Assembler: [
+        { title: 'ASSEMBLING', rows: [
+          R('Allow pseudo-instructions and extended forms', 'li, la, move and blt expand into real instructions. Turn this off to practise writing only real MIPS instructions. Changing it reassembles the program.', { on: true }),
+          R('Assemble automatically before Run / Step', 'When the source changed since the last assemble, Run and Step assemble it first.', { on: true }),
+        ] },
+        { title: 'AFTER ASSEMBLING', rows: [
+          R('Show the Text Segment', 'After Assemble (F3) succeeds, switch to the machine-code listing (stage 2 · Assemble here), as MARS does.', { on: true }),
+          R('Clear old messages when assembling', 'Start each assembly with an empty Messages tab, so old errors don’t linger.', { on: true }),
+        ] },
+        { title: 'SET ON OTHER PAGES', rows: [
+          R('Branch delay slots', 'Changes how branches and jumps assemble; changing it reassembles.', { box: false, ctl: 'Machine ›', ctlColor: '#1F5FD1', link: true }),
+          R('Register names in listings', '$t0 or $8 in the Text Segment, Inspector and exported listings.', { box: false, ctl: 'Display ›', ctlColor: '#1F5FD1', link: true }),
+        ] },
+      ],
+      Editor: [
+        { title: 'TEXT SIZE', rows: [
+          R('Text size', 'Size of menus, labels and buttons (8–32 pt).', { box: false, ctl: '━━━●━━━━━━━━  14 pt' }),
+          R('Code size', 'The monospace font used for code, values and the console (8–32 pt).', { box: false, ctl: '━━━●━━━━━━━━  14 pt' }),
+        ] },
+        { title: 'EDITING', rows: [
+          R('Tab width', 'Number of spaces inserted when you press Tab in the editor (1–16).', { box: false, ctl: '4' }),
+          R('Show line numbers', 'Numbers in the editor’s left margin, next to the breakpoint gutter.', { on: true }),
+        ] },
+      ],
+      Display: [
+        { title: 'VALUES', rows: [
+          R('Show names ($t0) instead of numbers ($8)', 'Affects disassembly in the Text Segment, Inspector and listings.', { on: true }),
+          R('Highlight values changed by the last step or run', 'Registers, memory and variables that just changed get an orange outline.', { on: true }),
+          R('Register values', 'Hex, Decimal, Unsigned, Binary, ASCII or Float.', { box: false, ctl: 'Hex ▾' }),
+          R('Memory values', 'The same choices plus Double, as in the Memory tab.', { box: false, ctl: 'Hex ▾' }),
+        ] },
+        { title: 'STARTUP', rows: [
+          R('Show tips when the simulator starts', 'The Welcome window. Help ▸ Welcome tips opens it any time.', { on: true }),
+        ] },
+      ],
+    };
+    const navLabels = ['Machine', 'Program arguments', 'Assembler', 'Editor', 'Display'];
+    const TC = (label, note, sel, c, o) => { o = o || {}; return { label, note, border: sel ? '2px solid #1F5FD1' : '1px solid #9AABC2', dot: sel ? '#1F5FD1' : '#FFFFFF', bg: c[0], c1: c[1], c2: c[2], c3: c[3], noteColor: o.prop ? '#9A3412' : '#4A5B74' }; };
+    const settings = {
+      show: isSettings,
+      nav: navLabels.map((l) => ({ label: l, weight: l === page ? 700 : 400, bg: l === page ? '#E8EEF8' : 'transparent', bar: l === page ? 'inset 4px 0 0 #1F5FD1' : 'none', pick: () => { if (pages.indexOf(l) >= 0) this.setState({ page: l, forKind: k }); } })),
+      groups: groupsByPage[page] || [],
+      asmNote: page === 'Assembler',
+      preview: page === 'Editor',
+      themes: page === 'Display',
+      fmtNote: page === 'Display',
+      themeCards: [
+        TC('Light', 'Blueprint · selected', true, ['#F3F6FA', '#10233F', '#1F5FD1', '#C2410C']),
+        TC('Dark', 'the app’s default', false, ['#10233F', '#E8EEF8', '#93C5FD', '#F0B232']),
+        TC('Follow system', 'as Windows is set', false, ['#E8EEF8', '#10233F', '#5F7088', '#1F5FD1']),
+        TC('Phosphor', 'proposed · new theme', false, ['#0B1A10', '#7FD8A0', '#4ADE80', '#F0B232'], { prop: true }),
+      ],
+      code: [
+        { n: '30', code: 'fact:   addi $sp, $sp, -8     # push frame', color: '#10233F', bg: 'transparent' },
+        { n: '31', code: '········sw   $ra, 4($sp)', color: '#10233F', bg: 'transparent' },
+        { n: '32', code: '········sw   $a0, 0($sp)', color: '#10233F', bg: 'transparent' },
+        { n: '33', code: '········slti $t0, $a0, 2      # n < 2 ?', color: '#10233F', bg: '#FFF1D6' },
+        { n: '34', code: '········beq  $t0, $zero, recurse', color: '#10233F', bg: 'transparent' },
+      ],
+    };
+
+    // ---------------------------------------------------------------- 9 · context menus
+    const CI = (label, o) => { o = o || {}; return { label, key: o.key || '', bg: o.hot ? '#E8EEF8' : 'transparent', color: o.off ? '#9AABC2' : '#10233F', rule: o.rule ? '1px solid #DCE5F0' : '0 solid transparent', tagShow: o.prop ? 'inline' : 'none' }; };
+    const ctx = {
+      menus: [
+        {
+          x: '304px', y: '282px', w: '310px', cx: '296px', cy: '270px', tx: '624px', ty: '372px', tw: '210px',
+          title: '0x00400050  beq $t0, $zero, recurse',
+          tip: 'Run to here: run until the PC reaches this instruction, then pause.',
+          items: [
+            CI('Inspect this instruction'), CI('Clear breakpoint', { key: 'F9' }), CI('Run to here', { hot: true }),
+            CI('Go to source line 34'), CI('Show in Memory'), CI('Reference: beq'),
+            CI('Copy address', { rule: true }), CI('Copy machine code'), CI('Copy basic instruction'), CI('Copy source'),
+            CI('Show in Pipeline', { rule: true, prop: true }),
+          ],
+        },
+        {
+          x: '936px', y: '352px', w: '292px', cx: '928px', cy: '595px', tx: '1236px', ty: '499px', tw: '176px',
+          title: 'results  0x10010058',
+          tip: 'Copy value: the whole array as text, e.g. [1, 1, 0, 0, 0, …].',
+          items: [
+            CI('Show in Memory'), CI('Go to definition (line 6)'),
+            CI('Copy name', { rule: true }), CI('Copy address'), CI('Copy value', { hot: true }),
+            CI('Watch this variable', { rule: true, prop: true }), CI('Show as signed / hex / char', { prop: true }),
+          ],
+        },
+      ],
+    };
+
+    // ---------------------------------------------------------------- 10 · toasts
+    const T = (o) => Object.assign({ bg: '#FFFFFF', border: '2px solid #10233F', fg: '#10233F', iconBg: '#10233F', iconFg: '#FFFFFF', icon: 'i', title: '', text: '', action: '', actColor: 'transparent', closeColor: '#4A5B74', timer: '0%', name: '', nameColor: '#C2410C', tokens: '', rule: '', examples: '' }, o);
+    const tInfo = T({ bg: '#10233F', border: '2px solid #10233F', fg: '#E8EEF8', iconBg: '#93C5FD', iconFg: '#10233F', icon: 'i', title: 'Paused at breakpoint', text: 'fact.asm line 34 · hit 3 times', closeColor: '#93C5FD', name: 'INFO', nameColor: '#1F5FD1', tokens: 'ink #10233F · icon #93C5FD', rule: 'Something you asked for happened. Neutral, so it reads as background. Fades after 6 s.', examples: 'Reset · Paused · Layout reset · Reached the cursor line · New file' });
+    const tOk = T({ border: '2px solid #15803D', iconBg: '#15803D', icon: '✓', title: 'Exported fact_text.hex', text: '342 bytes', name: 'SUCCESS', nameColor: '#15803D', tokens: 'border #15803D · bg #FFFFFF', rule: 'A file was written, opened or assembled. Fades after 6 s; the full path is in Messages.', examples: 'Saved fact.asm · Assembled successfully · Opened lab2.asm · Example: Recursive factorial' });
+    const tWarn = T({ border: '2px solid #B45309', iconBg: '#B45309', icon: '!', title: 'Nothing to export yet:', text: 'assemble (F3) and run the program first.', name: 'WARNING', nameColor: '#B45309', tokens: 'border #B45309 · bg #FFFFFF', rule: 'The command can’t run right now — always says what to do instead. Fades after 6 s.', examples: 'Nothing to undo. · The program has finished. Press Reset (F12) to start again.' });
+    const tErr = T({ bg: '#FDECEC', border: '2px solid #B91C1C', fg: '#7F1D1D', iconBg: '#B91C1C', icon: '✕', title: 'Assembly failed: 3 errors', text: '(see Messages)', action: 'Open Messages', actColor: '#B91C1C', name: 'ERROR', nameColor: '#B91C1C', tokens: 'border #B91C1C · bg #FDECEC', rule: 'Something failed. Stays until dismissed (proposed — today 6 s like the rest) and links to the details.', examples: 'Runtime error - see Messages · Save failed - see Messages · Export failed - see Messages' });
+    const tUndo = T({ bg: '#10233F', border: '2px solid #10233F', fg: '#E8EEF8', iconBg: '#93C5FD', iconFg: '#10233F', icon: '↺', title: 'Removed 4 breakpoints', text: '', action: 'Undo', actColor: '#93C5FD', closeColor: '#93C5FD', timer: '62%', name: 'WITH UNDO · PROPOSED', nameColor: '#9A3412', tokens: '10 s bar · Undo in #93C5FD', rule: 'After a one-click command that throws work away. Undo works until the bar runs out; the note text is the real one.', examples: 'Removed 4 breakpoints · Layout reset · (Clear all breakpoints, Reset layout)' });
+    const toast = {
+      kinds: [tInfo, tOk, tWarn, tErr, tUndo],
+      live: [tOk, tUndo],
+      bars: [
+        { text: 'Paused at breakpoint', color: '#93C5FD', kind: 'info' },
+        { text: 'Exported fact_text.hex', color: '#7FD8A0', kind: 'success' },
+        { text: 'Nothing to export yet: assemble (F3) and run the program first.', color: '#F0B232', kind: 'warning' },
+        { text: 'Assembly failed: 3 errors (see Messages)', color: '#F87171', kind: 'error' },
+      ],
+    };
+
+    return { is, bg, dim, stats, xmenu, sheet, range, unsaved, settings, ctx, toast };
+  }
+}
+</script>
+</body>
+</html>

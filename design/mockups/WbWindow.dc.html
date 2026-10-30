@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workbench · windows</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 1440px; height: 900px; position: relative; overflow: hidden; color: #10233F; font-family: 'IBM Plex Sans', system-ui, sans-serif">
+  <sc-if value="{{bg.run}}" hint-placeholder-val="{{true}}"><dc-import name="WbRun" hint-size="1440px,900px"></dc-import></sc-if>
+  <sc-if value="{{bg.bp}}" hint-placeholder-val="{{false}}"><dc-import name="WbRun" state="breakpoint" hint-size="1440px,900px"></dc-import></sc-if>
+  <sc-if value="{{bg.confirm}}" hint-placeholder-val="{{false}}"><dc-import name="WbRun" state="dialog" svc="50" hint-size="1440px,900px"></dc-import></sc-if>
+  <sc-if value="{{bg.inputdlg}}" hint-placeholder-val="{{false}}"><dc-import name="WbRun" state="dialog" svc="54" hint-size="1440px,900px"></dc-import></sc-if>
+  <sc-if value="{{bg.message}}" hint-placeholder-val="{{false}}"><dc-import name="WbRun" state="dialog" svc="56" hint-size="1440px,900px"></dc-import></sc-if>
+  <sc-if value="{{bg.write}}" hint-placeholder-val="{{false}}"><dc-import name="WbWrite" hint-size="1440px,900px"></dc-import></sc-if>
+
+  <div style="position: absolute; inset: 0; background: {{dim}}"></div>
+
+  <!-- APP MENU -->
+  <sc-if value="{{is.menus}}" hint-placeholder-val="{{true}}">
+    <div style="position: absolute; left: 0; top: 0; width: 1440px; height: 900px">
+      <div style="position: absolute; left: 12px; top: 8px; height: 40px; padding: 0 10px; display: flex; align-items: center; gap: 6px; background: #10233F; color: #FFFFFF; font-family: 'IBM Plex Mono', monospace; font-weight: 600; font-size: 17px">MIPS/LAB <span style="font-size: 12px">▾</span></div>
+      <div role="menu" style="position: absolute; left: 12px; top: 52px; width: 1180px; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.18); display: grid; grid-template-columns: 1.5fr repeat(4, minmax(0, 1fr))">
+        <sc-for list="{{menu}}" as="col" hint-placeholder-count="5">
+          <div style="padding: 10px 0; border-right: 1px solid #DCE5F0; display: flex; flex-direction: column">
+            <div style="padding: 0 14px 6px; font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: #C2410C">{{col.title}}</div>
+            <sc-for list="{{col.items}}" as="i" hint-placeholder-count="14">
+              <div style="display: flex; align-items: center; gap: 8px; padding: 0 14px 0 {{i.indent}}; height: {{i.h}}; background: {{i.bg}}; color: {{i.color}}; font-size: {{i.size}}; border-top: {{i.rule}}"><span style="width: 14px; color: #1F5FD1">{{i.check}}</span><span style="flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{i.label}}</span><span style="font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #5F7088; white-space: nowrap">{{i.key}}</span></div>
+            </sc-for>
+          </div>
+        </sc-for>
+      </div>
+      <div style="position: absolute; left: 12px; top: 640px; width: 1092px; padding: 10px 14px; background: #FFF1D6; border-left: 4px solid #C2410C; font-size: 12.5px; line-height: 18px; color: #9A3412">Design note: the header has no room for a menu bar, so the MIPS/LAB logo opens one panel with every command and its shortcut. Items that don’t apply right now are greyed, not hidden, so students learn where things live.</div>
+    </div>
+  </sc-if>
+
+  <!-- WELCOME -->
+  <sc-if value="{{is.welcome}}" hint-placeholder-val="{{false}}">
+    <div style="position: absolute; left: 400px; top: 150px; width: 640px; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.25); display: flex; flex-direction: column">
+      <div style="padding: 18px 22px 10px; display: flex; align-items: baseline; gap: 10px"><span style="font-family: 'IBM Plex Mono', monospace; font-weight: 600; font-size: 20px">MIPS/LAB</span><span style="font-size: 14px; color: #4A5B74">Welcome — a sample program is already loaded</span></div>
+      <div style="padding: 0 22px 14px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px">
+        <sc-for list="{{steps}}" as="s" hint-placeholder-count="3">
+          <div style="border: 1px solid #9AABC2; padding: 10px; display: flex; flex-direction: column; gap: 4px"><span style="font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: #C2410C; font-weight: 600">{{s.n}}</span><b style="font-size: 13.5px">{{s.title}}</b><span style="font-size: 12px; color: #4A5B74; line-height: 17px">{{s.desc}}</span></div>
+        </sc-for>
+      </div>
+      <div style="padding: 0 22px 14px; display: flex; flex-direction: column; gap: 6px; font-size: 13px">
+        <sc-for list="{{tips}}" as="t" hint-placeholder-count="3"><div style="display: flex; gap: 8px"><span style="color: #1F5FD1">›</span><span>{{t}}</span></div></sc-for>
+      </div>
+      <div style="padding: 12px 22px; border-top: 1px dashed #B7C4D6; display: flex; gap: 8px; align-items: center; font-size: 13px">
+        <label style="display: flex; gap: 6px; align-items: center; color: #4A5B74"><input type="checkbox" checked>Show at startup</label>
+        <span style="margin-left: auto; padding: 8px 14px; border: 1px solid #9AABC2">Open an example…</span>
+        <span style="padding: 8px 14px; background: #1F5FD1; color: #FFFFFF; font-weight: 600">Start with fact.asm</span>
+      </div>
+    </div>
+    <div style="position: absolute; right: 24px; bottom: 50px; width: 380px; background: #10233F; color: #E8EEF8; padding: 10px 14px; font-size: 12.5px; line-height: 18px; display: flex; gap: 10px; box-shadow: 4px 4px 0 rgba(16,35,63,0.25)"><span>↺</span><span>Restored your unsaved draft of <b>fact.asm</b> from 10:41 (the ● means it isn’t saved yet).</span><span style="color: #93C5FD; white-space: nowrap">Dismiss</span></div>
+    <div style="position: absolute; right: 24px; bottom: 112px; width: 380px; background: #FFFFFF; border: 2px solid #B45309; padding: 10px 14px; font-size: 12.5px; line-height: 18px; display: flex; gap: 10px"><span style="color: #B45309">!</span><span>Couldn’t reopen <b>D:\USB\old_labs\lab2.asm</b> — it was removed from Recent.</span></div>
+  </sc-if>
+
+  <!-- SETTINGS -->
+  <sc-if value="{{settings.show}}" hint-placeholder-val="{{false}}">
+    <div role="dialog" aria-label="Settings" style="position: absolute; left: 270px; top: 90px; width: 900px; height: 700px; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.25); display: flex; flex-direction: column">
+      <div style="height: 48px; flex-shrink: 0; display: flex; align-items: center; padding: 0 18px; border-bottom: 1px solid #10233F"><b style="font-size: 16px">Settings</b><span style="margin-left: 12px; font-size: 12px; color: #4A5B74">changes apply immediately and are remembered</span><span style="margin-left: auto; font-size: 18px; color: #4A5B74">✕</span></div>
+      <div style="flex: 1; display: grid; grid-template-columns: 190px minmax(0, 1fr); min-height: 0">
+        <div style="border-right: 1px solid #DCE5F0; padding: 10px 0; display: flex; flex-direction: column">
+          <sc-for list="{{settings.nav}}" as="n" hint-placeholder-count="5"><div style="padding: 9px 18px; font-size: 13.5px; font-weight: {{n.weight}}; background: {{n.bg}}; box-shadow: {{n.bar}}">{{n.label}}</div></sc-for>
+          <div style="margin-top: auto; padding: 0 18px; font-size: 12px; color: #1F5FD1">Restore defaults</div>
+        </div>
+        <div style="padding: 16px 22px; display: flex; flex-direction: column; gap: 14px; overflow: hidden">
+          <sc-for list="{{settings.groups}}" as="g" hint-placeholder-count="3">
+            <div style="display: flex; flex-direction: column">
+              <div style="font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: #4A5B74; padding-bottom: 4px; border-bottom: 2px solid #10233F">{{g.title}}</div>
+              <sc-for list="{{g.rows}}" as="r" hint-placeholder-count="4">
+                <div style="display: grid; grid-template-columns: 26px minmax(0, 1fr) 200px; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px dashed #DCE5F0">
+                  <span style="width: 16px; height: 16px; border: 2px solid #10233F; background: {{r.boxBg}}; color: #FFFFFF; font-size: 11px; line-height: 14px; text-align: center; visibility: {{r.boxVis}}">{{r.tick}}</span>
+                  <div style="min-width: 0"><div style="font-size: 13.5px; font-weight: 600">{{r.label}}</div><div style="font-size: 12px; color: #4A5B74; line-height: 17px">{{r.help}}</div></div>
+                  <span style="justify-self: end; font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; padding: {{r.ctlPad}}; border: {{r.ctlBorder}}; color: {{r.ctlColor}}; white-space: nowrap">{{r.ctl}}</span>
+                </div>
+              </sc-for>
+            </div>
+          </sc-for>
+          <sc-if value="{{settings.args}}" hint-placeholder-val="{{false}}">
+            <div style="display: flex; flex-direction: column; gap: 10px">
+              <div style="font-size: 13px; color: #2C3E58; line-height: 19px">Given to the program like a command line. Before main runs, <b>$a0</b> = argc and <b>$a1</b> = the address of argv (an array of string pointers on the stack).</div>
+              <label for="args" style="font-size: 13px; font-weight: 600">Arguments</label>
+              <input id="args" value="input.txt -v &quot;hello world" style="height: 34px; border: 2px solid #B91C1C; padding: 0 10px; font: 14px 'IBM Plex Mono', monospace; color: #10233F; background: #FFFFFF">
+              <div style="font-size: 12.5px; color: #B91C1C">✕ Unclosed quote — add a closing " after hello world. Until then the previous arguments are kept.</div>
+              <div style="font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: #4A5B74; margin-top: 6px">HOW THE PROGRAM WILL SEE THEM (LAST VALID)</div>
+              <div style="display: grid; grid-template-columns: 110px 110px minmax(0, 1fr); font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; line-height: 24px">
+                <sc-for list="{{settings.argv}}" as="a" hint-placeholder-count="3"><span style="border-top: 1px dashed #DCE5F0; color: #C2410C; font-weight: 600">{{a.k}}</span><span style="border-top: 1px dashed #DCE5F0; color: #4A5B74">{{a.addr}}</span><span style="border-top: 1px dashed #DCE5F0">{{a.v}}</span></sc-for>
+              </div>
+              <div style="background: #FFF1D6; border-left: 4px solid #C2410C; padding: 8px 12px; font-size: 13px; color: #9A3412">The program now loaded started with different arguments (data.txt). Reset (F12) to run it with these.</div>
+            </div>
+          </sc-if>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- BREAKPOINTS -->
+  <sc-if value="{{is.breakpoints}}" hint-placeholder-val="{{false}}">
+    <div role="dialog" aria-label="Breakpoints" style="position: absolute; left: 600px; top: 64px; width: 760px; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.22); display: flex; flex-direction: column">
+      <div style="height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid #10233F"><b style="font-size: 15px">Breakpoints · 2</b><span style="margin-left: auto; padding: 3px 10px; border: 1px solid #9AABC2; font-size: 12px">Disable all</span><span style="padding: 3px 10px; border: 1px solid #B91C1C; color: #B91C1C; font-size: 12px">Clear all</span><span style="font-size: 16px; color: #4A5B74; margin-left: 6px">✕</span></div>
+      <div style="display: grid; grid-template-columns: 34px 86px 104px 160px minmax(0, 1fr) 48px 30px; padding: 6px 14px; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: #4A5B74; border-bottom: 1px dashed #B7C4D6"><span>ON</span><span>ADDRESS</span><span>WHERE</span><span>FILE : LINE</span><span>STATEMENT</span><span style="text-align: right">HITS</span><span></span></div>
+      <sc-for list="{{bps}}" as="b" hint-placeholder-count="2">
+        <div style="display: grid; grid-template-columns: 34px 86px 104px 160px minmax(0, 1fr) 48px 30px; align-items: center; padding: 0 14px; height: 34px; border-bottom: 1px dashed #DCE5F0; font-size: 12.5px; opacity: {{b.opacity}}; background: {{b.bg}}">
+          <span style="width: 12px; height: 12px; border-radius: 50%; background: {{b.dot}}; border: 2px solid #B91C1C; box-sizing: border-box"></span>
+          <span style="font-family: 'IBM Plex Mono', monospace; color: #4A5B74">{{b.addr}}</span>
+          <span style="font-family: 'IBM Plex Mono', monospace; color: #C2410C">{{b.where}}</span>
+          <span style="color: #1F5FD1; text-decoration: underline; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{b.loc}}</span>
+          <span style="font-family: 'IBM Plex Mono', monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{b.stmt}}</span>
+          <span style="font-family: 'IBM Plex Mono', monospace; text-align: right">{{b.hits}}</span>
+          <span style="text-align: right; color: #4A5B74">✕</span>
+        </div>
+      </sc-for>
+      <div style="padding: 10px 14px; display: flex; gap: 14px; align-items: center; font-size: 12px; color: #4A5B74"><span>click a row to jump · F9 toggles at the cursor · <b style="color: #9A3412">proposed additions:</b> the on/off dot, hit counts and Disable all (today’s window has remove and Clear all)</span></div>
+      <div style="margin: 0 14px 14px; border: 1px dashed #9AABC2; padding: 10px 12px; font-size: 12.5px; color: #4A5B74"><b style="color: #10233F">Empty state:</b> “No breakpoints yet. Click the gutter next to a line number, or press F9 on a line.”</div>
+    </div>
+  </sc-if>
+
+  <!-- INCLUDED FILE -->
+  <sc-if value="{{is.include}}" hint-placeholder-val="{{false}}">
+    <div role="dialog" aria-label="Included file" style="position: absolute; left: 120px; top: 150px; width: 700px; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.22); display: flex; flex-direction: column">
+      <div style="height: 42px; display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid #10233F"><b style="font-size: 14px">macros.asm</b><span style="font-size: 12px; padding: 1px 8px; background: #EEF2F8; color: #4A5B74">included · read-only</span><label style="margin-left: auto; display: flex; gap: 6px; align-items: center; font-size: 12.5px"><input type="checkbox">Follow PC</label><span style="font-size: 16px; color: #4A5B74">✕</span></div>
+      <div style="display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: #FFF1D6; border-bottom: 1px solid #C2410C; font-size: 12.5px; color: #9A3412"><b style="white-space: nowrap">Changed on disk</b><span>macros.asm was edited after assembling — the code below may not match what’s running.</span><span style="margin-left: auto; padding: 2px 8px; background: #10233F; color: #FFFFFF; font-weight: 600; white-space: nowrap">Re-assemble F3</span></div>
+      <div style="padding: 6px 0; font-family: 'IBM Plex Mono', monospace; font-size: 13px; line-height: 25px">
+        <sc-for list="{{incLines}}" as="ln" hint-placeholder-count="10">
+          <div style="display: flex; align-items: center; background: {{ln.bg}}; box-shadow: {{ln.bar}}">
+            <span style="width: 26px; display: flex; justify-content: center"><sc-if value="{{ln.bp}}" hint-placeholder-val="{{false}}"><span style="width: 10px; height: 10px; border-radius: 50%; box-sizing: border-box; background: {{ln.bpBg}}; border: 2px solid {{ln.bpLine}}"></span></sc-if></span>
+            <span style="width: 32px; text-align: right; padding-right: 14px; color: #5F7088">{{ln.n}}</span>
+            <span style="flex: 1; white-space: pre; color: {{ln.color}}">{{ln.code}}</span>
+            <span style="margin-right: 14px; font-size: 12px; color: {{ln.hintColor}}; font-weight: {{ln.hintWeight}}">{{ln.hint}}</span>
+          </div>
+        </sc-for>
+      </div>
+      <div style="padding: 8px 14px; border-top: 1px dashed #B7C4D6; font-size: 12px; color: #4A5B74">The PC is in fact.asm (line 40), not in this file · the gutter sets breakpoints here too · to edit, open macros.asm in Write</div>
+    </div>
+  </sc-if>
+
+  <!-- REFERENCE -->
+  <sc-if value="{{is.reference}}" hint-placeholder-val="{{false}}">
+    <div role="dialog" aria-label="Reference" style="position: absolute; left: 140px; top: 70px; width: 1160px; height: 770px; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.25); display: flex; flex-direction: column">
+      <div style="height: 48px; flex-shrink: 0; display: flex; align-items: center; gap: 14px; padding: 0 16px; border-bottom: 1px solid #10233F">
+        <b style="font-size: 16px">Reference</b>
+        <div style="display: flex"><sc-for list="{{refTabs}}" as="t" hint-placeholder-count="5"><span style="padding: 4px 12px; border: 1px solid #10233F; margin-left: -1px; font-size: 12.5px; background: {{t.bg}}; color: {{t.fg}}">{{t.label}}</span></sc-for></div>
+        <input aria-label="Search the reference" placeholder="Search everything…" style="margin-left: auto; width: 260px; height: 30px; border: 1px solid #9AABC2; padding: 0 10px; font: 13px 'IBM Plex Sans', sans-serif; color: #10233F; background: #FFFFFF">
+        <span style="font-size: 16px; color: #4A5B74">✕</span>
+      </div>
+      <div style="flex: 1; display: grid; grid-template-columns: 270px minmax(0, 1fr); min-height: 0">
+        <div style="border-right: 1px solid #DCE5F0; padding: 8px 0; overflow: hidden">
+          <sc-for list="{{topics}}" as="t" hint-placeholder-count="19"><div style="display: flex; gap: 8px; padding: 0 14px; height: 33px; white-space: nowrap; overflow: hidden; align-items: center; font-size: 13px; background: {{t.bg}}; box-shadow: {{t.bar}}; font-weight: {{t.weight}}"><span style="width: 22px; font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #5F7088">{{t.n}}</span><span>{{t.label}}</span></div></sc-for>
+        </div>
+        <div style="padding: 22px 34px; display: flex; flex-direction: column; gap: 12px; overflow: hidden; font-size: 14px; line-height: 22px; color: #2C3E58">
+          <div style="font-size: 12px; color: #4A5B74">Topics ▸ 11 of 19</div>
+          <div style="font-size: 26px; font-weight: 700; color: #10233F; line-height: 32px">Functions and the Stack</div>
+          <div>Every function call needs somewhere to keep its return address and any registers it will overwrite. MIPS uses the <b>stack</b>: a region that grows <i>down</i> from <span style="font-family: 'IBM Plex Mono', monospace">0x7fffeffc</span>, with <span style="font-family: 'IBM Plex Mono', monospace">$sp</span> pointing at the last used word.</div>
+          <div style="background: #10233F; color: #E8EEF8; font-family: 'IBM Plex Mono', monospace; font-size: 13px; line-height: 20px; padding: 12px 16px; white-space: pre">fact:  addi $sp, $sp, -8     # make room for 2 words
+       sw   $ra, 4($sp)      # save the return address
+       sw   $a0, 0($sp)      # save n
+       …
+       lw   $ra, 4($sp)      # restore before returning
+       addi $sp, $sp, 8      # give the space back
+       jr   $ra</div>
+          <div style="font-size: 16px; font-weight: 700; color: #10233F">Who saves what</div>
+          <div style="display: grid; grid-template-columns: 170px 170px minmax(0, 1fr); font-size: 13px; line-height: 28px">
+            <sc-for list="{{conv}}" as="c" hint-placeholder-count="4"><span style="border-top: 1px solid #DCE5F0; font-weight: {{c.w}}; font-family: 'IBM Plex Mono', monospace">{{c.a}}</span><span style="border-top: 1px solid #DCE5F0; font-weight: {{c.w}}">{{c.b}}</span><span style="border-top: 1px solid #DCE5F0; font-weight: {{c.w}}">{{c.c}}</span></sc-for>
+          </div>
+          <div style="display: flex; gap: 10px; margin-top: 4px"><span style="padding: 7px 14px; background: #1F5FD1; color: #FFFFFF; font-weight: 600; font-size: 13px">Open the example: Recursive factorial</span><span style="padding: 7px 14px; border: 1px solid #9AABC2; font-size: 13px">Next: System Calls and Console I/O ›</span></div>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- SHORTCUTS + ABOUT -->
+  <sc-if value="{{is.shortcuts}}" hint-placeholder-val="{{false}}">
+    <div role="dialog" aria-label="Keyboard shortcuts" style="position: absolute; left: 290px; top: 100px; width: 860px; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.25); display: flex; flex-direction: column">
+      <div style="height: 46px; display: flex; align-items: center; padding: 0 18px; border-bottom: 1px solid #10233F"><b style="font-size: 16px">Keyboard shortcuts</b><span style="margin-left: auto; font-size: 16px; color: #4A5B74">✕</span></div>
+      <div style="padding: 14px 18px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px">
+        <sc-for list="{{keys}}" as="g" hint-placeholder-count="3">
+          <div style="display: flex; flex-direction: column">
+            <div style="font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: #C2410C; padding-bottom: 4px; border-bottom: 2px solid #10233F">{{g.title}}</div>
+            <sc-for list="{{g.rows}}" as="r" hint-placeholder-count="8"><div style="display: flex; align-items: center; height: 30px; border-bottom: 1px dashed #DCE5F0; font-size: 13px"><span style="flex: 1">{{r.a}}</span><span style="font-family: 'IBM Plex Mono', monospace; font-size: 12px; padding: 1px 6px; border: 1px solid #9AABC2; background: #F3F6FA">{{r.k}}</span></div></sc-for>
+          </div>
+        </sc-for>
+      </div>
+      <div style="padding: 12px 18px; border-top: 1px dashed #B7C4D6; display: flex; gap: 14px; align-items: center; font-size: 12.5px; color: #4A5B74"><b style="color: #10233F; font-family: 'IBM Plex Mono', monospace">About MIPS/LAB</b><span>A MIPS32 simulator for teaching · integer, FPU, CP0, pipeline view · built with Rust + egui</span><span style="margin-left: auto; color: #1F5FD1">Licenses</span></div>
+    </div>
+  </sc-if>
+
+  <!-- SYSCALL DIALOGS -->
+  <sc-if value="{{dlg.show}}" hint-placeholder-val="{{false}}">
+    <div role="dialog" aria-label="{{dlg.title}}" style="position: absolute; left: 470px; top: 230px; width: 500px; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.3); display: flex; flex-direction: column">
+      <div style="padding: 10px 16px; border-bottom: 1px solid #10233F; display: flex; align-items: baseline; gap: 10px"><b style="font-size: 14px">{{dlg.title}}</b><span style="margin-left: auto; font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; color: #4A5B74">{{dlg.tag}}</span></div>
+      <div style="padding: 18px 16px; display: flex; gap: 14px; align-items: flex-start">
+        <span style="width: 34px; height: 34px; flex-shrink: 0; border-radius: 50%; background: {{dlg.iconBg}}; color: #FFFFFF; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 18px">{{dlg.icon}}</span>
+        <div style="flex: 1; display: flex; flex-direction: column; gap: 10px; min-width: 0">
+          <div style="font-size: 15px; line-height: 22px">{{dlg.msg}}</div>
+          <sc-if value="{{dlg.field}}" hint-placeholder-val="{{false}}">
+            <div style="display: flex; flex-direction: column; gap: 6px">
+              <input aria-label="Your answer" value="{{dlg.value}}" style="height: 32px; border: 2px solid #B45309; padding: 0 10px; font: 14px 'IBM Plex Mono', monospace; color: #10233F; background: #FFFFFF">
+              <div style="display: flex; gap: 8px; align-items: baseline; font-size: 12.5px; color: #B45309"><span style="font-family: 'IBM Plex Mono', monospace; font-weight: 600; white-space: nowrap">$a1 → −4</span><span>21 characters, but the buffer holds 19 (+ NUL). The end will be cut.</span></div>
+            </div>
+          </sc-if>
+        </div>
+      </div>
+      <div style="padding: 10px 16px; border-top: 1px dashed #B7C4D6; display: flex; gap: 8px; justify-content: flex-end">
+        <sc-for list="{{dlg.buttons}}" as="b" hint-placeholder-count="3"><span style="padding: 7px 16px; font-size: 13px; font-weight: 600; background: {{b.bg}}; color: {{b.fg}}; border: {{b.border}}">{{b.label}}</span></sc-for>
+      </div>
+      <div style="padding: 8px 16px; background: #F3F6FA; font-size: 12px; color: #4A5B74; font-family: 'IBM Plex Mono', monospace">{{dlg.legend}}</div>
+    </div>
+    <sc-if value="{{dlg.kinds}}" hint-placeholder-val="{{false}}">
+      <div style="position: absolute; left: 470px; top: 560px; width: 500px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px">
+        <sc-for list="{{msgKinds}}" as="k" hint-placeholder-count="4"><div style="background: #FFFFFF; border: 1px solid #10233F; padding: 8px; display: flex; gap: 8px; align-items: center; font-size: 12px"><span style="width: 22px; height: 22px; border-radius: 50%; background: {{k.bg}}; color: #FFFFFF; display: flex; align-items: center; justify-content: center; font-weight: 700">{{k.i}}</span><span>{{k.label}}</span></div></sc-for>
+      </div>
+    </sc-if>
+    <div style="position: absolute; left: 470px; top: 200px; width: 500px; font-size: 12px; color: #FFFFFF; font-weight: 600">The program is paused until you answer · Run controls are disabled while this is open</div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"kind":{"editor":"enum","options":["menus","welcome","settings","settingsargs","breakpoints","include","reference","shortcuts","confirm","inputdlg","message"],"default":"menus"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const k = this.props.kind || 'menus';
+    const kinds = ['menus', 'welcome', 'settings', 'settingsargs', 'breakpoints', 'include', 'reference', 'shortcuts', 'confirm', 'inputdlg', 'message'];
+    const is = {}; kinds.forEach((x) => { is[x] = x === k; });
+    const isDlg = k === 'confirm' || k === 'inputdlg' || k === 'message';
+    const bg = { run: !isDlg && ['welcome', 'reference', 'breakpoints'].indexOf(k) < 0, bp: k === 'breakpoints', confirm: k === 'confirm', inputdlg: k === 'inputdlg', message: k === 'message', write: k === 'welcome' || k === 'reference' };
+    const dim = { welcome: 'rgba(16,35,63,0.35)', settings: 'rgba(16,35,63,0.35)', settingsargs: 'rgba(16,35,63,0.35)', shortcuts: 'rgba(16,35,63,0.35)', reference: 'rgba(16,35,63,0.2)', confirm: 'rgba(16,35,63,0.45)', inputdlg: 'rgba(16,35,63,0.45)', message: 'rgba(16,35,63,0.45)' }[k] || 'transparent';
+
+    // App menu
+    const I = (label, key, o) => { o = o || {}; return { label, key: key || '', check: o.check || '', indent: o.sub ? '36px' : '14px', h: o.sub ? '24px' : '28px', size: o.sub ? '12.5px' : '13.5px', bg: o.hot ? '#E8EEF8' : 'transparent', color: o.off ? '#9AABC2' : '#10233F', rule: o.rule ? '1px solid #DCE5F0' : '0 solid transparent' }; };
+    const menu = [
+      { title: 'FILE', items: [I('New', 'Ctrl+N'), I('Open…', 'Ctrl+O'), I('Open Recent', '▸'), I('fact.asm', '', { sub: true }), I('sorting_lab.asm', '', { sub: true }), I('Examples', '▸'), I('Save', 'Ctrl+S', { rule: true }), I('Save As…', 'Ctrl+⇧+S'), I('Export', '▸', { rule: true, hot: true }), I('Text segment as hex words…', '', { sub: true }), I('Text segment as binary text…', '', { sub: true }), I('Text segment as raw bytes…', '', { sub: true }), I('Data segment dump…', '', { sub: true }), I('Memory range…', '', { sub: true }), I('Registers…', '', { sub: true }), I('Listing (address, code, source)…', '', { sub: true }), I('Exit', 'Alt+F4', { rule: true })] },
+      { title: 'EDIT', items: [I('Undo', 'Ctrl+Z'), I('Redo', 'Ctrl+Y', { off: true }), I('Cut', 'Ctrl+X', { rule: true }), I('Copy', 'Ctrl+C'), I('Paste', 'Ctrl+V'), I('Find', 'Ctrl+F', { rule: true }), I('Replace', 'Ctrl+H'), I('Go to line…', 'Ctrl+G'), I('Toggle comment', 'Ctrl+/')] },
+      { title: 'RUN', items: [I('Assemble', 'F3'), I('Continue', 'F5'), I('Pause', 'F6', { off: true }), I('Step', 'F7'), I('Back', 'F8'), I('Step over', 'F10'), I('Step out', 'F11'), I('Reset', 'F12'), I('Run to cursor', '', { rule: true }), I('Toggle breakpoint', 'F9'), I('Breakpoints…', ''), I('Clear all breakpoints', ''), I('Program arguments…', '', { rule: true }), I('Branch delay slots', '', { check: '☐' })] },
+      { title: 'VIEW', items: [I('Console', '', { check: '✓' }), I('Machine dock', '', { check: '✓' }), I('Registers dock', '', { check: '✓' }), I('Statistics…', '', { rule: true }), I('Reset layout', ''), I('Larger text', '', { rule: true }), I('Smaller text', ''), I('Reset text size', ''), I('Theme', '▸', { rule: true }), I('Light', '', { sub: true, check: '✓' }), I('Dark', '', { sub: true }), I('Follow system', '', { sub: true }), I('Phosphor (proposed)', '', { sub: true })] },
+      { title: 'HELP', items: [I('Getting started', ''), I('Reference', ''), I('Keyboard shortcuts', ''), I('Welcome tips', ''), I('About MIPS/LAB', '', { rule: true })] },
+    ];
+
+    const steps = [
+      { n: '1 · WRITE', title: 'Read the code', desc: 'fact.asm computes n! with recursion. Hover any instruction for help.' },
+      { n: '2 · ASSEMBLE', title: 'Press F3', desc: 'See each line become machine code and where it lands in memory.' },
+      { n: '3 · RUN', title: 'Step with F7', desc: 'Watch registers, the stack and the datapath change. F8 steps back.' },
+    ];
+    const tips = ['Click the gutter next to a line number to add a breakpoint.', 'Press F1 on any instruction, register or directive to open its reference.', 'Settings ▸ Machine turns on branch delay slots when your course needs them.'];
+
+    // Settings
+    const R = (label, help, o) => { o = o || {}; const box = o.box !== false; return { label, help, tick: o.on ? '✓' : '', boxBg: o.on ? '#1F5FD1' : '#FFFFFF', boxVis: box ? 'visible' : 'hidden', ctl: o.ctl || '', ctlPad: o.ctl ? '3px 8px' : '0', ctlBorder: o.ctl ? '1px solid #9AABC2' : '0 solid transparent', ctlColor: o.ctlColor || '#10233F' }; };
+    const navLabels = ['Machine', 'Program arguments', 'Assembler', 'Editor', 'Display'];
+    const active = k === 'settingsargs' ? 'Program arguments' : 'Machine';
+    const settings = {
+      show: k === 'settings' || k === 'settingsargs',
+      args: k === 'settingsargs',
+      nav: navLabels.map((l) => ({ label: l, weight: l === active ? 700 : 400, bg: l === active ? '#E8EEF8' : 'transparent', bar: l === active ? 'inset 4px 0 0 #1F5FD1' : 'none' })),
+      groups: k === 'settings' ? [
+        { title: 'EXECUTION', rows: [R('Branch delay slots', 'The instruction after a branch or jump always runs, like real MIPS. Off by default, as in MARS. Changing it reassembles the program.'), R('Start at main', 'Begin at the main label instead of the first line of .text.', { on: true }), R('Self-modifying code', 'Allow stores into the text segment (otherwise that’s an address error, AdES).'), R('Fixed random seed', 'Random syscalls give the same numbers every run.', { ctl: 'seed 42', ctlColor: '#9AABC2' })] },
+        { title: 'HISTORY', rows: [R('Step-back history', '0 turns Back off. About 0.7 KB per step — ≈ 35 MB at this size.', { box: false, ctl: '50,000 steps' }), R('Pipeline trace', 'Executed instructions the Pipeline tab keeps (0–100,000).', { box: false, ctl: '512' })] },
+        { title: 'INPUT & OUTPUT', rows: [R('File syscalls (13–16)', 'Let programs open, read and write files on this computer.', { on: true }), R('Echo input in the console', 'Show what you type for read syscalls in the output.', { on: true }), R('Clear the console on Reset', '')] },
+      ] : [],
+      argv: [{ k: 'argc', addr: '$a0', v: '2' }, { k: 'argv[0]', addr: '7fffefef', v: '"input.txt"' }, { k: 'argv[1]', addr: '7fffeff9', v: '"-v"' }],
+    };
+
+    const B = (on, addr, where, loc, stmt, hits, hot) => ({ addr, where, loc, stmt, hits, dot: on ? '#B91C1C' : '#FFFFFF', opacity: on ? 1 : 0.6, bg: hot ? '#FFF1D6' : 'transparent' });
+    const bps = [
+      B(true, '00400050', 'fact+16', 'fact.asm : 34', 'beq $t0, $zero, recurse', '3', true),
+      B(false, '00400070', 'fact+48', 'fact.asm : 42', 'mul $v0, $a0, $v0', '0'),
+    ];
+
+    const IL = (n, code, o) => { o = o || {}; return { n, code, bp: !!(o.bp || o.ghost), bpBg: o.ghost ? '#FFFFFF' : '#B91C1C', bpLine: o.ghost ? '#9AABC2' : '#B91C1C', hint: o.hint || '', bg: o.cur ? '#FFF1D6' : (o.ghost ? '#F3F6FA' : 'transparent'), bar: o.cur ? 'inset 4px 0 0 #C2410C' : 'none', color: o.dim ? '#5F7088' : '#10233F', hintColor: o.cur ? '#9A3412' : '#5F7088', hintWeight: o.cur ? 700 : 400 }; };
+    const incLines = [
+      IL(7, '# print the integer in a register', { dim: true }),
+      IL(8, '.macro print_int(%r)'),
+      IL(9, '    move  $a0, %r'),
+      IL(10, '    li    $v0, 1', { ghost: true, hint: 'hover · click the gutter to add a breakpoint' }),
+      IL(11, '    syscall'),
+      IL(12, '.end_macro'),
+      IL(13, ''),
+      IL(14, '# stop the program', { dim: true }),
+      IL(15, '.macro done'),
+      IL(16, '    li    $v0, 10'),
+    ];
+
+    const refTabs = ['Topics', 'Instructions', 'Pseudo', 'Directives', 'Syscalls'].map((l) => ({ label: l, bg: l === 'Topics' ? '#10233F' : '#FFFFFF', fg: l === 'Topics' ? '#FFFFFF' : '#10233F' }));
+    const topicNames = ['Getting Started with the Simulator', 'Anatomy of a MIPS Program', 'Registers and Calling Conventions', 'The Memory Map', 'Binary, Hexadecimal and Two’s Complement', 'Instruction Formats and Machine Code', 'Reading the Instruction Reference', 'Pseudo-instructions', 'Branches, Conditions and Loops', 'Arrays and Strings', 'Functions and the Stack', 'System Calls and Console I/O', 'Floating-Point Arithmetic', 'Macros, .eqv and .include', 'Exceptions and Interrupts', 'Memory-Mapped I/O: Keyboard, Display and Bitmap', 'The Five-Stage Pipeline', 'Branch Delay Slots', 'Debugging Tips'];
+    const topics = topicNames.map((l, i) => ({ n: String(i + 1), label: l, bg: i === 10 ? '#E8EEF8' : 'transparent', bar: i === 10 ? 'inset 4px 0 0 #1F5FD1' : 'none', weight: i === 10 ? 700 : 400 }));
+    const conv = [['Registers', 'Kept across calls?', 'Who saves them'], ['$s0–$s7, $sp, $ra*', 'yes', 'the function you called (callee), if it changes them'], ['$t0–$t9', 'no', 'you (the caller), if you still need them'], ['$a0–$a3, $v0–$v1', 'no', 'arguments in, results out']].map(([a, b, c], i) => ({ a, b, c, w: i === 0 ? 700 : 400 }));
+
+    const keys = [
+      { title: 'RUN', rows: [['Assemble', 'F3'], ['Continue', 'F5'], ['Pause', 'F6'], ['Step', 'F7'], ['Step back', 'F8'], ['Toggle breakpoint', 'F9'], ['Step over', 'F10'], ['Step out', 'F11'], ['Reset', 'F12']] },
+      { title: 'FILE & EDIT', rows: [['New', 'Ctrl+N'], ['Open', 'Ctrl+O'], ['Save', 'Ctrl+S'], ['Save as', 'Ctrl+⇧+S'], ['Undo / Redo', 'Ctrl+Z / Y'], ['Find', 'Ctrl+F'], ['Replace', 'Ctrl+H'], ['Go to line', 'Ctrl+G'], ['Comment line', 'Ctrl+/']] },
+      { title: 'HELP', rows: [['Help for the word under the cursor', 'F1'], ['Text size: View ▸ Larger / Smaller', 'menu']] },
+    ].map((g) => ({ title: g.title, rows: g.rows.map(([a, kk]) => ({ a, k: kk })) }));
+
+    const BT = (label, primary) => ({ label, bg: primary ? '#1F5FD1' : '#FFFFFF', fg: primary ? '#FFFFFF' : '#10233F', border: primary ? '2px solid #1F5FD1' : '1px solid #9AABC2' });
+    const dlgs = {
+      confirm: { title: 'Program question', tag: 'syscall 50 · ConfirmDialog', icon: '?', iconBg: '#1F5FD1', msg: 'Save your high score?', field: false, value: '', buttons: [BT('Cancel'), BT('No'), BT('Yes', true)], legend: '$a0 ← 0 Yes · 1 No · 2 Cancel', kinds: false },
+      inputdlg: { title: 'Program input', tag: 'syscall 54 · InputDialogString', icon: '✎', iconBg: '#1F5FD1', msg: 'Enter your name:', field: true, value: 'Ana María Gómez-López', buttons: [BT('Cancel'), BT('OK', true)], legend: '$a1 ← 0 OK · −2 Cancel · −3 empty · −4 cut short   (int/float dialogs: −1 not a number)', kinds: false },
+      message: { title: 'Program message', tag: 'syscall 56 · MessageDialogInt', icon: 'i', iconBg: '#15803D', msg: 'Your score: 42', field: false, value: '', buttons: [BT('OK', true)], legend: 'message + the value in $a1 · syscall 55 picks the icon with $a1:', kinds: true },
+    };
+    const dlg = Object.assign({ show: isDlg }, dlgs[k] || { title: '', tag: '', icon: '', iconBg: '#FFFFFF', msg: '', field: false, value: '', buttons: [], legend: '', kinds: false });
+    const msgKinds = [['✕', '0 · error', '#B91C1C'], ['i', '1 · info', '#15803D'], ['!', '2 · warning', '#B45309'], ['?', '3 · question', '#1F5FD1']].map(([i, label, b]) => ({ i, label, bg: b }));
+
+    return { is, bg, dim, menu, steps, tips, settings, bps, incLines, refTabs, topics, conv, keys, dlg, msgKinds };
+  }
+}
+</script>
+</body>
+</html>

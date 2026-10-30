@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Run top dock</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 560px; height: 330px; box-sizing: border-box; background: #FFFFFF; border: 2px solid #10233F; color: #10233F; font-family: 'IBM Plex Sans', system-ui, sans-serif; display: flex; flex-direction: column; overflow: hidden">
+  <div style="height: 36px; flex-shrink: 0; display: flex; align-items: stretch; padding: 0 8px; border-bottom: 1px solid #10233F; font-size: 12px; font-weight: 600">
+    <sc-for list="{{tabs}}" as="t" hint-placeholder-count="4">
+      <button onClick="{{t.pick}}" style="border: 0; background: transparent; padding: 0 10px; font: 600 12px 'IBM Plex Sans', sans-serif; color: {{t.color}}; border-bottom: {{t.bar}}; cursor: pointer">{{t.label}}</button>
+    </sc-for>
+    <span style="margin-left: auto; align-self: center; font-weight: 500; color: #1F5FD1">{{popout}}</span>
+  </div>
+  <sc-if value="{{strip.show}}" hint-placeholder-val="{{false}}">
+    <div style="flex-shrink: 0; padding: 4px 12px; background: {{strip.bg}}; border-bottom: 1px solid {{strip.line}}; font-size: 11.5px; color: {{strip.fg}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{strip.text}}</div>
+  </sc-if>
+
+  <!-- MACHINE -->
+  <sc-if value="{{is.machine}}" hint-placeholder-val="{{true}}">
+    <div style="flex: 1; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; min-height: 0">
+      <div style="font-size: 12px; color: #4A5B74; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{m.lead}} <b style="font-family: 'IBM Plex Mono', monospace; color: {{m.instColor}}">{{m.inst}}</b> — {{m.leadTail}}</div>
+      <div style="display: flex; align-items: stretch; gap: 4px">
+        <sc-for list="{{path}}" as="p" hint-placeholder-count="5">
+          <div style="flex: 1; min-width: 0; border: 2px solid {{p.border}}; background: {{p.bg}}; padding: 6px 4px; text-align: center; font-size: 11px; line-height: 15px"><b style="font-size: 12px; color: {{p.fg}}">{{p.name}}</b><br><span style="font-family: 'IBM Plex Mono', monospace; color: {{p.fg}}; white-space: nowrap">{{p.value}}</span></div>
+          <sc-if value="{{p.arrow}}" hint-placeholder-val="{{true}}"><span style="align-self: center; color: {{p.arrowColor}}; font-weight: 700">→</span></sc-if>
+        </sc-for>
+      </div>
+      <sc-if value="{{m.loop}}" hint-placeholder-val="{{true}}">
+        <div style="display: flex; flex-direction: column; gap: 0">
+          <div style="border: 2px solid #C2410C; border-top: 0; height: 14px; margin: -6px 6% 0 30%"></div>
+          <div style="font-size: 12px; color: #9A3412; font-weight: 600; text-align: center; margin-top: 2px">↺ write back $a0 ← 2</div>
+        </div>
+      </sc-if>
+      <sc-if value="{{m.alert}}" hint-placeholder-val="{{false}}">
+        <div style="border: 2px solid #B91C1C; background: #FDECEC; padding: 6px 10px; font-size: 12px; line-height: 17px; color: #7F1D1D">{{m.alertText}}</div>
+      </sc-if>
+      <div style="display: flex; gap: 4px; font-size: 11px; margin-top: auto">
+        <sc-for list="{{segs}}" as="s" hint-placeholder-count="6"><span style="flex: {{s.grow}}; padding: 5px 6px; border: {{s.border}}; background: {{s.bg}}; text-align: center; white-space: nowrap">{{s.name}}</span></sc-for>
+      </div>
+      <div style="display: flex; font-size: 12px; color: #4A5B74"><span>{{m.bus}}</span><span style="margin-left: auto">Hover a part for its reference</span></div>
+    </div>
+  </sc-if>
+
+  <!-- PIPELINE -->
+  <sc-if value="{{is.pipeline}}" hint-placeholder-val="{{false}}">
+    <div style="flex: 1; padding: 10px 14px; display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow: hidden">
+      <div style="display: flex; gap: 12px; align-items: center; font-size: 12px">
+        <label style="display: flex; gap: 6px; align-items: center"><input type="checkbox" checked>Forwarding</label>
+        <span>Branch resolves in <b>ID</b> ▾</span>
+        <span style="color: #1F5FD1">◀ {{pl.range}} ▶</span>
+        <span style="margin-left: auto; color: #4A5B74">Delay slots: {{pl.delay}}</span>
+      </div>
+      <div style="display: grid; grid-template-columns: 116px repeat(10, minmax(0, 1fr)); gap: 2px; font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; text-align: center">
+        <span></span>
+        <sc-for list="{{cycles}}" as="c" hint-placeholder-count="10"><span style="color: #4A5B74">{{c}}</span></sc-for>
+        <sc-for list="{{pipe}}" as="row" hint-placeholder-count="6">
+          <span style="text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: {{row.weight}}; color: {{row.color}}">{{row.asm}}</span>
+          <sc-for list="{{row.cells}}" as="cell" hint-placeholder-count="10"><span style="padding: 3px 0; background: {{cell.bg}}; color: {{cell.fg}}; font-weight: 600">{{cell.t}}</span></sc-for>
+        </sc-for>
+      </div>
+      <div style="margin-top: auto; font-size: 12px; line-height: 18px">{{pl.hazard}}</div>
+      <div style="display: flex; gap: 12px; font-size: 11.5px; color: #4A5B74; white-space: nowrap"><sc-for list="{{pl.stats}}" as="s" hint-placeholder-count="6"><span>{{s.k}} <b style="color: {{s.color}}">{{s.v}}</b></span></sc-for></div>
+      <div style="font-size: 11px; color: #4A5B74; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{pl.foot}}</div>
+    </div>
+  </sc-if>
+
+  <!-- PIPELINE · real toolbar options + dropped-trace notice -->
+  <sc-if value="{{px.show}}" hint-placeholder-val="{{false}}">
+    <div style="flex: 1; padding: 8px 14px; display: flex; flex-direction: column; gap: 5px; min-height: 0; overflow: hidden">
+      <div style="display: flex; gap: 6px; align-items: center; font-size: 11px; white-space: nowrap">
+        <span style="display: flex; gap: 5px; align-items: center"><span style="width: 12px; height: 12px; box-sizing: border-box; border: 1px solid #10233F; background: {{px.fwdBg}}; color: #FFFFFF; font-size: 10px; line-height: 10px; text-align: center">{{px.fwdMark}}</span>Forwarding</span>
+        <span>Branches resolve in</span>
+        <span style="display: flex"><span style="padding: 1px 7px; border: 1px solid #10233F; background: {{px.idBg}}; color: {{px.idFg}}">ID</span><span style="padding: 1px 7px; border: 1px solid #10233F; border-left: 0; background: {{px.exBg}}; color: {{px.exFg}}">EX</span></span>
+        <span>Rows</span><span style="padding: 1px 6px; border: 1px solid #10233F; font-family: 'IBM Plex Mono', monospace; background: {{px.rowsBg}}">{{px.rows}}</span>
+        <span style="color: #4A5B74">{{px.delay}}</span>
+        <span style="margin-left: auto; padding: 1px 7px; border: 1px solid #9AABC2">Legend</span><span style="color: #4A5B74">(?)</span>
+      </div>
+      <sc-if value="{{px.more}}" hint-placeholder-val="{{false}}"><div style="font-size: 11px; color: #4A5B74">▲ {{px.moreText}}</div></sc-if>
+      <div style="display: grid; grid-template-columns: 124px repeat(10, minmax(0, 1fr)); gap: 2px; font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; text-align: center">
+        <span style="text-align: left; color: #4A5B74; font-family: 'IBM Plex Sans', sans-serif">cycle</span>
+        <sc-for list="{{px.cycles}}" as="c" hint-placeholder-count="10"><span style="color: #4A5B74">{{c}}</span></sc-for>
+        <sc-for list="{{px.pipe}}" as="row" hint-placeholder-count="8">
+          <span style="text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: {{row.weight}}; color: {{row.color}}; text-decoration: {{row.deco}}">{{row.asm}}</span>
+          <sc-for list="{{row.cells}}" as="cell" hint-placeholder-count="10"><span style="padding: 1px 0; background: {{cell.bg}}; color: {{cell.fg}}; font-weight: 600">{{cell.t}}</span></sc-for>
+        </sc-for>
+      </div>
+      <div style="font-size: 11.5px; line-height: 16px; color: #2C3E58; margin-top: auto">{{px.hazard}}</div>
+      <div style="display: flex; gap: 12px; font-size: 11.5px; color: #4A5B74; white-space: nowrap"><sc-for list="{{px.stats}}" as="s" hint-placeholder-count="6"><span>{{s.k}} <b style="color: {{s.color}}">{{s.v}}</b></span></sc-for></div>
+      <div style="display: flex; align-items: baseline; gap: 8px; font-size: 11px; color: #4A5B74; white-space: nowrap; min-width: 0"><span style="flex-shrink: 0">{{px.window}}</span><span style="min-width: 0; overflow: hidden; text-overflow: ellipsis; padding-left: 8px; border-left: 1px dashed #B7C4D6; color: #5F7088; font-style: italic">{{px.windowNote}}</span></div>
+      <sc-if value="{{px.dropped}}" hint-placeholder-val="{{false}}"><div style="font-size: 11.5px; color: #B45309; background: #FFF6E5; border-left: 3px solid #B45309; padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Older instructions dropped: #0-#87 are not in this timeline; cycle 89 = fetch of #88</div></sc-if>
+    </div>
+  </sc-if>
+
+  <!-- DEVICES -->
+  <sc-if value="{{is.devices}}" hint-placeholder-val="{{false}}">
+    <div style="flex: 1; padding: 12px 14px; display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 14px; min-height: 0">
+      <div style="display: flex; flex-direction: column; gap: 6px">
+        <div style="font-size: 12px; font-weight: 700; letter-spacing: .08em">BITMAP DISPLAY</div>
+        <div style="display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); width: 160px; border: {{dv.frame}}">
+          <sc-for list="{{pixels}}" as="p" hint-placeholder-count="256"><div style="height: 10px; background: {{p}}"></div></sc-for>
+        </div>
+        <div style="font-size: 11px; line-height: 16px; color: {{dv.noteColor}}; white-space: pre-line">{{dv.note}}</div>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px; min-width: 0">
+        <div style="font-size: 12px; font-weight: 700; letter-spacing: .08em">KEYBOARD &amp; DISPLAY · ffff0000</div>
+        <div style="background: #10233F; color: #E8EEF8; font-family: 'IBM Plex Mono', monospace; font-size: 12px; line-height: 18px; padding: 8px; height: 76px; box-sizing: border-box; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere">{{dv.screen}}</div>
+        <label for="dock-keys" style="font-size: 12px; font-weight: 600">Type keys for the program</label>
+        <input id="dock-keys" placeholder="keys go to 0xffff0004 one at a time" style="height: 28px; border: 1px solid #9AABC2; padding: 0 8px; font: 12px 'IBM Plex Mono', monospace; color: #10233F; background: #FFFFFF">
+        <div style="display: flex; gap: 6px; flex-wrap: wrap; font-size: 11px"><sc-for list="{{dv.chips}}" as="c" hint-placeholder-count="5"><span style="padding: 2px 6px; border: {{c.border}}; color: {{c.fg}}; font-weight: {{c.weight}}">{{c.label}}</span></sc-for></div>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- DEVICES · bitmap settings (base preset menu open) -->
+  <sc-if value="{{dvx.cfg}}" hint-placeholder-val="{{false}}">
+    <div style="flex: 1; padding: 10px 14px; display: grid; grid-template-columns: 258px minmax(0, 1fr); gap: 14px; min-height: 0; position: relative">
+      <div style="display: flex; flex-direction: column; gap: 7px; min-width: 0">
+        <div style="font-size: 12px; font-weight: 700; letter-spacing: .08em">BITMAP DISPLAY · SETTINGS</div>
+        <div style="display: grid; grid-template-columns: 52px 62px 12px 62px; align-items: center; row-gap: 6px; font-size: 12px">
+          <span title="Size of one unit (one memory word) in screen pixels">Unit</span><span style="padding: 2px 6px; border: 1px solid #10233F; font-family: 'IBM Plex Mono', monospace">16 ▾</span><span style="text-align: center; color: #4A5B74">×</span><span style="padding: 2px 6px; border: 1px solid #10233F; font-family: 'IBM Plex Mono', monospace">16 ▾</span>
+          <span>Display</span><span style="padding: 2px 6px; border: 1px solid #10233F; font-family: 'IBM Plex Mono', monospace">256 ▾</span><span style="text-align: center; color: #4A5B74">×</span><span style="padding: 2px 6px; border: 1px solid #10233F; font-family: 'IBM Plex Mono', monospace">256 ▾</span>
+        </div>
+        <div style="display: flex; align-items: center; font-size: 12px"><span style="width: 52px">Base</span><span style="flex: 1; padding: 2px 6px; border: 2px solid #1F5FD1; background: #E8EEF8; font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">0x10010000 (static data) ▴</span></div>
+        <div style="margin-left: 52px; border: 2px solid #10233F; background: #FFFFFF; box-shadow: 4px 4px 0 rgba(16,35,63,0.2); display: flex; flex-direction: column; padding: 2px 0">
+          <sc-for list="{{presets}}" as="p" hint-placeholder-count="5"><span style="padding: 0 8px; line-height: 19px; font-size: 11.5px; font-family: {{p.font}}; background: {{p.bg}}; color: {{p.fg}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{p.mark}} {{p.label}}</span></sc-for>
+        </div>
+        <div style="margin-left: 52px; background: #10233F; color: #FFFFFF; font-size: 11px; line-height: 15px; padding: 4px 8px">Start of the heap: the first block returned by sbrk (syscall 9).</div>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px; min-width: 0">
+        <div style="display: flex; gap: 6px; font-size: 11.5px"><span style="padding: 2px 8px; background: #10233F; color: #FFFFFF; font-weight: 600">Grid</span><span style="padding: 2px 8px; border: 1px solid #10233F">Defaults</span></div>
+        <div style="display: grid; grid-template-columns: repeat(16, 10px); grid-auto-rows: 10px; gap: 0; width: 160px; border: 1px solid #10233F; background: #DCE5F0; align-self: center">
+          <sc-for list="{{pixelsGrid}}" as="p" hint-placeholder-count="256"><div style="background: {{p}}; box-shadow: inset -1px -1px 0 rgba(16,35,63,0.18)"></div></sc-for>
+        </div>
+        <div style="font-size: 11px; line-height: 15px; color: #4A5B74">16 × 16 units = 256 words (1 KiB) · 0x10010000 – 0x100103ff (.data)</div>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- DEVICES · keyboard focused, custom base error -->
+  <sc-if value="{{dvx.keys}}" hint-placeholder-val="{{false}}">
+    <div style="flex: 1; padding: 10px 14px; display: grid; grid-template-columns: 196px minmax(0, 1fr); gap: 14px; min-height: 0">
+      <div style="display: flex; flex-direction: column; gap: 5px; min-width: 0">
+        <div style="font-size: 12px; font-weight: 700; letter-spacing: .08em">BITMAP DISPLAY</div>
+        <div style="display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); width: 128px; border: 1px solid #10233F">
+          <sc-for list="{{pixels}}" as="p" hint-placeholder-count="256"><div style="height: 8px; background: {{p}}"></div></sc-for>
+        </div>
+        <div style="display: flex; align-items: center; gap: 4px; font-size: 11.5px"><span style="width: 32px">Base</span><span style="flex: 1; padding: 1px 6px; border: 1px solid #10233F; font-family: 'IBM Plex Mono', monospace; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Custom 0x10010000 ▾</span></div>
+        <div style="display: flex; align-items: center; gap: 4px; font-size: 11.5px"><span style="width: 32px"></span><input aria-label="Custom base address" value="0x10010002" style="width: 96px; height: 22px; box-sizing: border-box; border: 2px solid #B91C1C; padding: 0 5px; font: 11.5px 'IBM Plex Mono', monospace; color: #10233F; background: #FFFFFF"><span style="padding: 1px 8px; border: 1px solid #10233F">Set</span></div>
+        <div style="font-size: 11px; line-height: 15px; color: #B91C1C">⚠ 0x10010002 is not word-aligned: the base address must be a multiple of 4.</div>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 5px; min-width: 0">
+        <div style="font-size: 12px; font-weight: 700; letter-spacing: .08em; white-space: nowrap">KEYBOARD &amp; DISPLAY · ffff0000</div>
+        <div style="display: flex; align-items: center; gap: 6px; font-size: 11.5px; white-space: nowrap"><span style="padding: 1px 7px; border: 1px solid #10233F">Copy</span><span style="padding: 1px 7px; border: 1px solid #10233F">Clear display</span><span style="color: #9AABC2">|</span><b style="color: #1F5FD1">Pending keys: 2</b></div>
+        <div style="background: #10233F; color: #E8EEF8; font-family: 'IBM Plex Mono', monospace; font-size: 12px; line-height: 17px; padding: 6px 8px; height: 62px; box-sizing: border-box; overflow: hidden; white-space: pre-wrap">n? 12
+12! = 479001600
+n? 4▍</div>
+        <div style="font-size: 12px; font-weight: 600">Keyboard</div>
+        <div style="border: 2px solid #1F5FD1; background: #F7F9FC; padding: 5px 8px; display: flex; flex-direction: column; gap: 3px">
+          <span style="font-size: 11.5px; line-height: 15px; color: #1F5FD1">Typing goes to the program — press Esc or click elsewhere to stop.</span>
+          <span style="font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; color: #4A5B74">Sent: 1 2 ↵ 4 5 ↵</span>
+        </div>
+        <div style="font-size: 11px; color: #4A5B74; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Last key: Enter (newline) = 10 = 0x0a · “5 ↵” still waiting</div>
+        <div style="display: flex; gap: 6px; flex-wrap: wrap; font-size: 11px"><sc-for list="{{keyChips}}" as="c" hint-placeholder-count="3"><span style="padding: 1px 6px; border: {{c.border}}; color: {{c.fg}}; font-weight: {{c.weight}}">{{c.label}}</span></sc-for></div>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- INSPECTOR -->
+  <sc-if value="{{is.inspector}}" hint-placeholder-val="{{false}}">
+    <div style="flex: 1; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; min-height: 0">
+      <div style="display: flex; align-items: center; gap: 0; font-size: 12px">
+        <sc-for list="{{insModes}}" as="im" hint-placeholder-count="3"><span style="padding: 4px 10px; border: 1px solid #10233F; margin-left: -1px; background: {{im.bg}}; color: {{im.fg}}">{{im.label}}</span></sc-for>
+        <sc-if value="{{insFollow}}" hint-placeholder-val="{{true}}"><label style="margin-left: auto; display: flex; gap: 6px; align-items: center"><input type="checkbox" checked>Follow PC</label></sc-if>
+        <sc-if value="{{insPinned}}" hint-placeholder-val="{{false}}"><label style="margin-left: auto; display: flex; gap: 6px; align-items: center"><input type="checkbox">Follow PC</label></sc-if>
+        <sc-if value="{{insAside.show}}" hint-placeholder-val="{{false}}"><span style="margin-left: auto; color: #4A5B74; font-size: 11.5px; white-space: nowrap">{{insAside.text}}</span></sc-if>
+      </div>
+      <sc-if value="{{insPlay}}" hint-placeholder-val="{{false}}">
+        <div style="display: flex; flex-direction: column; gap: 5px; min-width: 0">
+          <div style="display: flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap">
+            <b style="font-size: 11px; letter-spacing: .08em; color: #C2410C; width: 62px">DECODE</b>
+            <label for="pg-word">Word</label><input id="pg-word" value="0x0c100010" style="width: 104px; height: 24px; box-sizing: border-box; border: 2px solid #1F5FD1; padding: 0 6px; font: 12px 'IBM Plex Mono', monospace; color: #10233F; background: #FFFFFF">
+            <label for="pg-addr">at address</label><input id="pg-addr" value="0x00400034" style="width: 96px; height: 24px; box-sizing: border-box; border: 1px solid #9AABC2; padding: 0 6px; font: 12px 'IBM Plex Mono', monospace; color: #10233F; background: #FFFFFF">
+            <span style="color: #5F7088; font-size: 11px; overflow: hidden; text-overflow: ellipsis">targets use this address</span>
+          </div>
+          <div style="font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; color: #4A5B74; white-space: nowrap">0x0c100010  =  0000 1100 0001 0000 0000 0000 0001 0000</div>
+          <div style="display: flex; align-items: baseline; gap: 8px; font-size: 12px; white-space: nowrap; overflow: hidden"><b style="font-family: 'IBM Plex Mono', monospace; font-size: 13px; color: #1F5FD1">jal 0x00400040</b><span style="color: #4A5B74">J-type · Jump</span><span style="overflow: hidden; text-overflow: ellipsis">Jump and link (call a function)</span></div>
+          <div style="display: grid; grid-template-columns: 6fr 26fr; font-family: 'IBM Plex Mono', monospace; font-size: 11px; text-align: center">
+            <div style="border: 1px solid #10233F; padding: 3px 0; background: #E8EEF8">000011<br><span style="font-family: 'IBM Plex Sans', sans-serif; color: #4A5B74">op jal</span></div>
+            <div style="border: 1px solid #10233F; border-left: 0; padding: 3px 0; background: #FFF1D6">00 0001 0000 0000 0000 0001 0000<br><span style="font-family: 'IBM Plex Sans', sans-serif; color: #9A3412">target · 0x00400040 &gt;&gt; 2 (low 28 bits)</span></div>
+          </div>
+          <div style="border-top: 1px dashed #B7C4D6; margin-top: 3px"></div>
+          <div style="display: flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap">
+            <b style="font-size: 11px; letter-spacing: .08em; color: #C2410C; width: 62px">ASSEMBLE</b>
+            <input aria-label="Assemble one line" value="blt $a0, $t0, main" style="flex: 1; min-width: 0; height: 24px; box-sizing: border-box; border: 1px solid #9AABC2; padding: 0 6px; font: 12px 'IBM Plex Mono', monospace; color: #10233F; background: #FFFFFF">
+            <span style="color: #5F7088; font-size: 11px">main = 0x00400000</span>
+          </div>
+          <div style="font-size: 12px; color: #1F5FD1">Pseudo-instruction: the assembler expands it into 2 real instructions.</div>
+          <sc-for list="{{pgRows}}" as="w" hint-placeholder-count="2">
+            <div style="display: grid; grid-template-columns: 14px 86px 86px minmax(0, 1fr) auto; align-items: center; gap: 4px; font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; line-height: 20px; border-top: 1px dashed #DCE5F0"><span style="color: #4A5B74">▸</span><span style="color: #4A5B74">{{w.addr}}</span><span>{{w.word}}</span><span style="color: #1F5FD1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{w.asm}}</span><span style="font-family: 'IBM Plex Sans', sans-serif; font-size: 11px; padding: 0 6px; border: 1px solid #9AABC2; line-height: 17px">Decode this word above</span></div>
+          </sc-for>
+        </div>
+      </sc-if>
+      <sc-if value="{{insConv}}" hint-placeholder-val="{{false}}">
+        <div style="display: flex; flex-direction: column; gap: 4px; min-width: 0; position: relative">
+          <div style="display: flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap">
+            <label for="cv-val" style="font-weight: 600">Value</label><input id="cv-val" value="0.1" style="width: 150px; height: 24px; box-sizing: border-box; border: 2px solid #1F5FD1; padding: 0 6px; font: 12px 'IBM Plex Mono', monospace; color: #10233F; background: #FFFFFF">
+            <span>read as</span><span style="padding: 2px 8px; border: 1px solid #10233F; background: #FFFFFF">Auto ▾</span>
+            <span style="color: #5F7088; font-size: 11px; overflow: hidden; text-overflow: ellipsis">Auto: a point or e → real number</span>
+          </div>
+          <div style="font-size: 12px; font-weight: 700; margin-top: 2px">IEEE-754 single precision (32 bits) <span style="font-weight: 400; color: #4A5B74; font-size: 11px">· .float, lwc1, add.s · bias 127</span></div>
+          <div style="display: grid; grid-template-columns: 1fr 8fr 23fr; gap: 2px; font-size: 10px; font-weight: 600"><span style="color: #C2410C">s</span><span style="color: #1F5FD1">exponent</span><span style="color: #15803D">fraction</span></div>
+          <div style="display: grid; grid-template-columns: repeat(32, minmax(0, 1fr)); gap: 2px; font-family: 'IBM Plex Mono', monospace; font-size: 11px; text-align: center">
+            <sc-for list="{{cvBits}}" as="b" hint-placeholder-count="32"><span style="line-height: 18px; border: {{b.border}}; background: {{b.bg}}; color: #10233F; font-weight: 600">{{b.v}}</span></sc-for>
+          </div>
+          <div style="display: grid; grid-template-columns: 128px minmax(0, 1fr); font-size: 11.5px; line-height: 16px; margin-top: 2px">
+            <sc-for list="{{cvRows}}" as="r" hint-placeholder-count="5"><span style="color: #4A5B74">{{r.k}}</span><span style="font-family: 'IBM Plex Mono', monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.v}}</span></sc-for>
+          </div>
+          <div style="font-family: 'IBM Plex Mono', monospace; font-size: 11.5px">Stored value, exactly: 0.100000001490116119384765625</div>
+          <div style="font-size: 11.5px; line-height: 15px; color: #B45309">0.1 cannot be stored exactly as a float: the nearest float is 0.100000001490116119384765625 (off by about 1.490e-9). A float keeps about 7 significant digits.</div>
+          <div style="font-size: 12px; font-weight: 700; color: #4A5B74; border-top: 1px dashed #B7C4D6; padding-top: 3px">IEEE-754 double precision (64 bits) · 0x3fb999999999999a <span style="font-weight: 400">· scroll ↓</span></div>
+          <div style="position: absolute; right: 0; top: 90px; background: #10233F; color: #FFFFFF; font-size: 11px; padding: 3px 8px; box-shadow: 3px 3px 0 rgba(16,35,63,0.2); white-space: nowrap">Bit 0 (fraction). Click to flip it.</div>
+        </div>
+      </sc-if>
+      <sc-if value="{{insNormal}}" hint-placeholder-val="{{true}}">
+        <div style="display: flex; flex-direction: column; gap: 8px">
+          <div style="display: flex; align-items: baseline; gap: 10px"><span style="font-family: 'IBM Plex Mono', monospace; font-size: 18px; font-weight: 600; color: {{ins.color}}">{{ins.asm}}</span><span style="font-size: 12px; color: #4A5B74">{{ins.meta}}</span></div>
+          <div style="display: grid; grid-template-columns: 6fr 5fr 5fr 16fr; font-family: 'IBM Plex Mono', monospace; font-size: 11px; text-align: center">
+            <sc-for list="{{ins.fields}}" as="f" hint-placeholder-count="4"><div style="border: 1px solid #10233F; margin-left: -1px; padding: 4px 0; background: {{f.bg}}">{{f.bits}}<br><span style="font-family: 'IBM Plex Sans', sans-serif; color: {{f.sub}}">{{f.name}}</span></div></sc-for>
+          </div>
+          <div style="font-family: 'IBM Plex Mono', monospace; font-size: 12px; padding: 6px 8px; background: #EEF2F8; color: {{ins.effectColor}}">{{ins.effect}}</div>
+          <div style="font-size: 12px; line-height: 18px; color: #2C3E58">{{ins.note}}</div>
+          <div style="display: flex; gap: 12px; font-size: 12px; color: #1F5FD1; font-weight: 600"><span>Go to source</span><span>Show in memory</span><span>Reference: {{ins.mn}}</span><span style="margin-left: auto; color: #4A5B74; font-weight: 400">{{ins.code}}</span></div>
+        </div>
+      </sc-if>
+      <sc-if value="{{insEdge}}" hint-placeholder-val="{{false}}">
+        <div style="display: flex; flex-direction: column; gap: 8px">
+          <div style="display: flex; gap: 6px; align-items: center; font-size: 12px"><label for="dec-word" style="font-weight: 600">Word</label><input id="dec-word" value="0xfc000000" style="width: 140px; height: 26px; border: 2px solid #1F5FD1; padding: 0 6px; font: 13px 'IBM Plex Mono', monospace; color: #10233F; background: #FFFFFF"><span style="color: #4A5B74">hex, decimal or binary · up to 32 bits</span></div>
+          <div style="border: 2px solid #B91C1C; background: #FDECEC; padding: 8px 10px; font-size: 12.5px; line-height: 18px; color: #7F1D1D"><b>Not a MIPS32 instruction.</b> Opcode 111111 is unused, so running it raises a Reserved Instruction exception (RI, ExcCode 10).</div>
+          <div style="display: grid; grid-template-columns: 6fr 26fr; font-family: 'IBM Plex Mono', monospace; font-size: 11px; text-align: center">
+            <div style="border: 2px solid #B91C1C; padding: 4px 0; background: #FDECEC">111111<br><span style="font-family: 'IBM Plex Sans', sans-serif; color: #B91C1C">op ?</span></div>
+            <div style="border: 1px solid #10233F; border-left: 0; padding: 4px 0">00 0000 0000 0000 0000 0000 0000<br><span style="font-family: 'IBM Plex Sans', sans-serif; color: #4A5B74">fields can’t be named without a valid opcode</span></div>
+          </div>
+          <div style="display: grid; grid-template-columns: 110px minmax(0, 1fr) 110px minmax(0, 1fr); font-size: 12px; line-height: 22px">
+            <span style="color: #4A5B74">signed int</span><span style="font-family: 'IBM Plex Mono', monospace">-67,108,864</span><span style="color: #4A5B74">float</span><span style="font-family: 'IBM Plex Mono', monospace">-2.6584559e36</span>
+            <span style="color: #4A5B74">unsigned</span><span style="font-family: 'IBM Plex Mono', monospace">4,227,858,432</span><span style="color: #4A5B74">ASCII</span><span style="font-family: 'IBM Plex Mono', monospace">ü NUL NUL NUL</span>
+          </div>
+          <div style="font-size: 12px; color: #4A5B74">Too long? “0x1fc000000” → “Only 32 bits fit — that’s 33. Did you mean 0xfc000000?”</div>
+        </div>
+      </sc-if>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"tab":{"editor":"enum","options":["machine","pipeline","devices","inspector"],"default":"machine"},"state":{"editor":"enum","options":["normal","running","exception","edge","badjump","halted","ktext","devconfig","devkeys","playground","converter","pipeopts","dropped"],"default":"normal"},"pc":{"editor":"text","default":""},"inst":{"editor":"text","default":""},"lead":{"editor":"text","default":""},"$preview":{"width":560,"height":330}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { tab: props.tab || 'machine' }; }
+  renderVals() {
+    const st = this.props.state || 'normal';
+    const exc = st === 'exception', edge = st === 'edge', running = st === 'running';
+    const cur = this.state.tab;
+    const defs = [['machine', 'Machine'], ['pipeline', 'Pipeline'], ['devices', edge ? 'Devices ▲' : 'Devices'], ['inspector', 'Inspector']];
+    const tabs = defs.map(([id, label]) => ({ label, color: id === cur ? '#10233F' : '#4A5B74', bar: id === cur ? '3px solid #1F5FD1' : '3px solid transparent', pick: () => this.setState({ tab: id }) }));
+    const devX = st === 'devconfig' || st === 'devkeys', pipeX = st === 'pipeopts' || st === 'dropped';
+    const play = st === 'playground', conv = st === 'converter';
+    const is = { machine: cur === 'machine', pipeline: cur === 'pipeline' && !pipeX, devices: cur === 'devices' && !devX, inspector: cur === 'inspector' };
+
+    let strip = { show: false };
+    if (running) strip = { show: true, bg: '#EEF2F8', line: '#9AABC2', fg: '#4A5B74', text: 'Running at max speed — this is a snapshot, refreshed 4× a second (below 60 steps/s it animates every step)' };
+    if (exc) strip = { show: true, bg: '#FDECEC', line: '#B91C1C', fg: '#7F1D1D', text: 'Stopped by an exception · details in CP0 · Back undoes the faulting step' };
+
+    const P = (name, value, kind, arrow) => {
+      const c = { cpu: ['#1F5FD1', '#E8EEF8', '#10233F'], mem: ['#C2410C', '#FFF1D6', '#10233F'], bad: ['#B91C1C', '#FDECEC', '#B91C1C'], off: ['#DCE5F0', '#FFFFFF', '#9AABC2'] }[kind];
+      return { name, value, arrow, border: c[0], bg: c[1], fg: c[2], arrowColor: kind === 'off' ? '#DCE5F0' : '#1F5FD1' };
+    };
+    let path = [P('PC', '…0068', 'cpu', true), P('Instr', '8fa40000', 'cpu', true), P('Regs', '$sp', 'cpu', true), P('ALU', '+0', 'cpu', true), P('Data mem', '→ 2', 'mem', false)];
+    let m = { lead: 'Next:', inst: 'lw $a0, 0($sp)', instColor: '#10233F', leadTail: 'the parts it uses light up', loop: true, alert: false, alertText: '', bus: 'Bus: address 7fffeff4 (stack) → data 2' };
+    const SG = (name, grow, hot, bad) => ({ name, grow, border: bad ? '2px solid #B91C1C' : hot ? '2px solid #C2410C' : '1px solid #9AABC2', bg: bad ? '#FDECEC' : hot ? '#FFF1D6' : '#FFFFFF' });
+    let segs = [SG('.text', 1), SG('.data', 1), SG('heap', 1), SG('free', 2), SG('stack ←', 1, true), SG('MMIO', 1)];
+    if (running) { path = [P('PC', '…004c', 'cpu', true), P('Instr', '28880002', 'cpu', true), P('Regs', '$a0', 'cpu', true), P('ALU', '7 < 2 ?', 'cpu', true), P('Data mem', '—', 'off', false)]; m = Object.assign({}, m, { lead: 'Snapshot:', inst: 'slti $t0, $a0, 2', leadTail: 'no memory access', loop: false, bus: 'Bus: idle' }); segs = [SG('.text', 1, true), SG('.data', 1), SG('heap', 1), SG('free', 2), SG('stack ←', 1), SG('MMIO', 1)]; }
+    if (exc) { path = [P('PC', '…0044', 'cpu', true), P('Instr', 'afbf0004', 'cpu', true), P('Regs', '$sp $ra', 'cpu', true), P('ALU', '+4 = …effa', 'bad', true), P('Data mem', '✕ AdES', 'bad', false)]; m = Object.assign({}, m, { lead: 'Faulted:', inst: 'sw $ra, 4($sp)', instColor: '#B91C1C', leadTail: 'the address check failed before memory', loop: false, alert: true, alertText: 'Store blocked: 0x7fffeffa is not word-aligned. Nothing was written; with no exception handler (.ktext) loaded, the program stopped.', bus: 'Bus: no transfer (blocked)' }); segs = [SG('.text', 1), SG('.data', 1), SG('heap', 1), SG('free', 2), SG('stack ✕', 1, false, true), SG('MMIO', 1)]; }
+    if (edge) { path = [P('PC', '1001 0004', 'bad', true), P('Instr', 'ffffffff', 'bad', true), P('Regs', '—', 'off', true), P('ALU', '—', 'off', true), P('Data mem', '—', 'off', false)]; m = Object.assign({}, m, { lead: 'PC is in', inst: '.data', instColor: '#B91C1C', leadTail: 'the CPU is about to run your data as code', loop: false, alert: true, alertText: 'jr $ra jumped to 0x10010004 — $ra held a data address. Running this word raises a Reserved Instruction exception.', bus: 'Last jump: jr $ra at 0x00401f40 (line 1,288)' }); segs = [SG('.text', 1), SG('.data ← PC', 1, false, true), SG('heap', 1), SG('free', 2), SG('stack', 1), SG('MMIO', 1)]; }
+
+    if (st === 'badjump') { path = [P('PC', '0000 0000', 'bad', true), P('Instr', '— none —', 'bad', true), P('Regs', '—', 'off', true), P('ALU', '—', 'off', true), P('Data mem', '—', 'off', false)]; m = Object.assign({}, m, { lead: 'Stopped:', inst: 'jr $ra', instColor: '#B91C1C', leadTail: 'with $ra = 0', loop: false, alert: true, alertText: 'Fetching from address 0 raised AdEL — it’s below .text. main ended with jr $ra, but nothing called main, so $ra was 0. End with li $v0, 10 / syscall.', bus: 'Last jump: jr $ra at 0x00400090 (line 58)' }); segs = [SG('0 ← PC', 1, false, true), SG('.text', 1), SG('.data', 1), SG('heap', 1), SG('free', 2), SG('stack', 1)]; strip = { show: true, bg: '#FDECEC', line: '#B91C1C', fg: '#7F1D1D', text: 'Stopped · Back (F8) returns to the jr $ra' }; }
+    if (st === 'halted') { path = [P('PC', '…' + (this.props.pc || '00400094').slice(-4), 'off', true), P('Instr', '—', 'off', true), P('Regs', '—', 'off', true), P('ALU', '—', 'off', true), P('Data mem', '—', 'off', false)]; m = Object.assign({}, m, { lead: this.props.lead || 'Stopped after', inst: this.props.inst || 'syscall', leadTail: 'nothing more will be fetched', loop: false, bus: 'Bus: idle · Reset (F12) runs it again' }); segs = [SG('.text', 1), SG('.data', 1), SG('heap', 1), SG('free', 2), SG('stack', 1), SG('MMIO', 1)]; }
+    if (st === 'ktext') { path = [P('PC', '…' + (this.props.pc || '800001ac').slice(-4), 'cpu', true), P('Instr', '42000018', 'cpu', true), P('CP0', 'EPC · EXL', 'mem', true), P('ALU', '—', 'off', true), P('Data mem', '—', 'off', false)]; m = Object.assign({}, m, { lead: 'Next:', inst: 'eret', leadTail: 'jumps to EPC and clears EXL', loop: false, bus: 'Bus: idle' }); segs = [SG('.text', 1), SG('.data', 1), SG('heap', 1), SG('free', 2), SG('stack', 1), SG('.ktext ← PC', 1, true)]; }
+    const stageColor = { IF: ['#E8EEF8', '#10233F'], ID: ['#D5E1F5', '#10233F'], EX: ['#1F5FD1', '#FFFFFF'], MEM: ['#C2410C', '#FFFFFF'], WB: ['#10233F', '#FFFFFF'], '**': ['#FFF1D6', '#9A3412'], 'x': ['#F3F6FA', '#9AABC2'], '': ['transparent', '#10233F'] };
+    const row = (asm, start, seq, o) => {
+      o = o || {};
+      const cells = [];
+      for (let c = 0; c < 10; c++) { const i = c - start; const t = i >= 0 && i < seq.length ? seq[i] : ''; const [bg, fg] = stageColor[t]; cells.push({ t: t === 'x' ? '×' : t, bg, fg }); }
+      return { asm, cells, weight: o.bold ? 700 : 400, color: o.dim ? '#9AABC2' : '#10233F' };
+    };
+    let pipe = [
+      row('li $v0,1', 0, ['IF', 'ID', 'EX', 'MEM', 'WB']),
+      row('addi $sp,$sp,8', 1, ['IF', 'ID', 'EX', 'MEM', 'WB']),
+      row('jr $ra', 2, ['IF', 'ID', 'EX', 'MEM', 'WB']),
+      row('(squashed)', 3, ['x'], { dim: true }),
+      row('lw $a0,0($sp)', 4, ['IF', 'ID', 'EX', 'MEM', 'WB'], { bold: true }),
+      row('lw $ra,4($sp)', 5, ['IF', 'ID', 'EX', 'MEM', 'WB']),
+    ];
+    let cycles = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'];
+    // Same labels and colours as the app's Pipeline stats (panels/pipeline/details.rs); CPI is the steady CPI there.
+    const PS = (k, v, color) => ({ k, v, color: color || '#10233F' });
+    let pl = { range: 'cycles 1–10', delay: 'off', hazard: 'jr $ra → 1 flush. Next, mul gets $a0 by forwarding — no stall.', stats: [PS('Instructions', '52'), PS('Cycles', '70'), PS('CPI', '1.27', '#B45309'), PS('Stalls', '5', '#B45309'), PS('Flushed', '9', '#B91C1C'), PS('Forwarded', '14', '#1F5FD1')], foot: 'CPI leaves out the 4 fill cycles: (70 - 4) / 52 = 1.27 · with them 1.35' };
+    if (edge) {
+      cycles = ['…391', '', '', '', '', '', '', '', '', '…400'];
+      pipe = [
+        row('lw $t0,0($a0)', 0, ['IF', 'ID', 'EX', 'MEM', 'WB']),
+        row('lw $t1,0($t0)', 1, ['IF', 'ID', '**', 'EX', 'MEM']),
+        row('beq $t1,$zero,merge_sorted_halves_into_buffer_loop_end', 2, ['IF', 'ID', '**', '**']),
+        row('addiu $a0,$a0,4  (delay slot)', 3, ['IF', '**', '**'], { bold: true }),
+        row('(squashed)', 6, ['x'], { dim: true }),
+        row('j merge_sorted_halves_into_buffer_loop', 7, ['IF', 'ID', 'EX']),
+      ];
+      pl = { range: 'cycles …391–…400', delay: 'ON', hazard: 'Load-use: lw $t1 waits 1 cycle for $t0; beq (in ID) waits 2 more for $t1. Long names end in …', stats: [PS('Instructions', '4096'), PS('Cycles', '5920'), PS('CPI', '1.44', '#B45309'), PS('Stalls', '1394', '#B45309'), PS('Flushed', '426', '#B91C1C'), PS('Forwarded', '2731', '#1F5FD1')], foot: 'Only the newest 4096 instructions are replayed: #0-#1044479 dropped · scrolled to the PC' };
+    }
+
+    const pixels = [];
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+      const d = Math.hypot(x - 7.5, y - 7.5);
+      if (edge) { pixels.push(y < 6 ? ['#75636552', '#C2410C', '#10233F', '#9AABC2'][(x * 7 + y * 3) % 4].slice(0, 7) : '#000000'); continue; }
+      pixels.push(d < 3.5 ? '#C2410C' : d < 5.5 ? '#F59E0B' : y > 12 ? '#15803D' : '#DCE5F0');
+    }
+    const CH = (label, kind) => ({ label, border: kind === 'ok' ? '2px solid #15803D' : kind === 'bad' ? '2px solid #B91C1C' : kind === 'link' ? '0' : '1px solid #9AABC2', fg: kind === 'ok' ? '#166534' : kind === 'bad' ? '#B91C1C' : kind === 'link' ? '#1F5FD1' : '#10233F', weight: kind === 'ok' || kind === 'bad' ? 600 : 400 });
+    let dv = { frame: '1px solid #10233F', note: 'base 0x10010000 ▾\nunit 16×16 · display 256×256 ▾\nhover a pixel: (5,3) · 0x100100d4 · #F59E0B', noteColor: '#4A5B74', screen: '> hello mips_', chips: [CH('RX ready', 'ok'), CH('RX IE off'), CH('TX ready'), CH('2 keys queued'), CH('Clear display', 'link')] };
+    if (edge) dv = { frame: '2px solid #B91C1C', note: '⚠ base 0x10010000 is also where\nyour .data lives — the noise on top\nis your strings drawn as pixels.\nMove it to 0x10040000 (heap) ▾', noteColor: '#B91C1C', screen: 'The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog again, and long output wraps here instead of running off the edge…', chips: [CH('RX overrun · 3 keys lost', 'bad'), CH('RX IE on'), CH('TX busy'), CH('16 / 16 queued')] };
+
+    const IF_ = (bits, name, o) => ({ bits, name, bg: o === 'hot' ? '#FFF1D6' : o === 'op' ? '#E8EEF8' : o === 'bad' ? '#FDECEC' : '#FFFFFF', sub: o === 'bad' ? '#B91C1C' : '#4A5B74' });
+    let ins = { mn: 'lw', asm: 'lw $a0, 0($sp)', color: '#1F5FD1', meta: '0x00400068 · fact+40 · I-type · Load', fields: [IF_('100011', 'op lw', 'op'), IF_('11101', 'rs $sp'), IF_('00100', 'rt $a0'), IF_('0000 0000 0000 0000', 'offset 0', 'hot')], effect: '$a0 ← memory[$sp + 0] = memory[0x7fffeff4] = 2', effectColor: '#10233F', note: 'Load word: reads 4 bytes at an aligned address. Address must be a multiple of 4, or the CPU raises AdEL.', code: 'machine code 0x8fa40000' };
+    if (running) ins = { mn: 'slti', asm: 'slti $t0, $a0, 2', color: '#1F5FD1', meta: '0x0040004c · fact+12 · I-type · snapshot', fields: [IF_('001010', 'op slti', 'op'), IF_('00100', 'rs $a0'), IF_('01000', 'rt $t0'), IF_('0000 0000 0000 0010', 'imm 2', 'hot')], effect: '$t0 ← ($a0 < 2) ? 1 : 0', effectColor: '#10233F', note: 'Following the PC while running at max speed shows a snapshot 4× a second.', code: 'machine code 0x28880002' };
+    if (exc) ins = { mn: 'sw', asm: 'sw $ra, 4($sp)', color: '#B91C1C', meta: '0x00400044 · fact+4 · I-type · Store · faulted', fields: [IF_('101011', 'op sw', 'op'), IF_('11101', 'rs $sp'), IF_('11111', 'rt $ra'), IF_('0000 0000 0000 0100', 'offset 4', 'bad')], effect: 'memory[0x7fffeff6 + 4] = memory[0x7fffeffa] ✕ not a multiple of 4', effectColor: '#B91C1C', note: 'Store word needs an aligned address, so the CPU raised AdES (ExcCode 5) and wrote nothing.', code: 'machine code 0xafbf0004' };
+    // Halted / bad jump / handler: the PC is not at the lw, so the card is pinned (Follow PC off) instead of claiming to follow it.
+    const pinPc = st === 'halted' ? (this.props.pc || '00400094') : st === 'badjump' ? '00000000' : st === 'ktext' ? (this.props.pc || '800001ac') : '';
+    const pinned = pinPc !== '';
+    if (pinned) ins = Object.assign({}, ins, { meta: '0x00400068 · fact+40 · I-type · Load · pinned', effect: '$a0 ← memory[$sp + 0]', note: 'Follow PC is off, so this keeps showing the lw you picked. The PC is at 0x' + pinPc + ': tick Follow PC to inspect that instead.' });
+    const insModes = [['Instruction', !edge && !play && !conv], ['Decoder playground', edge || play], ['Number converter', conv]].map(([label, on]) => ({ label, bg: on ? '#10233F' : '#FFFFFF', fg: on ? '#FFFFFF' : '#10233F' }));
+
+    // ---- Devices: settings (base preset menu open) / keyboard focused (real labels from panels/bitmap + keyboard)
+    const dvx = { cfg: cur === 'devices' && st === 'devconfig', keys: cur === 'devices' && st === 'devkeys' };
+    const PR = (label, on, hot) => ({ label, mark: on ? '✓' : ' ', font: label.startsWith('0x') ? "'IBM Plex Mono', monospace" : "'IBM Plex Sans', sans-serif", bg: hot ? '#1F5FD1' : on ? '#E8EEF8' : '#FFFFFF', fg: hot ? '#FFFFFF' : '#10233F' });
+    const presets = [PR('0x10010000 (static data)', true), PR('0x10008000 ($gp)'), PR('0x10040000 (heap)', false, true), PR('0xffff0000 (MMIO)'), PR('Custom address…')];
+    const pixelsGrid = pixels.slice();
+    const keyChips = [CH('RX ready', 'ok'), CH('RX IE off'), CH('TX ready')];
+
+    // ---- Inspector: decoder playground + number converter (panels/inspector/playground.rs, converter.rs)
+    const pgRows = [{ addr: '0x00400000', word: '0x0088082a', asm: 'slt $at, $a0, $t0' }, { addr: '0x00400004', word: '0x1420fffe', asm: 'bne $at, $zero, main' }];
+    const f32bits = (0x3dcccccd >>> 0).toString(2).padStart(32, '0');
+    const cvBits = f32bits.split('').map((v, i) => {
+      const bit = 31 - i;
+      const f = bit === 31 ? ['#FFF1D6', '#C2410C'] : bit >= 23 ? ['#E8EEF8', '#1F5FD1'] : ['#ECFDF3', '#15803D'];
+      return bit === 0 ? { v, bg: '#BDEBCB', border: '2px solid #10233F' } : { v, bg: f[0], border: '1px solid ' + f[1] };
+    });
+    const cvRows = [
+      ['Sign', '0: positive'],
+      ['Exponent', '01111011 = 123 → 123 - 127 = -4'],
+      ['Fraction (mantissa)', '0x4ccccd → 1 + 0x4ccccd / 2^23 = 1.600000023841858'],
+      ['Kind', 'normal: the leading 1. is implied (not stored)'],
+      ['Value', '+1.600000023841858 × 2^-4 = 0.10000000149011612'],
+    ].map(([k, v]) => ({ k, v }));
+    const insNormal = !edge && !play && !conv;
+    const insAside = { show: edge || play || conv, text: 'works without a program' };
+
+    // ---- Pipeline: toolbar options (Forwarding, Branches resolve in ID/EX, Rows) and the dropped-trace notice
+    const ST = (k, v, color) => ({ k, v, color: color || '#10233F' });
+    let px = { show: false, fwdBg: '', fwdMark: '', idBg: '', idFg: '', exBg: '', exFg: '', rows: '', rowsBg: '', delay: '', cycles: [], pipe: [], more: false, moreText: '', hazard: '', stats: [], window: '', windowNote: '', dropped: false };
+    if (st === 'pipeopts') {
+      const sq = (start) => Object.assign(row('(squashed)', start, ['x'], { dim: true }), { deco: 'line-through' });
+      px = {
+        show: true, fwdBg: '#FFFFFF', fwdMark: '', idBg: '#FFFFFF', idFg: '#10233F', exBg: '#10233F', exFg: '#FFFFFF', rows: '6', rowsBg: '#FFF1D6', delay: 'Delay slots: off',
+        cycles: ['182', '183', '184', '185', '186', '187', '188', '189', '190', '191'],
+        pipe: [
+          row('lw $a0,0($sp)', 0, ['IF', 'ID', 'EX', 'MEM', 'WB']),
+          row('lw $ra,4($sp)', 1, ['IF', 'ID', 'EX', 'MEM', 'WB']),
+          row('mul $v0,$a0,$v0', 2, ['IF', 'ID', '**', 'EX', 'MEM', 'WB'], { bold: true }),
+          row('addi $sp,$sp,8', 3, ['IF', '**', 'ID', 'EX', 'MEM', 'WB']),
+          row('jr $ra', 5, ['IF', 'ID', 'EX', 'MEM', 'WB']),
+          sq(6), sq(7),
+          row('move $s1,$v0', 8, ['IF', 'ID']),
+        ],
+        more: false, moreText: '',
+        hazard: 'data hazard on $a0: forwarding is off, so mul must read $a0 from the register file in ID, after lw writes it back in WB (cycle 186). Branches in EX: jr $ra squashes the 2 instructions fetched after it.',
+        stats: [ST('Instructions', '96'), ST('Cycles', '194'), ST('CPI', '1.98', '#B45309'), ST('Stalls', '64', '#B45309'), ST('Flushed', '30', '#B91C1C'), ST('Forwarded', '0', '#4A5B74')],
+        // App text verbatim (panels/pipeline/details.rs), including its "1 stalls"; the design note sits apart.
+        window: 'showing 6 instr, cycles 182-194: 1 stalls, 2 flushed',
+        windowNote: 'note: squashed fetches have rows',
+        dropped: false,
+      };
+    }
+    if (st === 'dropped') {
+      px = {
+        show: true, fwdBg: '#10233F', fwdMark: '✓', idBg: '#10233F', idFg: '#FFFFFF', exBg: '#FFFFFF', exFg: '#10233F', rows: '16', rowsBg: '#FFFFFF', delay: 'Delay slots: off',
+        cycles: ['766', '767', '768', '769', '770', '771', '772', '773', '774', '775'],
+        pipe: pipe.map((r) => Object.assign({ deco: r.color === '#9AABC2' ? 'line-through' : 'none' }, r)),
+        more: true, moreText: '10 older rows above (Rows = 16) — scroll up',
+        hazard: 'jr $ra resolves in ID, so only the 1 instruction fetched after it is squashed. mul gets $a0 by forwarding.',
+        stats: [ST('Instructions', '512'), ST('Cycles', '687'), ST('CPI', '1.33', '#B45309'), ST('Stalls', '41', '#B45309'), ST('Flushed', '130', '#B91C1C'), ST('Forwarded', '212', '#1F5FD1')],
+        window: 'showing 16 instr, cycles 754-775: 1 stalls, 4 flushed',
+        windowNote: 'note: Pipeline trace = 512',
+        dropped: true,
+      };
+    }
+    if (px.show) px.pipe = px.pipe.map((r) => Object.assign({ deco: 'none' }, r));
+
+    return { tabs, is, strip: Object.assign({}, strip, { show: !!strip.show && cur !== 'devices' }), ins, path, m, segs, pipe, cycles, pl, pixels, dv, insModes, insNormal, insEdge: edge, insFollow: insNormal && !pinned, insPinned: insNormal && pinned, insAside, insPlay: play, insConv: conv, pgRows, cvBits, cvRows, dvx, presets, pixelsGrid, keyChips, px, popout: cur === 'machine' ? 'Machine stage ⤢' : 'Pop out ⤢' };
+  }
+}
+</script>
+</body>
+</html>

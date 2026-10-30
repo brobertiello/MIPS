@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workbench · Write</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 1440px; height: 900px; box-sizing: border-box; background-color: #F3F6FA; background-image: linear-gradient(#DCE5F0 1px, transparent 1px), linear-gradient(90deg, #DCE5F0 1px, transparent 1px); background-size: 24px 24px; color: #10233F; font-family: 'IBM Plex Sans', system-ui, sans-serif; display: flex; flex-direction: column; overflow: hidden; position: relative">
+
+  <div style="height: 56px; box-sizing: border-box; flex-shrink: 0; display: flex; align-items: center; gap: 14px; padding: 0 20px; background: #FFFFFF; border-bottom: 2px solid #10233F">
+    <span style="font-family: 'IBM Plex Mono', monospace; font-weight: 600; font-size: 17px">MIPS/LAB</span>
+    <div style="display: flex">
+      <span style="padding: 7px 12px; border: 2px solid #10233F; background: #1F5FD1; color: #FFFFFF; font-size: 13px; font-weight: 600">1 Write</span>
+      <a href="WbAssemble.dc.html" style="padding: 7px 12px; border: 2px solid #10233F; border-left: 0; background: #FFFFFF; color: {{stageColor}}; font-size: 13px; font-weight: 600; text-decoration: none">2 Assemble</a>
+      <a href="WbRun.dc.html" style="padding: 7px 12px; border: 2px solid #10233F; border-left: 0; background: #FFFFFF; color: {{stageColor}}; font-size: 13px; font-weight: 600; text-decoration: none">3 Run</a>
+    </div>
+    <div style="width: 2px; height: 30px; background: #10233F"></div>
+    <div style="display: flex; gap: 4px">
+      <sc-for list="{{controls}}" as="c" hint-placeholder-count="6">
+        <button style="height: 36px; padding: 0 10px; border: 2px solid {{c.border}}; background: #FFFFFF; color: {{c.color}}; font: 600 12px 'IBM Plex Sans', sans-serif; cursor: pointer">{{c.label}} <span style="font-family: 'IBM Plex Mono', monospace; font-weight: 400; color: #4A5B74">{{c.key}}</span></button>
+      </sc-for>
+      <button style="height: 36px; padding: 0 14px; border: 2px solid {{asm.border}}; background: {{asm.bg}}; color: {{asm.fg}}; font: 600 12px 'IBM Plex Sans', sans-serif; cursor: pointer">Assemble <span style="font-family: 'IBM Plex Mono', monospace; font-weight: 400">F3</span></button>
+    </div>
+    <span style="font-size: 12px; color: #4A5B74">{{asm.hint}}</span>
+    <div style="margin-left: auto; display: flex; gap: 4px">
+      <button aria-label="Settings" style="width: 36px; height: 36px; border: 2px solid #10233F; background: #FFFFFF; cursor: pointer; display: flex; align-items: center; justify-content: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#10233F" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg></button>
+      <button aria-label="Help and reference" style="width: 36px; height: 36px; border: 2px solid #10233F; background: #FFFFFF; color: #10233F; font: 700 15px 'IBM Plex Sans', sans-serif; cursor: pointer">?</button>
+    </div>
+  </div>
+
+  <div style="flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 480px; gap: 16px; padding: 16px 20px; min-height: 0">
+    <div style="background: #FFFFFF; border: 2px solid #10233F; display: flex; flex-direction: column; min-height: 0; overflow: hidden">
+      <div style="height: 34px; flex-shrink: 0; display: flex; align-items: stretch; border-bottom: 1px solid #10233F; font-size: 12.5px; min-width: 0">
+        <sc-for list="{{fileTabs}}" as="f" hint-placeholder-count="3">
+          <span style="display: flex; align-items: center; gap: 6px; padding: 0 12px; max-width: 190px; border-right: 1px solid #9AABC2; background: {{f.bg}}; box-shadow: {{f.bar}}; font-weight: {{f.weight}}; color: {{f.color}}; white-space: nowrap; min-width: 0"><span style="overflow: hidden; text-overflow: ellipsis">{{f.name}}</span><span style="color: #C2410C">{{f.dot}}</span></span>
+        </sc-for>
+        <span style="display: flex; align-items: center; padding: 0 12px; color: #4A5B74; white-space: nowrap">{{moreTabs}}</span>
+        <span style="margin-left: auto; display: flex; align-items: center; padding: 0 14px; color: #4A5B74; font-size: 12px; white-space: nowrap">{{saveNote}}</span>
+      </div>
+      <sc-if value="{{find.show}}" hint-placeholder-val="{{true}}">
+        <div style="height: 36px; flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px dashed #B7C4D6; background: #EEF2F8; font-size: 12px">
+          <label for="find-box" style="font-weight: 600">Find</label>
+          <input id="find-box" value="{{find.q}}" style="width: 150px; height: 24px; border: 2px solid {{find.border}}; padding: 0 6px; font: 12px 'IBM Plex Mono', monospace; color: #10233F; background: #FFFFFF">
+          <span style="color: {{find.countColor}}; white-space: nowrap">{{find.count}}</span>
+          <span style="padding: 1px 6px; border: 1px solid #9AABC2">Aa</span><span style="padding: 1px 6px; border: 1px solid {{find.reBorder}}; background: {{find.reBg}}">.*</span>
+          <label for="replace-box" style="font-weight: 600; margin-left: 10px">Replace</label>
+          <input id="replace-box" placeholder="with…" style="width: 130px; height: 24px; border: 1px solid #9AABC2; padding: 0 6px; font: 12px 'IBM Plex Mono', monospace; color: #10233F; background: #FFFFFF">
+          <span style="color: #1F5FD1">Replace · All</span>
+          <span style="margin-left: auto; color: #4A5B74; white-space: nowrap">{{find.tip}}</span>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{gt.show}}" hint-placeholder-val="{{false}}">
+        <div style="height: 36px; flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px dashed #B7C4D6; background: #EEF2F8; font-size: 12px; white-space: nowrap; min-width: 0">
+          <label for="goto-box" style="font-weight: 600">Go to line</label>
+          <input id="goto-box" value="120" placeholder="1-54" style="width: 70px; height: 24px; box-sizing: border-box; border: 2px solid #1F5FD1; padding: 0 6px; font: 12px 'IBM Plex Mono', monospace; color: #10233F; background: #FFFFFF">
+          <span style="padding: 1px 8px; border: 1px solid #10233F; font-weight: 600">Go</span>
+          <span style="color: #4A5B74">The file has 54 lines.</span>
+          <span style="flex-shrink: 0; padding: 0 6px; border: 1px dashed #C2410C; color: #C2410C; font-family: 'IBM Plex Sans', sans-serif; font-size: 10.5px; font-weight: 600; letter-spacing: .04em; line-height: 16px">PROPOSED</span><span style="color: #9A3412">120 is past the end — Go jumps to line 54</span>
+          <span style="color: #4A5B74">✖</span>
+          <span style="margin-left: auto; color: #5F7088; overflow: hidden; text-overflow: ellipsis; min-width: 0">“0” → Line numbers start at 1.</span>
+        </div>
+      </sc-if>
+      <sc-if value="{{notice.show}}" hint-placeholder-val="{{false}}">
+        <div style="flex-shrink: 0; display: flex; align-items: center; gap: 10px; padding: 7px 12px; background: {{notice.bg}}; border-bottom: 1px solid {{notice.line}}; font-size: 12.5px; line-height: 18px; color: {{notice.fg}}">
+          <span style="width: 18px; height: 18px; flex-shrink: 0; background: {{notice.line}}; color: #FFFFFF; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center">{{notice.icon}}</span>
+          <span style="flex: 1; min-width: 0">{{notice.text}}</span>
+          <sc-if value="{{notice.tag}}" hint-placeholder-val="{{false}}"><span style="flex-shrink: 0; padding: 0 6px; border: 1px dashed #C2410C; color: #C2410C; font-family: 'IBM Plex Sans', sans-serif; font-size: 10.5px; font-weight: 600; letter-spacing: .04em; line-height: 16px">PROPOSED</span></sc-if>
+          <sc-for list="{{notice.actions}}" as="a" hint-placeholder-count="1"><span style="flex-shrink: 0; padding: 3px 10px; border: 1px solid {{notice.line}}; background: #FFFFFF; font-weight: 600; white-space: nowrap">{{a}}</span></sc-for>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{body.code}}" hint-placeholder-val="{{true}}">
+        <div style="flex: 1; padding: 4px 0; font-family: 'IBM Plex Mono', monospace; font-size: 13px; line-height: 21px; overflow: hidden; position: relative; opacity: {{codeOpacity}}">
+          <sc-for list="{{lines}}" as="ln" hint-placeholder-count="32">
+            <sc-if value="{{ln.isLine}}" hint-placeholder-val="{{true}}">
+              <div style="display: flex; align-items: center; background: {{ln.bg}}; min-width: 0; padding-right: 22px">
+                <span style="width: 18px; flex-shrink: 0; text-align: center; color: {{ln.markColor}}; font-size: {{ln.markSize}}">{{ln.mark}}</span>
+                <span style="width: {{numW}}; flex-shrink: 0; text-align: right; padding-right: 14px; color: #5F7088">{{ln.n}}</span>
+                <span style="width: 78px; flex-shrink: 0; color: #C2410C; font-weight: 600; white-space: nowrap; overflow: visible">{{ln.label}}</span>
+                <span style="width: 62px; flex-shrink: 0; color: {{ln.mnColor}}; font-weight: 600"><span style="background: {{ln.mnBg}}; outline: {{ln.mnLine}}">{{ln.mn}}</span></span>
+                <span style="width: 260px; flex-shrink: 0; text-decoration: {{ln.deco}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 8px">{{ln.ops}}</span>
+                <span style="flex: 1; min-width: 0; color: #5F7088; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{ln.comment}}</span>
+                <span style="width: 14px; flex-shrink: 0; color: #9AABC2; text-align: right">{{ln.more}}</span>
+              </div>
+            </sc-if>
+            <sc-if value="{{ln.isFold}}" hint-placeholder-val="{{false}}">
+              <div style="display: flex; align-items: center; background: #F3F6FA; border-top: 1px dashed #B7C4D6; border-bottom: 1px dashed #B7C4D6; font-family: 'IBM Plex Sans', sans-serif; font-size: 12px; color: #4A5B74"><span style="width: 18px; text-align: center">▸</span><span style="width: {{numW}}; text-align: right; padding-right: 14px; font-family: 'IBM Plex Mono', monospace">{{ln.n}}</span><span>{{ln.comment}}</span></div>
+            </sc-if>
+          </sc-for>
+          <sc-if value="{{scrollMarks}}" hint-placeholder-val="{{false}}">
+            <div style="position: absolute; right: 0; top: 0; bottom: 0; width: 14px; background: #F3F6FA; border-left: 1px solid #DCE5F0">
+              <div style="position: absolute; left: 2px; right: 2px; top: 63%; height: 3%; background: #9AABC2"></div>
+              <sc-for list="{{ticks}}" as="t" hint-placeholder-count="12"><span style="position: absolute; left: 3px; right: 3px; height: 3px; top: {{t.top}}; background: {{t.color}}"></span></sc-for>
+            </div>
+          </sc-if>
+          <sc-if value="{{tip.show}}" hint-placeholder-val="{{false}}">
+            <div role="tooltip" style="position: absolute; left: 118px; top: 330px; width: 456px; box-sizing: border-box; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 6px 6px 0 rgba(16,35,63,0.2); padding: 10px 12px; font-family: 'IBM Plex Sans', sans-serif; font-size: 12.5px; line-height: 18px; color: #10233F; display: flex; flex-direction: column; gap: 6px">
+              <div><b style="font-family: 'IBM Plex Mono', monospace; font-size: 14px">lw</b> <span style="color: #2C3E58">— Load word</span></div>
+              <div style="font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; background: #EEF2F8; padding: 3px 8px">lw $rt, offset($rs)</div>
+              <div style="font-size: 11.5px; color: #5F7088">Load · I-type</div>
+              <div>Loads a 32-bit word from memory at address $rs + offset into $rt. This is the most common load: integers, pointers and array elements.</div>
+              <div style="font-family: 'IBM Plex Mono', monospace; font-size: 12px"><span style="background: #EEF2F8; padding: 2px 8px">{rt} = MEM32[{rs} + {imm}]</span></div>
+              <div style="display: flex; align-items: center; gap: 8px; font-size: 12px; white-space: nowrap"><span style="color: #4A5B74">on this line</span><span style="font-family: 'IBM Plex Mono', monospace; background: #FFF1D6; color: #9A3412; padding: 2px 8px; font-weight: 600">$a0 = MEM32[$sp + 0]</span><span style="flex-shrink: 0; padding: 0 6px; border: 1px dashed #C2410C; color: #C2410C; font-family: 'IBM Plex Sans', sans-serif; font-size: 10.5px; font-weight: 600; letter-spacing: .04em; line-height: 16px">PROPOSED</span></div>
+              <div style="color: #2C3E58">The address must be a multiple of 4, otherwise an Address Error on load (AdEL) occurs and BadVAddr shows the faulting address. Addresses below 0x00400000 are reserved and also raise AdEL (a classic sign of a null pointer). lw $t0, ($t1) means offset 0; lw $t0, label and lw $t0, label($t1) are pseudo-instructions that use $at.</div>
+              <div style="display: flex; align-items: center; gap: 8px; border-top: 1px dashed #B7C4D6; padding-top: 6px; font-size: 11.5px; color: #4A5B74"><span><b style="color: #10233F">F1</b> opens lw in the Reference</span><span>·</span><span><b style="color: #10233F">Ctrl+click</b> a label jumps to it</span><span style="margin-left: auto"></span><span style="flex-shrink: 0; padding: 0 6px; border: 1px dashed #C2410C; color: #C2410C; font-family: 'IBM Plex Sans', sans-serif; font-size: 10.5px; font-weight: 600; letter-spacing: .04em; line-height: 16px">PROPOSED</span></div>
+            </div>
+            <div style="position: absolute; left: 134px; top: 664px"><svg width="14" height="20" viewBox="0 0 14 20" aria-hidden="true"><path d="M1 1 L1 16 L5 12.5 L8 19 L10.5 18 L7.5 11.5 L12.5 11.5 Z" fill="#FFFFFF" stroke="#10233F" stroke-width="1.5" stroke-linejoin="round"></path></svg></div>
+          </sc-if>
+          <sc-if value="{{gtip.show}}" hint-placeholder-val="{{false}}">
+            <div style="position: absolute; left: 12px; top: 515px"><svg width="14" height="20" viewBox="0 0 14 20" aria-hidden="true"><path d="M1 1 L1 16 L5 12.5 L8 19 L10.5 18 L7.5 11.5 L12.5 11.5 Z" fill="#FFFFFF" stroke="#10233F" stroke-width="1.5" stroke-linejoin="round"></path></svg></div>
+            <div role="tooltip" style="position: absolute; left: 34px; top: 534px; width: 380px; box-sizing: border-box; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 6px 6px 0 rgba(16,35,63,0.2); padding: 8px 10px; font-family: 'IBM Plex Sans', sans-serif; font-size: 12.5px; line-height: 18px; display: flex; flex-direction: column; gap: 3px">
+              <b>Line 35</b>
+              <span style="color: #4A5B74">Click to toggle a breakpoint (breakpoints need an assembled program: press F3).</span>
+            </div>
+          </sc-if>
+          <sc-if value="{{msgs.show}}" hint-placeholder-val="{{false}}">
+            <div style="position: absolute; right: 22px; bottom: 10px; width: 590px; box-sizing: border-box; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.25); font-family: 'IBM Plex Sans', sans-serif; display: flex; flex-direction: column">
+              <div style="display: flex; align-items: center; gap: 8px; padding: 7px 12px; border-bottom: 1px solid #10233F; font-size: 12px"><b style="letter-spacing: .08em">MESSAGES</b><span style="color: #4A5B74">files opened this session</span><span style="margin-left: auto"></span><span style="flex-shrink: 0; padding: 0 6px; border: 1px dashed #C2410C; color: #C2410C; font-family: 'IBM Plex Sans', sans-serif; font-size: 10.5px; font-weight: 600; letter-spacing: .04em; line-height: 16px">PROPOSED</span><span style="color: #4A5B74">✖</span></div>
+              <sc-for list="{{msgs.items}}" as="mi" hint-placeholder-count="6">
+                <div style="display: grid; grid-template-columns: 22px minmax(0, 1fr); padding: 5px 12px; border-top: 1px dashed #DCE5F0; font-size: 12px; line-height: 17px; background: {{mi.bg}}">
+                  <span style="color: {{mi.color}}; font-weight: 700">{{mi.icon}}</span>
+                  <span style="min-width: 0"><span style="color: #10233F">{{mi.text}}</span><sc-if value="{{mi.hasCode}}" hint-placeholder-val="{{false}}"><span style="display: block; margin-top: 3px; font-family: 'IBM Plex Mono', monospace; font-size: 12px; background: #F3F6FA; padding: 2px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{mi.code}}</span></sc-if></span>
+                </div>
+              </sc-for>
+            </div>
+          </sc-if>
+          <sc-if value="{{errPop}}" hint-placeholder-val="{{true}}">
+            <div style="position: absolute; left: 260px; top: 342px; width: 360px; background: #FFFFFF; border: 2px solid #B91C1C; box-shadow: 4px 4px 0 rgba(16,35,63,0.15); padding: 8px 10px; font-family: 'IBM Plex Sans', sans-serif; font-size: 12.5px; line-height: 18px">
+              <b style="color: #B91C1C">Unknown label “fac”</b> — did you mean <b style="font-family: 'IBM Plex Mono', monospace">fact</b> (line 30)?
+              <div style="margin-top: 6px; display: flex; gap: 6px"><span style="padding: 2px 8px; background: #10233F; color: #FFFFFF">Change to fact</span><span style="padding: 2px 8px; border: 1px solid #9AABC2">Show in Problems</span></div>
+            </div>
+          </sc-if>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{body.empty}}" hint-placeholder-val="{{false}}">
+        <div style="flex: 1; display: flex; flex-direction: column; min-height: 0">
+          <div style="display: flex; align-items: center; font-family: 'IBM Plex Mono', monospace; font-size: 13px; line-height: 21px; padding-top: 4px"><span style="width: 18px"></span><span style="width: 32px; text-align: right; padding-right: 14px; color: #5F7088">1</span><span style="color: #9AABC2">▍# Type MIPS here, or pick a starting point below</span></div>
+          <div style="flex: 1; display: flex; align-items: center; justify-content: center">
+            <div style="width: 600px; display: flex; flex-direction: column; gap: 14px">
+              <div style="font-size: 22px; font-weight: 700">Start a program</div>
+              <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px">
+                <sc-for list="{{starts}}" as="s" hint-placeholder-count="3">
+                  <div style="border: 2px solid #10233F; padding: 12px; display: flex; flex-direction: column; gap: 4px; background: {{s.bg}}"><b style="font-size: 14px; color: {{s.fg}}">{{s.title}}</b><span style="font-size: 12px; color: {{s.sub}}">{{s.desc}}</span></div>
+                </sc-for>
+              </div>
+              <div style="font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: #4A5B74; margin-top: 6px">RECENT FILES</div>
+              <div style="display: flex; flex-direction: column">
+                <sc-for list="{{recent}}" as="r" hint-placeholder-count="4">
+                  <div style="display: grid; grid-template-columns: minmax(0, 1fr) 160px; padding: 7px 0; border-top: 1px dashed #B7C4D6; font-size: 13px; opacity: {{r.opacity}}"><span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis"><b>{{r.name}}</b> <span style="color: #4A5B74; font-size: 12px">{{r.path}}</span></span><span style="text-align: right; font-size: 12px; color: {{r.metaColor}}">{{r.meta}}</span></div>
+                </sc-for>
+              </div>
+              <div style="font-size: 12px; color: #4A5B74">You can also drop a .asm or .s file anywhere in this window.</div>
+            </div>
+          </div>
+        </div>
+      </sc-if>
+
+      <div style="height: 28px; flex-shrink: 0; display: flex; align-items: center; gap: 18px; padding: 0 14px; border-top: 1px solid #10233F; font-size: 12px; color: #4A5B74; white-space: nowrap">
+        <sc-for list="{{footer}}" as="f" hint-placeholder-count="4"><span>{{f}}</span></sc-for>
+        <span style="margin-left: auto; color: #B91C1C; font-weight: 600">{{errCount}}</span><span style="color: #B45309; font-weight: 600">{{warnCount}}</span>
+      </div>
+    </div>
+
+    <sc-if value="{{dw.normal}}" hint-placeholder-val="{{true}}"><dc-import name="DockWrite" hint-size="480px,778px"></dc-import></sc-if>
+    <sc-if value="{{dw.empty}}" hint-placeholder-val="{{false}}"><dc-import name="DockWrite" state="empty" hint-size="480px,778px"></dc-import></sc-if>
+    <sc-if value="{{dw.edge}}" hint-placeholder-val="{{false}}"><dc-import name="DockWrite" state="edge" tab="problems" hint-size="480px,778px"></dc-import></sc-if>
+    <sc-if value="{{dw.outline}}" hint-placeholder-val="{{false}}"><dc-import name="DockWrite" tab="outline" hint-size="480px,778px"></dc-import></sc-if>
+  </div>
+
+  <div style="height: 34px; flex-shrink: 0; display: flex; align-items: center; gap: 22px; padding: 0 20px; background: #10233F; color: #E8EEF8; font-size: 12px; font-family: 'IBM Plex Mono', monospace">
+    <sc-for list="{{status}}" as="s" hint-placeholder-count="3"><span style="white-space: nowrap">{{s}}</span></sc-for><span style="margin-left: auto; white-space: nowrap">{{statusRight}}</span>
+  </div>
+
+  <sc-if value="{{modal}}" hint-placeholder-val="{{false}}">
+    <div style="position: absolute; inset: 0; background: rgba(16,35,63,0.35); display: flex; align-items: center; justify-content: center">
+      <div role="dialog" aria-label="Unsaved changes" style="width: 480px; background: #FFFFFF; border: 2px solid #10233F; box-shadow: 8px 8px 0 rgba(16,35,63,0.25); display: flex; flex-direction: column">
+        <div style="padding: 14px 18px; border-bottom: 1px solid #10233F; font-size: 16px; font-weight: 700">Save changes to fact.asm?</div>
+        <div style="padding: 14px 18px; font-size: 13.5px; line-height: 20px; color: #2C3E58; display: flex; flex-direction: column; gap: 10px">
+          <span>You’re opening <b style="color: #10233F">lab2.asm</b>. fact.asm has 6 unsaved edits since 10:38.</span>
+          <span style="font-size: 12.5px; color: #4A5B74">If you don’t save, the edits are gone. Cancel (Esc) keeps fact.asm open.</span>
+        </div>
+        <div style="padding: 12px 18px; border-top: 1px dashed #B7C4D6; display: flex; gap: 8px; justify-content: flex-end">
+          <span style="padding: 8px 14px; border: 1px solid #9AABC2; font-size: 13px">Cancel</span>
+          <span style="padding: 8px 14px; border: 2px solid #10233F; font-size: 13px; font-weight: 600">Don’t save</span>
+          <span style="padding: 8px 14px; background: #1F5FD1; color: #FFFFFF; font-size: 13px; font-weight: 600">Save &amp; open</span>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"enum","options":["editing","empty","unsaved","large","hover","navigate","encoding"],"default":"editing"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const st = this.props.state || 'editing';
+    const empty = st === 'empty', large = st === 'large';
+    const L = (n, label, mn, ops, comment, o) => {
+      o = o || {};
+      const kind = o.err ? 'err' : o.warn ? 'warn' : o.cur ? 'cur' : '';
+      return {
+        isLine: true, isFold: false, n, label, mn, ops, comment, more: o.more ? '→' : '',
+        mnColor: mn.startsWith('.') ? '#4A5B74' : '#1F5FD1',
+        deco: o.err ? 'underline wavy #B91C1C' : o.warn ? 'underline wavy #B45309' : 'none',
+        mark: o.bp || o.bpHover ? '●' : kind === 'err' ? '✕' : kind === 'warn' ? '▲' : '',
+        markColor: o.bp ? '#B91C1C' : o.bpHover ? '#E8A9A9' : kind === 'err' ? '#B91C1C' : '#B45309',
+        markSize: o.bp || o.bpHover ? '15px' : '11px', mnBg: o.mnBg || 'transparent', mnLine: o.mnBg ? '1px solid #1F5FD1' : 'none',
+        bg: kind === 'cur' ? '#FFF1D6' : kind === 'err' ? '#FDECEC' : 'transparent',
+      };
+    };
+    const FOLD = (n, text) => ({ isLine: false, isFold: true, n, comment: text });
+    const small = [
+      L(9, '', '', '', ''), L(10, '', '.text', '', ''), L(11, '', '.globl', 'main', ''),
+      L(12, 'main:', 'la', '$a0, s_title', '# print the title'), L(13, '', 'li', '$v0, 4', ''), L(14, '', 'syscall', '', ''),
+      L(15, 'ask:', 'li', '$v0, 5', '# read_int → $v0'), L(16, '', 'syscall', '', ''), L(17, '', 'move', '$s0, $v0', '# n'),
+      L(18, '', 'slti', '$t1, $s0, 13', '# 13! overflows'), L(19, '', 'beq', '$t1, $zero, too_big', ''),
+      L(20, '', 'move', '$a0, $s0', '# print n'), L(21, '', 'li', '$v0, 1', ''), L(22, '', 'syscall', '', ''),
+      L(23, '', 'move', '$a0, $s0', '# argument'), L(24, '', 'jal', 'fac', '# v0 = fact(n)', { err: true }),
+      L(25, '', 'move', '$s1, $v0', ''), L(26, '', 'j', 'print', ''), L(27, '', '', '', ''),
+      L(28, '', '', '', '# int fact(int n)'), L(29, '', '', '', '#   returns n! in $v0'),
+      L(30, 'fact:', 'addi', '$sp, $sp, -8', '# push frame'), L(31, '', 'sw', '$ra, 4($sp)', ''), L(32, '', 'sw', '$a0, 0($sp)', ''),
+      L(33, '', 'slti', '$t0, $a0, 2', '# n < 2 ?'), L(34, '', 'beq', '$t0, $zero, recurse', '', { warn: true }),
+      L(35, '', 'li', '$v0, 1', '# base case'), L(36, '', 'addi', '$sp, $sp, 8', ''), L(37, '', 'jr', '$ra', ''),
+      L(38, 'recurse:', 'addi', '$a0, $a0, -1', ''), L(39, '', 'jal', 'fact', '# fact(n-1)'),
+      L(40, '', 'lw', '$a0, 0($sp)▏', '# restore n', { cur: true }),
+    ];
+    const big = [
+      L('1,184', '', '', '', '# ─────────────────────────────────────────────────────────────────────────────────────────────────', { more: true }),
+      L('1,185', 'msort:', 'addiu', '$sp, $sp, -16', '# msort(lo = $a0, hi = $a1) — sorts input_array_of_unsorted_student_scores_for_lab7[lo..hi] in place', { more: true }),
+      L('1,186', '', 'lw', '$t0, 0($sp', '', { err: true }),
+      L('1,187', '', 'sw', '$ra, 12($sp)', ''),
+      L('1,188', '', 'sw', '$a0, 8($sp)', ''),
+      L('1,189', '', 'bge', '$a0, $a1, msort_done', '# one element is already sorted'),
+      FOLD('1,190', '8 lines folded · compute mid = (lo + hi) / 2'),
+      L('1,198', '', 'jal', 'msort', '# left half'),
+      L('1,199', 'merge_sorted_halves_into_buffer:', '', '', ''),
+      L('1,200', '', 'addiu', '$sp, $sp, -32', ''),
+      L('1,201', '', 'lwz', '$t1, 4($a0)', '# PowerPC habit', { err: true }),
+      L('1,202', '', '', 'print_int($t0, $t1, $t2)', '# macro from macros.asm', { err: true }),
+      L('1,203', '', 'lw', '$t0, input_array_of_unsorted_student_scores_for_lab7($t1)', '# a[i]', { more: true }),
+      L('1,204', '', 'lw', '$t2, input_array_of_unsorted_student_scores_for_lab7($t3)', '# a[j]', { more: true }),
+      L('1,205', '', 'slt', '$t4, $t2, $t0', '# is a[j] < a[i]? if so take from the right half, otherwise from the left half', { more: true }),
+      L('1,206', 'L1:', 'bne', '$t4, $zero, merge_sorted_halves_into_buffer_take_right', '', { more: true }),
+      L('1,207', '', '.align', '2', ''),
+      L('1,208', 'msg_done:', '.asciiz', '"Sorted ✓ — café naïve"', '', { warn: true }),
+      L('1,209', '', '', '', '# ▲ ✓ is not Latin-1: it will be stored as “?” (é and ï are fine)'),
+      L('1,210', '', 'mtc0', '$t0, $12', '# turn interrupts off while merging'),
+      L('1,211', '', 'move', '$k0, $t0', '# ▲ $k0 belongs to the exception handler', { warn: true }),
+      L('1,212', '', 'j', 'merge_sorted_halves_into_buffer_loop', ''),
+      L('1,213', '', 'nop', '', '', { cur: true }),
+      L('1,214', '', '', '', ''),
+      L('1,215', '', '', '', '# 641 more lines below'),
+    ];
+    const T = (name, o) => { o = o || {}; return { name, dot: o.dirty ? '●' : '', bg: o.active ? '#FFFFFF' : '#EEF2F8', bar: o.active ? 'inset 0 -3px 0 #1F5FD1' : 'none', weight: o.active ? 600 : 400, color: o.active ? '#10233F' : '#4A5B74' }; };
+    const C = (label, key, off) => ({ label, key, color: off ? '#9AABC2' : '#10233F', border: off ? '#DCE5F0' : '#10233F' });
+
+    const S = {
+      editing: {
+        fileTabs: [T('fact.asm', { active: true, dirty: true }), T('macros.asm · included, read-only')], moreTabs: '', saveNote: 'auto-saved draft 10:41 · Ctrl+S to save',
+        find: { show: true, q: '$sp', count: '3 of 7', countColor: '#4A5B74', border: '#1F5FD1', reBorder: '#9AABC2', reBg: '#FFFFFF', tip: 'Esc closes · Ctrl+G go to line' },
+        body: { code: true, empty: false }, lines: small, errPop: true, scrollMarks: false,
+        footer: ['Ln 40, Col 9', 'MIPS32 assembly', 'Tab = 4 spaces', 'Ctrl+/ comment · F1 reference'], errCount: '1 error', warnCount: '2 warnings',
+        dw: 'normal', status: ['EDITING', 'FACT.ASM · UNSAVED', 'NOT ASSEMBLED'], statusRight: 'FIX 1 ERROR TO ASSEMBLE (F3)', asm: 'on',
+      },
+      unsaved: {
+        fileTabs: [T('fact.asm', { active: true, dirty: true }), T('macros.asm · included, read-only')], moreTabs: '', saveNote: '6 unsaved edits',
+        find: { show: false }, body: { code: true, empty: false }, lines: small, errPop: false, scrollMarks: false,
+        footer: ['Ln 40, Col 9', 'MIPS32 assembly'], errCount: '1 error', warnCount: '2 warnings',
+        dw: 'normal', status: ['EDITING', 'FACT.ASM · UNSAVED'], statusRight: 'OPENING LAB2.ASM…', asm: 'on', modal: true,
+      },
+      empty: {
+        fileTabs: [T('untitled.asm', { active: true })], moreTabs: '', saveNote: 'not saved yet',
+        find: { show: false }, body: { code: false, empty: true }, lines: [], errPop: false, scrollMarks: false,
+        footer: ['Ln 1, Col 1', 'MIPS32 assembly', 'Tab = 4 spaces'], errCount: '', warnCount: '',
+        dw: 'empty', status: ['EDITING', 'UNTITLED.ASM', 'EMPTY'], statusRight: 'WRITE SOME CODE, THEN ASSEMBLE (F3)', asm: 'off',
+      },
+      large: {
+        fileTabs: [T('sorting_lab.asm', { active: true, dirty: true }), T('macros.asm · read-only'), T('handlers_for_lab7_keyboard_interrupts.asm · read-only')], moreTabs: '+1 more include ▾', saveNote: 'auto-saved 11:05',
+        find: { show: true, q: 'msort(', count: '✕ regex: unclosed “(”', countColor: '#B91C1C', border: '#B91C1C', reBorder: '#1F5FD1', reBg: '#E8EEF8', tip: '' },
+        body: { code: true, empty: false }, lines: big, errPop: false, scrollMarks: true,
+        footer: ['Ln 1,213, Col 9', '1,856 lines · 61 KB', 'Latin-1'], errCount: '212 errors', warnCount: '1,071 warnings',
+        dw: 'edge', status: ['EDITING', 'SORTING_LAB.ASM · UNSAVED', '3 FILES'], statusRight: 'FIX 212 ERRORS TO ASSEMBLE — START WITH LINE 1,186', asm: 'on',
+      },
+    };
+    // ---- Editing aids (panels/editor.rs + editor/help.rs wording)
+    const hoverLines = small.map((l) => l.n === 40 ? L(40, '', 'lw', '$a0, 0($sp)▏', '# restore n', { cur: true, mnBg: '#D5E1F5' }) : l);
+    const navLines = small.slice(2).map((l) => {
+      if (l.n === 30) return L(30, 'fact:', 'addi', '$sp, $sp, -8', '# push frame', { cur: true });
+      if (l.n === 35) return L(35, '', 'li', '$v0, 1', '# base case', { bpHover: true });
+      if (l.n === 39) return L(39, '', 'jal', 'fact', '# fact(n-1)', { bp: true });
+      if (l.n === 40) return L(40, '', 'lw', '$a0, 0($sp)', '# restore n');
+      return l;
+    });
+    const head = [
+      L(1, '', '.include', ' "macros.asm"', '# print_int, print_str', { cur: true }), L(2, '', '.data', '', ''),
+      L(3, 's_title:', '.asciiz', '"Recursive factorial\\n"', ''), L(4, 's_bang:', '.asciiz', '"! = "', ''),
+      L(5, 's_limit:', '.asciiz', '"13! does not fit in 32 bits…"', ''), L(6, 'results:', '.word', '1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0', '# 13 words'),
+      L(7, 'pi:', '.float', '3.1415927', ''), L(8, 'buffer:', '.space', '64', ''),
+    ];
+    const encLines = head.concat(small.slice(0, 24).map((l) => l.n === 24 ? L(24, '', 'jal', 'fact', '# v0 = fact(n)') : l));
+    const M = (icon, color, text, code) => ({ icon, color, text, code: code || '', hasCode: !!code, bg: icon === '✖' ? '#FDECEC' : 'transparent' });
+    S.hover = Object.assign({}, S.editing, {
+      find: { show: false }, lines: hoverLines, errPop: false, tip: true,
+      footer: ['Ln 40, Col 9', 'MIPS32 assembly', 'pointer on lw', 'F1 → Reference'],
+      status: ['EDITING', 'FACT.ASM · UNSAVED', 'NOT ASSEMBLED'], statusRight: 'HOVER FOR HELP · F1 OPENS THE REFERENCE',
+    });
+    S.navigate = Object.assign({}, S.editing, {
+      find: { show: false }, goto: true, lines: navLines, errPop: false, gtip: true,
+      notice: { show: true, bg: '#E8EEF8', line: '#1F5FD1', fg: '#10233F', icon: 'i', tag: false, actions: [], text: 'fact is a label defined on line 30: here is its definition. F1 on an instruction, directive or register opens its Reference page.' },
+      footer: ['Ln 30, Col 1', 'MIPS32 assembly', 'Ctrl+G go to line', 'F1 on a label → its definition'],
+      dw: 'outline', status: ['EDITING', 'FACT.ASM · UNSAVED', 'NOT ASSEMBLED'], statusRight: 'ENTER GOES TO LINE 54 · ESC CLOSES',
+    });
+    S.encoding = {
+      fileTabs: [T('fact.asm', { active: true }), T('macros.asm · included, read-only')], moreTabs: '', saveNote: 'opened 10:58 · CRLF kept · saves as UTF-8',
+      find: { show: false }, body: { code: true, empty: false }, lines: encLines, errPop: false, scrollMarks: false,
+      notice: { show: true, bg: '#FFF6E5', line: '#B45309', fg: '#7C2D12', icon: '!', tag: true, actions: ['Save as UTF-8 now'], text: 'fact.asm was saved as UTF-16 (little-endian); it was converted and will be saved as UTF-8.' },
+      msgs: { show: true, items: [
+        M('i', '#1F5FD1', 'Opened hw4.asm (61 lines). Press F3 to assemble it.'),
+        M('⚠', '#B45309', 'hw4.asm looks like UTF-16 text (it contains NUL characters); save it as UTF-8 or ASCII, for example with Save As in a text editor.'),
+        M('✖', '#B91C1C', 'hw4.asm:1: this file looks like UTF-16 text; save it as UTF-8 or ASCII'),
+        M('⚠', '#B45309', 'notes.asm contains bytes that are not valid UTF-8 text; they are shown as \uFFFD. Saving will write them that way.', '3 │ # r\uFFFDsum\uFFFD of lab 2 (written in an old Latin-1 editor)'),
+        M('i', '#1F5FD1', 'Opened fact.asm (54 lines). Press F3 to assemble it.'),
+        M('⚠', '#B45309', 'fact.asm was saved as UTF-16 (little-endian); it was converted and will be saved as UTF-8.'),
+      ] },
+      footer: ['Ln 1, Col 1', '54 lines', 'MIPS32 assembly', 'CRLF line endings'], errCount: '', warnCount: '',
+      dw: 'empty', status: ['EDITING', 'FACT.ASM', 'CONVERTED FROM UTF-16 (LITTLE-ENDIAN)'], statusRight: 'CTRL+S SAVES IT AS UTF-8', asm: 'on',
+    };
+    const s = S[st] || S.editing;
+    const ticks = [3, 8, 9, 11, 30, 31, 44, 63, 64, 65, 66, 88].map((p, i) => ({ top: p + '%', color: i % 4 === 3 ? '#B45309' : '#B91C1C' }));
+    const starts = [
+      { title: 'Blank program', desc: '.data / .text / main skeleton', bg: '#10233F', fg: '#FFFFFF', sub: '#C9D6EA' },
+      { title: 'Open file…', desc: '.asm or .s, Ctrl+O', bg: '#FFFFFF', fg: '#10233F', sub: '#4A5B74' },
+      { title: 'From an example', desc: '12 lessons, basics → interrupts', bg: '#FFFFFF', fg: '#10233F', sub: '#4A5B74' },
+    ];
+    const R = (name, path, meta, missing) => ({ name, path, meta, metaColor: missing ? '#B91C1C' : '#4A5B74', opacity: missing ? 0.7 : 1 });
+    const recent = [
+      R('fact.asm', 'Documents\\CS-2200\\labs\\lab5', 'today 10:41'),
+      R('sorting_lab.asm', 'Documents\\CS-2200\\labs\\lab7', 'yesterday'),
+      R('lab2.asm', 'D:\\USB\\old_labs', 'not found — remove?', true),
+      R('assignment_3_final_FINAL_v2 (1).asm', 'Downloads\\very\\deeply\\nested\\folder\\from\\the\\course\\site', 'Oct 12'),
+    ];
+    const asm = s.asm === 'off'
+      ? { bg: '#EEF2F8', fg: '#9AABC2', border: '#DCE5F0', hint: 'nothing to assemble yet' }
+      : { bg: '#10233F', fg: '#FFFFFF', border: '#10233F', hint: '' };
+    const dw = { normal: s.dw === 'normal', empty: s.dw === 'empty', edge: s.dw === 'edge', outline: s.dw === 'outline' };
+    const noNotice = { show: false, bg: '', line: '', fg: '', icon: '', tag: false, actions: [], text: '' };
+    return {
+      controls: [C('New', ''), C('Open…', ''), C('Save', 'Ctrl+S', empty), C('↶ Undo', '', empty), C('↷ Redo', '', true), C('Find', 'Ctrl+F', empty)],
+      asm, stageColor: empty ? '#9AABC2' : '#10233F',
+      fileTabs: s.fileTabs, moreTabs: s.moreTabs, saveNote: s.saveNote, find: s.find, body: s.body, lines: s.lines,
+      numW: large ? '50px' : '32px', codeOpacity: st === 'unsaved' ? 0.6 : 1, errPop: s.errPop, scrollMarks: s.scrollMarks, ticks,
+      starts, recent, footer: s.footer, errCount: s.errCount, warnCount: s.warnCount, dw, status: s.status, statusRight: s.statusRight, modal: !!s.modal,
+      gt: { show: !!s.goto }, notice: s.notice || noNotice, tip: { show: !!s.tip }, gtip: { show: !!s.gtip }, msgs: s.msgs || { show: false, items: [] },
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Console dock</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 824px; height: 196px; box-sizing: border-box; background: #FFFFFF; border: 2px solid #10233F; color: #10233F; font-family: 'IBM Plex Sans', system-ui, sans-serif; display: flex; flex-direction: column; overflow: hidden">
+  <div style="height: 32px; flex-shrink: 0; display: flex; align-items: stretch; padding: 0 8px; border-bottom: 1px solid #10233F">
+    <sc-for list="{{tabs}}" as="t" hint-placeholder-count="2">
+      <button onClick="{{t.pick}}" style="border: 0; background: transparent; padding: 0 10px; font: 600 12px 'IBM Plex Sans', sans-serif; color: {{t.color}}; border-bottom: {{t.bar}}; cursor: pointer">{{t.label}}</button>
+    </sc-for>
+    <sc-if value="{{live}}" hint-placeholder-val="{{false}}"><span style="align-self: center; margin-left: 8px; padding: 1px 8px; background: #15803D; color: #FFFFFF; font-size: 11px; font-weight: 600">● LIVE</span></sc-if>
+    <div style="margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 11.5px">
+      <sc-for list="{{actions}}" as="a" hint-placeholder-count="3"><span style="padding: 2px 8px; border: 1px solid #9AABC2; color: #10233F">{{a}}</span></sc-for>
+    </div>
+  </div>
+
+  <!-- CONSOLE -->
+  <sc-if value="{{is.console}}" hint-placeholder-val="{{true}}">
+    <div style="flex: 1; display: flex; flex-direction: column; min-height: 0">
+      <sc-if value="{{trimmed}}" hint-placeholder-val="{{false}}">
+        <div style="flex-shrink: 0; padding: 2px 12px; background: #EEF2F8; font-size: 11.5px; color: #4A5B74">⋯ 48,210 earlier lines trimmed (keeping the last 5,000) · <span style="color: #1F5FD1">Save output…</span> keeps everything</div>
+      </sc-if>
+      <div style="flex: 1; padding: 6px 12px; font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; line-height: 19px; white-space: pre-wrap; overflow-wrap: anywhere; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; color: {{outColor}}">
+        <div>{{out}}<sc-if value="{{ctl}}" hint-placeholder-val="{{false}}"><span>Name: Ana</span><span style="padding: 0 3px; margin: 0 1px; border: 1px solid #9AABC2; color: #4A5B74; font-size: 10.5px">NUL</span><span style="padding: 0 3px; margin: 0 1px; border: 1px solid #9AABC2; color: #4A5B74; font-size: 10.5px">BEL</span><span>é ✓</span></sc-if></div>
+        <sc-if value="{{foot.show}}" hint-placeholder-val="{{false}}"><div style="flex-shrink: 0; margin-top: 4px; padding-top: 3px; border-top: 1px dashed #9AABC2; font-family: 'IBM Plex Sans', sans-serif; font-size: 12px; color: {{foot.color}}; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{foot.text}}</div></sc-if>
+      </div>
+      <div style="height: 36px; flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-top: 1px dashed #B7C4D6; background: {{inp.bg}}">
+        <span style="font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: {{inp.labelColor}}; font-weight: 600">{{inp.label}}</span>
+        <input aria-label="Program input" value="{{inp.value}}" placeholder="{{inp.placeholder}}" style="flex: 1; height: 24px; border: {{inp.border}}; padding: 0 8px; font: 13px 'IBM Plex Mono', monospace; color: #10233F; background: {{inp.fieldBg}}">
+        <span style="font-size: 11.5px; color: {{inp.noteColor}}; max-width: 330px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{inp.note}}</span>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- MESSAGES -->
+  <sc-if value="{{is.messages}}" hint-placeholder-val="{{false}}">
+    <div style="flex: 1; display: flex; flex-direction: column; min-height: 0">
+      <div style="display: flex; gap: 6px; align-items: center; padding: 5px 12px; font-size: 11.5px; border-bottom: 1px dashed #B7C4D6">
+        <sc-for list="{{filters}}" as="f" hint-placeholder-count="4"><span style="padding: 1px 8px; border: 1px solid {{f.border}}; background: {{f.bg}}; color: {{f.fg}}; white-space: nowrap">{{f.label}}</span></sc-for>
+        <span style="margin-left: auto; color: #4A5B74; white-space: nowrap">click a location to jump to the line</span>
+      </div>
+      <sc-if value="{{cap.show}}" hint-placeholder-val="{{false}}">
+        <div style="flex-shrink: 0; display: flex; gap: 8px; align-items: center; padding: 3px 12px; background: #EEF2F8; border-bottom: 1px dashed #B7C4D6; font-size: 12px; color: #2C3E58; min-width: 0"><b style="color: #4A5B74">Info</b><span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{cap.text}}</span><span style="margin-left: auto; white-space: nowrap; font-size: 11px; color: #4A5B74">{{cap.tail}}</span></div>
+      </sc-if>
+      <div style="flex: 1; padding: 2px 12px; display: flex; flex-direction: column; overflow: hidden">
+        <sc-for list="{{msgs}}" as="m" hint-placeholder-count="5">
+          <div style="display: grid; grid-template-columns: 64px 74px 150px minmax(0, 1fr) 48px; align-items: baseline; font-size: 12px; line-height: 21px; background: {{m.bg}}">
+            <span style="font-family: 'IBM Plex Mono', monospace; color: #5F7088">{{m.time}}</span>
+            <span style="font-weight: 600; color: {{m.color}}">{{m.kind}}</span>
+            <span style="font-family: 'IBM Plex Mono', monospace; color: #1F5FD1; text-decoration: underline; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; padding-right: 8px">{{m.loc}}</span>
+            <span style="white-space: {{m.ws}}; line-height: {{m.lh}}; overflow: hidden; text-overflow: ellipsis">{{m.text}}</span>
+            <span style="font-family: 'IBM Plex Mono', monospace; color: {{m.countColor}}; font-weight: 600; text-align: right">{{m.count}}</span>
+          </div>
+        </sc-for>
+        <sc-if value="{{more}}" hint-placeholder-val="{{false}}"><div style="font-size: 12px; color: #1F5FD1; line-height: 21px">Show 1,279 older messages…</div></sc-if>
+      </div>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"tab":{"editor":"enum","options":["console","messages"],"default":"console"},"state":{"editor":"enum","options":["input","idle","running","exited","exception","edge","exit2","badjump","syscallerr","falloff","sleeping","stuck","readstr","readchar","readfloat","paste","noprogram","overflow","trap","brk","divzero","textstore","divraw","stepover","stepout","outmain","fresh","capped"],"default":"input"},"$preview":{"width":824,"height":196}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { tab: props.tab || (props.state === 'exception' ? 'messages' : 'console') }; }
+  renderVals() {
+    const st = this.props.state || 'input';
+    const edge = st === 'edge';
+    const cur = this.state.tab;
+    const errSt = /^(overflow|trap|brk|divzero|textstore)$/.test(st);
+    const msgCount = { exception: 'Messages · 2 ●', edge: 'Messages · 1,284', stuck: 'Messages · 5 ●', badjump: 'Messages · 5 ●', syscallerr: 'Messages · 5 ●', overflow: 'Messages · 2 ●', trap: 'Messages · 2 ●', brk: 'Messages · 2 ●', divzero: 'Messages · 2 ●', textstore: 'Messages · 2 ●', divraw: 'Messages · 1', stepout: 'Messages · 3', outmain: 'Messages · 2', fresh: 'Messages · 2', capped: 'Messages · 9,412' }[st] || 'Messages · 5';
+    const defs = [['console', 'Console'], ['messages', msgCount]];
+    const tabs = defs.map(([id, label]) => ({ label, color: id === cur ? '#10233F' : (id === 'messages' && (errSt || /exception|stuck|badjump|syscallerr/.test(st)) ? '#B91C1C' : '#4A5B74'), bar: id === cur ? '3px solid #1F5FD1' : '3px solid transparent', pick: () => this.setState({ tab: id }) }));
+    const is = { console: cur === 'console', messages: cur === 'messages' };
+    const actions = cur === 'console' ? ['Load input…', 'Copy', 'Save…', 'Clear'] : ['Copy all', 'Clear'];
+
+    const outs = {
+      input: 'Recursive factorial\nEnter n (0–12): 1\n1! = 1\nEnter n (0–12): ',
+      idle: 'Recursive factorial\nEnter n (0–12): 1\n1! = 1\nEnter n (0–12): 2\n2',
+      // Same moment as DockRunTop/DockRunBottom "running": fact(9) → fact(8) → fact(7) at slti, so 9 is printed but 9! is not yet.
+      running: 'Enter n (0–12): 7\n7! = 5040\nEnter n (0–12): 8\n8! = 40320\nEnter n (0–12): 9\n9▍',
+      exited: 'Enter n (0–12): 12\n12! = 479001600\nEnter n (0–12): 13\n13! does not fit in 32 bits — bye!\n',
+      exception: 'Recursive factorial\nEnter n (0–12): 3\n',
+      exit2: 'Recursive factorial\nEnter n (0–12): 13\n13! does not fit in 32 bits.\n',
+      badjump: 'Enter n (0–12): 12\n12! = 479001600\nEnter n (0–12): 0\n0! = 1\nbye\n',
+      syscallerr: 'Recursive factorial\nEnter n (0–12): 4\n',
+      falloff: 'Recursive factorial\nEnter n (0–12): 0\n0! = 1\n',
+      sleeping: 'frame 40 drawn\nframe 41 drawn\nframe 42 drawn\n',
+      stuck: 'Overflow caught!\nOverflow caught!\nOverflow caught!\nOverflow caught!\n⋯ the same line 996 more times\n',
+      readstr: 'What is your name? ',
+      readchar: 'Score: 3 – 2\nPlay again? (y/n) ',
+      readfloat: 'Circle area\nRadius: ',
+      paste: 'Recursive factorial\nEnter n (0–12): 1\n1! = 1\nEnter n (0–12): ',
+      noprogram: 'Program output appears here when you run.',
+      overflow: 'Recursive factorial\nEnter n (0–12): 12\n12! = 479001600\nEnter n (0–12): 12\n12! = 479001600\n⋯ (two more rounds of 12)\nEnter n (0–12): 12\n12',
+      trap: 'Recursive factorial\nEnter n (0–12): 13\n',
+      brk: 'Recursive factorial\nEnter n (0–12): 13\n',
+      divzero: 'Recursive factorial\nEnter n (0–12): 0\n0',
+      textstore: '',
+      divraw: 'Enter n (0–12): 4\n4! / 4 = 6\nEnter n (0–12): 0\n0',
+      stepover: 'Enter the number of scores you want to sort (max 4096), then press Enter: 4096\n▍',
+      stepout: 'Recursive factorial\nEnter n (0–12): 1\n1! = 1\nEnter n (0–12): 2\n2',
+      outmain: 'Recursive factorial\nEnter n (0–12): 7\n7! = 5040\nEnter n (0–12): 8\n8! = 40320\nEnter n (0–12): 9\n9▍',
+      fresh: 'Nothing printed yet — the program hasn’t run since Reset.',
+      capped: 'Overflow caught!\nTrap caught!\nOverflow caught!\nTrap caught!\nOverflow caught!\nTrap caught!\n',
+      edge: 'row 4997: 0 1 1 2 3 5 8 13 21 34 55 89 144 233 377 610 987 1597 2584 4181 6765 10946 17711 28657 46368 75025 121393 196418 317811 514229 832040 1346269 2178309 3524578 5702887 9227465 14930352 24157817 (one print_string with no newline — wraps instead of scrolling sideways)\nUnprintable bytes are shown as boxes: ',
+    };
+    const IN = {
+      input: { label: 'read_int ▸', value: '2', placeholder: '', note: 'Enter sends · program is waiting', bg: '#FFF1D6', border: '2px solid #C2410C', fieldBg: '#FFFFFF', labelColor: '#9A3412', noteColor: '#9A3412' },
+      idle: { label: 'Input ▸', value: '', placeholder: 'Type ahead — used by the next read syscall', note: 'nothing is waiting yet', bg: '#FFFFFF', border: '1px solid #9AABC2', fieldBg: '#FFFFFF', labelColor: '#4A5B74', noteColor: '#5F7088' },
+      running: { label: 'Input ▸', value: '10', placeholder: '', note: 'queued · 1 line waiting for the next read', bg: '#FFFFFF', border: '1px solid #9AABC2', fieldBg: '#FFFFFF', labelColor: '#4A5B74', noteColor: '#4A5B74' },
+      exited: { label: 'Input ▸', value: '', placeholder: 'Program finished — Reset (F12) to run again', note: '', bg: '#EEF2F8', border: '1px solid #DCE5F0', fieldBg: '#EEF2F8', labelColor: '#9AABC2', noteColor: '#5F7088' },
+      readstr: { label: 'read_string ▸', value: 'Ana María Gómez-López', placeholder: '', note: '21 chars · only 19 fit ($a1 = 20 incl. NUL) — the rest is cut', bg: '#FFF1D6', border: '2px solid #B45309', fieldBg: '#FFFFFF', labelColor: '#9A3412', noteColor: '#B45309' },
+      readchar: { label: 'read_char ▸', value: '', placeholder: 'Press one key — it’s sent at once, no Enter needed', note: 'the key goes straight to $v0', bg: '#FFF1D6', border: '2px solid #C2410C', fieldBg: '#FFFFFF', labelColor: '#9A3412', noteColor: '#9A3412' },
+      readfloat: { label: 'read_float ▸', value: '3,14', placeholder: '', note: '✕ Use a dot: 3.14 (a comma isn’t a decimal point)', bg: '#FDECEC', border: '2px solid #B91C1C', fieldBg: '#FFFFFF', labelColor: '#B91C1C', noteColor: '#B91C1C' },
+      paste: { label: 'read_int ▸', value: '2', placeholder: '', note: 'pasted 4 lines · 3, 4, 5 queued for later reads ⟳', bg: '#FFF1D6', border: '2px solid #C2410C', fieldBg: '#FFFFFF', labelColor: '#9A3412', noteColor: '#9A3412' },
+      sleeping: { label: 'Input ▸', value: '', placeholder: 'Type ahead — used by the next read syscall', note: '◔ program is sleeping (syscall 32) · 312 ms left', bg: '#FFFFFF', border: '1px solid #9AABC2', fieldBg: '#FFFFFF', labelColor: '#4A5B74', noteColor: '#4A5B74' },
+      noprogram: { label: 'Input ▸', value: '', placeholder: 'No program loaded — assemble one first (F3)', note: '', bg: '#EEF2F8', border: '1px solid #DCE5F0', fieldBg: '#EEF2F8', labelColor: '#9AABC2', noteColor: '#5F7088' },
+      stopped: { label: 'Input ▸', value: '', placeholder: 'Program stopped — Reset (F12) to run again', note: '', bg: '#EEF2F8', border: '1px solid #DCE5F0', fieldBg: '#EEF2F8', labelColor: '#9AABC2', noteColor: '#5F7088' },
+      stepover: { label: 'Input ▸', value: '', placeholder: 'Type ahead — used by the next read syscall', note: '⮩ stepping over jal msort · nothing is waiting', bg: '#FFFFFF', border: '1px solid #9AABC2', fieldBg: '#FFFFFF', labelColor: '#4A5B74', noteColor: '#4A5B74' },
+      edge: { label: 'read_int ▸', value: '12abc', placeholder: '', note: '✕ Not a whole number — try 42 or -7', bg: '#FDECEC', border: '2px solid #B91C1C', fieldBg: '#FFFFFF', labelColor: '#B91C1C', noteColor: '#B91C1C' },
+    };
+    const F = (label, on, red) => ({ label, bg: on ? '#10233F' : '#FFFFFF', fg: on ? '#FFFFFF' : red ? '#B91C1C' : '#10233F', border: red ? '#B91C1C' : '#10233F' });
+    const K = { run: '#15803D', warn: '#B45309', info: '#4A5B74', err: '#B91C1C' };
+    const M = (time, kind, loc, text, count, o) => { o = o || {}; return { time, kind, color: K[o.k || 'info'], loc, text, count, countColor: o.hotCount ? '#B91C1C' : '#4A5B74', bg: o.hot ? '#FDECEC' : o.sel ? '#E8EEF8' : 'transparent', ws: o.wrap ? 'normal' : 'nowrap', lh: o.wrap ? '17px' : '21px' }; };
+    let filters = [F('All', true), F('Errors 0'), F('Warnings 1'), F('Run 0'), F('Info 3')];
+    let msgs = [
+      M('10:42:07', 'Assemble', '—', 'Assembled fact.asm: 38 instruction words (152 bytes) and 144 bytes of data, with 1 warning. Press F5 to run or F7 to step.', ''),
+      M('10:42:07', 'Warning', 'line 8', '"buffer" is declared but never used (proposed check — the assembler has no such warning yet)', '', { k: 'warn' }),
+      M('10:42:11', 'Info', 'line 34', 'Paused at breakpoint 0x00400050 (line 34: beq $t0, $zero, recurse).', '×3'),
+      M('10:42:15', 'Info', 'line 39', 'Reached 0x00400064 (line 39: jal fact) (run to cursor).', ''),
+      M('10:42:19', 'Info', 'line 40', 'Stepped over the call at 0x00400064 (line 39: jal fact) (9 instructions). Next: 0x00400068 (line 40: lw $a0, 0($sp)).', ''),
+    ];
+    if (/stuck|badjump|syscallerr/.test(st)) {
+      const first = {
+        stuck: M('10:51:03', 'Exception', 'line 18', 'Arithmetic overflow in add — your handler returns to the same add every time (EPC not advanced)', '×1,000', { k: 'err', hot: true, hotCount: true }),
+        badjump: M('10:47:30', 'Error', '—', 'Runtime exception at 0x00000000: address out of range 0x00000000 (jumped here from \'jr $ra\' at 0x00400090, line 58, with $ra = 0x00000000 - did main return with jr $ra instead of calling exit (syscall 10)?) [AdEL - address error on load or instruction fetch]', '', { k: 'err', hot: true }),
+        syscallerr: M('10:46:02', 'Error', 'line 22', 'Runtime exception at 0x0040002c: invalid or unimplemented syscall service 99 (load the service number into $v0 before syscall, e.g. li $v0, 1 to print an integer) [Sys - syscall]', '', { k: 'err', hot: true }),
+      }[st];
+      filters = [F('All', true), F('Errors 1', false, true), F('Warnings 1'), F('Run 0'), F('Info 2')];
+      msgs = [first].concat(msgs.slice(0, 4));
+    }
+    const ASM = (t) => M(t, 'Assemble', '—', 'Assembled fact.asm: 38 instruction words (152 bytes) and 144 bytes of data. Press F5 to run or F7 to step.', '');
+    const ERR = {
+      exception: ['line 31', 'Runtime exception at 0x00400044: store address not aligned on word boundary 0x7fffeffa [AdES - address error on store]'],
+      overflow: ['line 25', 'Runtime exception at 0x00400038: arithmetic overflow in add: 1916006400 + 479001600 = 2395008000 does not fit in a signed 32-bit register (use addu for wrap-around arithmetic) [Ov - arithmetic overflow]'],
+      trap: ['line 19', 'Runtime exception at 0x00400020: trap: the condition of teq was true (comparing 0 with 0) [Tr - trap]'],
+      brk: ['line 45', 'Runtime exception at 0x0040007c: break instruction executed (code 1) [Bp - breakpoint (break instruction)]'],
+      divzero: ['line 25', 'Runtime exception at 0x0040003c: division by zero in \'div $s1, $v0, $s0\' (the divisor $s0 is 0) [Bp - breakpoint (break instruction)]'],
+      textstore: ['line 13', 'Runtime exception at 0x00400010: store to text segment address 0x00400040 is not allowed (turn on self-modifying code) [AdES - address error on store]'],
+    }[st];
+    if (ERR) {
+      filters = [F('All', true), F('Errors 1', false, true), F('Warnings 0'), F('Run 0')];
+      const first = st === 'textstore' ? M('10:44:02', 'Assemble', '—', 'Assembled fact_patch.asm: 31 instruction words (124 bytes) and 0 bytes of data. Press F5 to run or F7 to step.', '')
+        : st === 'divzero' ? M('10:44:02', 'Assemble', '—', 'Assembled fact.asm: 41 instruction words (164 bytes) and 144 bytes of data. Press F5 to run or F7 to step.', '')
+        : ASM('10:44:02');
+      msgs = [first, M('10:44:31', 'Error', ERR[0], ERR[1], '', { k: 'err', hot: true, wrap: true })];
+    }
+    if (st === 'divraw') { filters = [F('All', true), F('Errors 0'), F('Warnings 0'), F('Run 0')]; msgs = [M('10:44:02', 'Assemble', '—', 'Assembled fact.asm: 39 instruction words (156 bytes) and 144 bytes of data. Press F5 to run or F7 to step.', '')]; }
+    if (st === 'fresh') {
+      filters = [F('All', true), F('Errors 0'), F('Warnings 0'), F('Run 0'), F('Info 1')];
+      msgs = [ASM('10:44:02'), M('10:44:05', 'Info', 'line 12', 'Program reset. Execution will start at 0x00400000 (line 12: la $a0, s_title).', '')];
+    }
+    if (st === 'stepout') {
+      filters = [F('All', true), F('Errors 0'), F('Warnings 0'), F('Run 0'), F('Info 2')];
+      msgs = [ASM('10:42:07'), M('10:42:11', 'Info', 'line 39', 'Reached 0x00400064 (line 39: jal fact) (run to cursor).', ''), M('10:42:20', 'Info', 'line 40', 'Stepped out: the function returned (8 instructions). Next: 0x00400068 (line 40: lw $a0, 0($sp)).', '', { sel: true, wrap: true })];
+    }
+    if (st === 'outmain') {
+      filters = [F('All', true), F('Errors 0'), F('Warnings 0'), F('Run 0'), F('Info 1')];
+      msgs = [ASM('10:42:07'), M('10:42:09', 'Info', '—', 'Step Out: $ra is 0, so no function called the code running now; it runs until the program ends, a breakpoint or Pause (F6).', '', { sel: true, wrap: true })];
+    }
+    let cap = { show: false, text: '', tail: '' };
+    if (st === 'capped') {
+      filters = [F('All', true), F('Errors 0'), F('Warnings 0'), F('Run 9,411'), F('Info 1')];
+      const OV = 'Exception at 0x00400048: arithmetic overflow in add: 2147483647 + 1 = 2147483648 does not fit in a signed 32-bit register (use addu for wrap-around arithmetic) [Ov - arithmetic overflow]. Execution continues in the exception handler at 0x80000180.';
+      const TR = 'Exception at 0x00400054: trap: the condition of teq was true (comparing 7 with 7) [Tr - trap]. Execution continues in the exception handler at 0x80000180.';
+      msgs = [M('11:20:41', 'Run', 'line 18', OV, '', { k: 'run' }), M('11:20:41', 'Run', 'line 21', TR, '', { k: 'run' }), M('11:20:41', 'Run', 'line 18', OV, '', { k: 'run' }), M('11:20:41', 'Run', 'line 21', TR, '', { k: 'run' }), M('11:20:41', 'Run', 'line 18', OV, '', { k: 'run', sel: true })];
+      cap = { show: true, text: '13,000 earlier messages were dropped: the log keeps at most the newest 10,000.', tail: 'entry 1 of 9,412 · pinned (proposed)' };
+    }
+    if (edge) {
+      filters = [F('All', true), F('Errors 212', false, true), F('Warnings 1,071'), F('Run 1')];
+      msgs = [
+        M('11:05:40', 'Warning', 'line 1,204', 'Unaligned .word after .byte — the assembler added 3 bytes of padding so the word starts on a multiple of 4', '×999+', { k: 'warn', hotCount: true }),
+        M('10:58:12', 'Error', 'C:\\Users\\student\\Documents\\CS-2200\\labs\\lab7\\include\\macros.asm:88', 'Macro "print_int" expects 1 argument, got 3', '×173', { k: 'err', hotCount: true }),
+        M('10:58:12', 'Error', 'line 1,722', 'Branch target "merge_sorted_halves_into_buffer_loop_end" is 140,212 bytes away — too far for beq (max ±131,068)', '', { k: 'err' }),
+        M('11:05:39', 'Run', '—', 'Reset: memory cleared, registers zeroed, history emptied', '', { k: 'run' }),
+        M('11:05:38', 'Assemble', '—', 'Assembled sorting_lab.asm in 41 ms — 0 errors (the errors above are from the 10:58 attempt)', ''),
+      ];
+    }
+    return {
+      tabs, is, actions, filters, msgs, cap,
+      out: st in outs ? outs[st] : outs.input, inp: IN[st] || IN[{ exception: 'stopped', exit2: 'exited', falloff: 'exited', badjump: 'stopped', syscallerr: 'stopped', stuck: 'idle', overflow: 'stopped', trap: 'stopped', brk: 'stopped', divzero: 'stopped', textstore: 'stopped', divraw: 'idle', stepout: 'idle', outmain: 'running', fresh: 'idle', capped: 'idle' }[st]] || IN.input,
+      outColor: st === 'noprogram' || st === 'fresh' ? '#9AABC2' : '#10233F',
+      foot: {
+        exited: { show: true, color: '#15803D', text: '✔ program finished (exit code 0)' },
+        exit2: { show: true, color: '#B45309', text: '⚠ program finished (exit code 3)' },
+        exception: { show: true, color: '#B91C1C', text: '✖ Runtime exception at 0x00400044: store address not aligned on word boundary 0x7fffeffa [AdES - address error on store]' },
+        falloff: { show: true, color: '#15803D', text: '✔ program finished running (dropped off bottom)' },
+        badjump: { show: true, color: '#B91C1C', text: '✖ Runtime exception at 0x00000000: address out of range 0x00000000 (jumped here from \'jr $ra\' at 0x00400090, line 58, with $ra = 0x00000000 - did main return with jr $ra instead of calling exit (syscall 10)?) [AdEL - address error on load or instruction fetch]' },
+        syscallerr: { show: true, color: '#B91C1C', text: '✖ Runtime exception at 0x0040002c: invalid or unimplemented syscall service 99 (load the service number into $v0 before syscall, e.g. li $v0, 1 to print an integer) [Sys - syscall]' },
+        stuck: { show: true, color: '#B45309', text: '⚠ Same output 1,000× — the handler keeps returning to the faulting add' },
+        overflow: { show: true, color: '#B91C1C', text: '✖ Runtime exception at 0x00400038: arithmetic overflow in add: 1916006400 + 479001600 = 2395008000 does not fit in a signed 32-bit register (use addu for wrap-around arithmetic) [Ov - arithmetic overflow]' },
+        trap: { show: true, color: '#B91C1C', text: '✖ Runtime exception at 0x00400020: trap: the condition of teq was true (comparing 0 with 0) [Tr - trap]' },
+        brk: { show: true, color: '#B91C1C', text: '✖ Runtime exception at 0x0040007c: break instruction executed (code 1) [Bp - breakpoint (break instruction)]' },
+        divzero: { show: true, color: '#B91C1C', text: '✖ Runtime exception at 0x0040003c: division by zero in \'div $s1, $v0, $s0\' (the divisor $s0 is 0) [Bp - breakpoint (break instruction)]' },
+        textstore: { show: true, color: '#B91C1C', text: '✖ Runtime exception at 0x00400010: store to text segment address 0x00400040 is not allowed (turn on self-modifying code) [AdES - address error on store]' },
+        divraw: { show: true, color: '#B45309', text: '⚠ Proposed: line 25 divided by 0 — no exception, HI/LO unchanged, so mflo returned the old 6' },
+      }[st] || { show: false, color: '#10233F', text: '' },
+      live: st === 'running' || st === 'stepover' || st === 'outmain', trimmed: edge, ctl: edge, more: edge,
+    };
+  }
+}
+</script>
+</body>
+</html>

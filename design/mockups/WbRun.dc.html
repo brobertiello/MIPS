@@ -1,0 +1,557 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workbench · Run</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 1440px; height: 900px; box-sizing: border-box; background-color: #F3F6FA; background-image: linear-gradient(#DCE5F0 1px, transparent 1px), linear-gradient(90deg, #DCE5F0 1px, transparent 1px); background-size: 24px 24px; color: #10233F; font-family: 'IBM Plex Sans', system-ui, sans-serif; display: flex; flex-direction: column; overflow: hidden; position: relative">
+
+  <div style="height: 56px; box-sizing: border-box; flex-shrink: 0; display: flex; align-items: center; gap: 14px; padding: 0 20px; background: #FFFFFF; border-bottom: 2px solid #10233F">
+    <span style="font-family: 'IBM Plex Mono', monospace; font-weight: 600; font-size: 17px">MIPS/LAB</span>
+    <div style="display: flex">
+      <a href="WbWrite.dc.html" style="padding: 7px 12px; border: 2px solid #10233F; background: #FFFFFF; color: #10233F; font-size: 13px; font-weight: 600; text-decoration: none">1 Write</a>
+      <a href="WbAssemble.dc.html" style="padding: 7px 12px; border: 2px solid #10233F; border-left: 0; background: #FFFFFF; color: #10233F; font-size: 13px; font-weight: 600; text-decoration: none">2 Assemble</a>
+      <span style="padding: 7px 12px; border: 2px solid #10233F; border-left: 0; background: #1F5FD1; color: #FFFFFF; font-size: 13px; font-weight: 600">3 Run</span>
+    </div>
+    <div style="width: 2px; height: 30px; background: #10233F"></div>
+    <div style="display: flex; gap: 4px">
+      <sc-for list="{{controls}}" as="c" hint-placeholder-count="5">
+        <button style="height: 36px; padding: 0 10px; border: 2px solid {{c.border}}; background: #FFFFFF; color: {{c.color}}; font: 600 12px 'IBM Plex Sans', sans-serif; cursor: pointer; white-space: nowrap">{{c.label}} <span style="font-family: 'IBM Plex Mono', monospace; font-weight: 400; color: {{c.keyColor}}">{{c.key}}</span></button>
+      </sc-for>
+      <button style="height: 36px; padding: 0 14px; border: 2px solid {{primary.bg}}; background: {{primary.bg}}; color: #FFFFFF; font: 600 12px 'IBM Plex Sans', sans-serif; cursor: pointer; white-space: nowrap">{{primary.label}} <span style="font-family: 'IBM Plex Mono', monospace; font-weight: 400">{{primaryKey}}</span></button>
+    </div>
+    <button style="height: 36px; padding: 0 10px; border: 2px solid #10233F; background: #FFFFFF; color: #10233F; font: 600 12px 'IBM Plex Sans', sans-serif; cursor: pointer; white-space: nowrap">{{speed}}</button>
+    <div style="margin-left: auto; display: flex; gap: 4px">
+      <button style="height: 36px; padding: 0 10px; border: 2px solid #10233F; background: #FFFFFF; color: #10233F; font: 600 12px 'IBM Plex Sans', sans-serif; cursor: pointer; white-space: nowrap">{{bpLabel}}</button>
+      <button aria-label="Settings" style="width: 36px; height: 36px; border: 2px solid #10233F; background: #FFFFFF; cursor: pointer; display: flex; align-items: center; justify-content: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#10233F" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg></button>
+      <button aria-label="Help and reference" style="width: 36px; height: 36px; border: 2px solid #10233F; background: #FFFFFF; color: #10233F; font: 700 15px 'IBM Plex Sans', sans-serif; cursor: pointer">?</button>
+    </div>
+  </div>
+
+  <div style="flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 560px; gap: 16px; padding: 16px 20px; min-height: 0">
+    <div style="display: flex; flex-direction: column; gap: 16px; min-height: 0">
+      <div style="flex: 1; background: #FFFFFF; border: 2px solid #10233F; display: flex; flex-direction: column; min-height: 0; overflow: hidden">
+        <div style="display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid #10233F; font-size: 12px; min-width: 0">
+          <b style="letter-spacing: .1em">CODE</b><span style="color: #4A5B74; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0">{{crumb}}</span>
+          <span style="margin-left: auto; color: #4A5B74; white-space: nowrap">click the gutter for a breakpoint · <a href="WbWrite.dc.html" style="color: #1F5FD1">Edit source</a></span>
+        </div>
+        <sc-if value="{{banner.show}}" hint-placeholder-val="{{false}}">
+          <div style="display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: {{banner.bg}}; border-bottom: 2px solid {{banner.line}}; font-size: 12.5px; color: {{banner.fg}}">
+            <b style="white-space: nowrap">{{banner.title}}</b><span style="min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{banner.text}}</span>
+            <span style="margin-left: auto; display: flex; gap: 6px; flex-shrink: 0"><sc-for list="{{banner.actions}}" as="a" hint-placeholder-count="2"><span style="padding: 2px 8px; border: 1px solid {{banner.line}}; background: #FFFFFF; color: #10233F; font-weight: 600; white-space: nowrap">{{a}}</span></sc-for></span>
+          </div>
+        </sc-if>
+        <div style="flex: 1; padding: 6px 0; font-family: 'IBM Plex Mono', monospace; font-size: 13px; line-height: 25px; overflow: hidden">
+          <sc-for list="{{lines}}" as="ln" hint-placeholder-count="16">
+            <div style="display: flex; align-items: center; background: {{ln.bg}}; box-shadow: {{ln.bar}}; min-width: 0">
+              <span style="width: 26px; flex-shrink: 0; display: flex; justify-content: center"><sc-if value="{{ln.bp}}" hint-placeholder-val="{{false}}"><span style="width: 10px; height: 10px; border-radius: 50%; background: {{ln.bpColor}}"></span></sc-if></span>
+              <span style="width: {{numW}}; flex-shrink: 0; text-align: right; padding-right: 14px; color: #5F7088">{{ln.n}}</span>
+              <span style="width: 86px; flex-shrink: 0; color: #C2410C; font-weight: 600; white-space: nowrap; overflow: visible">{{ln.label}}</span>
+              <span style="width: 54px; flex-shrink: 0; color: #1F5FD1; font-weight: 600">{{ln.mn}}</span>
+              <span style="width: 230px; flex-shrink: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 8px">{{ln.ops}}</span>
+              <span style="flex: 1; min-width: 0; color: #5F7088; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{ln.comment}}</span>
+              <span style="flex-shrink: 0; margin: 0 14px 0 10px; font-size: 12px; color: {{ln.hintColor}}; font-weight: {{ln.hintWeight}}; white-space: nowrap">{{ln.hint}}</span>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+      <sc-if value="{{con.input}}" hint-placeholder-val="{{true}}"><dc-import name="DockConsole" state="input" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.idle}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="idle" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.running}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="running" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.exited}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="exited" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.exception}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="exception" tab="messages" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.edge}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="edge" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.sleeping}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="sleeping" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.exit2}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="exit2" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.badjump}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="badjump" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.syscallerr}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="syscallerr" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.falloff}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="falloff" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.stuck}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="stuck" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.overflow}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="overflow" tab="messages" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.trap}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="trap" tab="messages" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.brk}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="brk" tab="messages" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.divzero}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="divzero" tab="messages" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.textstore}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="textstore" tab="messages" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.divraw}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="divraw" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.stepover}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="stepover" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.stepout}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="stepout" tab="messages" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.outmain}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="outmain" tab="messages" hint-size="824px,196px"></dc-import></sc-if>
+      <sc-if value="{{con.fresh}}" hint-placeholder-val="{{false}}"><dc-import name="DockConsole" state="fresh" hint-size="824px,196px"></dc-import></sc-if>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 16px; min-height: 0">
+      <sc-if value="{{dock.normal}}" hint-placeholder-val="{{true}}">
+        <dc-import name="DockRunTop" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.bp}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" tab="devices" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" pc="00400050" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.rew}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" tab="devices" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" pc="0040004c" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.inp}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" tab="devices" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" pc="00400014" v0="00000005" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.running}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" state="running" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" state="running" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.exception}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" state="exception" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" state="exception" tab="cp0" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.edge}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" state="edge" tab="pipeline" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" state="edge" tab="stack" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.handler}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" state="ktext" pc="800001ac" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" state="handler" tab="cp0" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.interrupt}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" tab="devices" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" state="interrupt" tab="cp0" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.stuck}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" state="ktext" pc="800001a8" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" state="stuck" tab="cp0" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.badjump}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" state="badjump" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" state="badjump" tab="cp0" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.sleep}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" tab="devices" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.halt_exit2}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" state="halted" pc="00400094" inst="syscall (exit)" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" pc="00400094" v0="0000000a" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.halt_e2}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" state="halted" pc="00400098" inst="syscall 17 (exit2)" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" pc="00400098" v0="00000011" a0="00000003" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.halt_falloff}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" state="halted" pc="00400098" inst="the last instruction" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" pc="00400098" v0="00000004" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.halt_syscall}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" state="halted" pc="0040002c" inst="syscall ($v0 = 99)" lead="Stopped at" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" pc="0040002c" v0="00000063" a0="00000004" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.overflow}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" state="halted" pc="00400038" inst="add $s2, $s2, $v0" lead="Stopped at" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" state="overflow" tab="cp0" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.trap}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" state="halted" pc="00400020" inst="teq $t1, $zero" lead="Stopped at" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" state="trap" tab="cp0" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.brk}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" state="halted" pc="0040007c" inst="break 1" lead="Stopped at" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" state="brk" tab="cp0" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.divzero}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" state="halted" pc="0040003c" inst="break (inside div $s1, $v0, $s0)" lead="Stopped at" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" state="divzero" tab="cp0" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.textstore}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" state="halted" pc="00400010" inst="sw $t1, 0($t0)" lead="Stopped at" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" state="textstore" tab="cp0" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.divraw}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" tab="inspector" state="playground" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" state="divraw" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.histstart}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" tab="inspector" state="playground" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" state="reset" hint-size="560px,402px"></dc-import>
+      </sc-if>
+      <sc-if value="{{dock.stepover}}" hint-placeholder-val="{{false}}">
+        <dc-import name="DockRunTop" state="running" tab="devices" hint-size="560px,330px"></dc-import>
+        <dc-import name="DockRunBottom" state="stepover" hint-size="560px,402px"></dc-import>
+      </sc-if>
+    </div>
+  </div>
+
+  <div style="height: 30px; box-sizing: border-box; flex-shrink: 0; display: flex; align-items: center; gap: 12px; padding: 0 20px; background: #FFFFFF; border-top: 2px solid #10233F; font-size: 12px">
+    <b style="letter-spacing: .1em">HISTORY</b>
+    <div style="flex: 1; height: 12px; position: relative; background: #EEF2F8">
+      <span style="position: absolute; top: 0; bottom: 0; left: {{hist.knob}}; right: 0; background: {{hist.future}}"></span>
+      <sc-for list="{{hist.marks}}" as="m" hint-placeholder-count="10"><span style="position: absolute; top: 0; bottom: 0; width: 2px; left: {{m}}; background: #1F5FD1"></span></sc-for>
+      <span style="position: absolute; left: {{hist.knob}}; top: -4px; bottom: -4px; width: 4px; margin-left: -4px; background: {{hist.knobColor}}"></span>
+    </div>
+    <span style="font-family: 'IBM Plex Mono', monospace; white-space: nowrap">{{hist.label}}</span>
+  </div>
+  <div style="height: 34px; flex-shrink: 0; display: flex; align-items: center; gap: 22px; padding: 0 20px; background: #10233F; color: #E8EEF8; font-size: 12px; font-family: 'IBM Plex Mono', monospace; min-width: 0">
+    <span style="color: {{status.color}}; white-space: nowrap">{{status.first}}</span>
+    <sc-for list="{{status.items}}" as="s" hint-placeholder-count="4"><span style="white-space: nowrap">{{s}}</span></sc-for>
+    <span style="margin-left: auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{status.right}}</span>
+  </div>
+  <sc-if value="{{tip.show}}" hint-placeholder-val="{{false}}">
+    <div style="position: absolute; left: {{tip.left}}; top: 50px; width: 300px; box-sizing: border-box; background: #10233F; color: #FFFFFF; padding: 8px 10px; font-size: 12px; line-height: 17px; box-shadow: 4px 4px 0 rgba(16,35,63,0.25)">
+      <div style="position: absolute; left: 22px; top: -6px; width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-bottom: 6px solid #10233F"></div>
+      <div style="font-weight: 600">{{tip.text}}</div>
+      <div style="margin-top: 4px; color: #B7C4D6; font-size: 11.5px">{{tip.note}}</div>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"enum","options":["paused","input","dialog","paused6","sleeping","handler","interrupt","stuck","exit2","badjump","syscallerr","falloff","running","breakpoint","exception","exited","rewound","stress","overflow","trap","brk","divzero","divraw","textstore","histstart","histoff","stepover","stepout","outmain"],"default":"paused"},"svc":{"editor":"text","default":""},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const st = this.props.state || 'paused';
+    const L = (n, label, mn, ops, comment, hint, o) => {
+      o = o || {};
+      const kinds = {
+        cur: ['#FFF1D6', 'inset 4px 0 0 #C2410C', '#9A3412', 700],
+        run: ['#E8EEF8', 'inset 4px 0 0 #1F5FD1', '#1F5FD1', 700],
+        bad: ['#FDECEC', 'inset 4px 0 0 #B91C1C', '#B91C1C', 700],
+        warn: ['#FFF6E5', 'none', '#B45309', 600],
+      };
+      const k = kinds[o.k] || ['transparent', 'none', o.dim ? '#9AABC2' : '#5F7088', 400];
+      return { n, label, mn, ops, comment, hint, bp: !!o.bp, bpColor: o.bpOff ? '#9AABC2' : '#B91C1C', bg: k[0], bar: k[1], hintColor: k[2], hintWeight: k[3] };
+    };
+    const base = [
+      [28, '', '', '', '# int fact(int n)'],
+      [29, '', '', '', '#   returns n! in $v0'],
+      [30, 'fact:', 'addi', '$sp, $sp, -8', '# push frame'],
+      [31, '', 'sw', '$ra, 4($sp)', ''],
+      [32, '', 'sw', '$a0, 0($sp)', ''],
+      [33, '', 'slti', '$t0, $a0, 2', '# n < 2 ?'],
+      [34, '', 'beq', '$t0, $zero, recurse', ''],
+      [35, '', 'li', '$v0, 1', '# base case'],
+      [36, '', 'addi', '$sp, $sp, 8', ''],
+      [37, '', 'jr', '$ra', ''],
+      [38, 'recurse:', 'addi', '$a0, $a0, -1', ''],
+      [39, '', 'jal', 'fact', '# fact(n-1)'],
+      [40, '', 'lw', '$a0, 0($sp)', '# restore n'],
+      [41, '', 'lw', '$ra, 4($sp)', ''],
+      [42, '', 'mul', '$v0, $a0, $v0', ''],
+      [43, '', 'addi', '$sp, $sp, 8', '# pop frame'],
+      [44, '', 'jr', '$ra', ''],
+    ];
+    const build = (hints, opts) => base.map(([n, label, mn, ops, comment]) => L(n, label, mn, ops, comment, hints[n] || '', Object.assign({ bp: n === 34 }, opts[n] || {})));
+
+    const C = (label, key, off) => ({ label, key, color: off ? '#9AABC2' : '#10233F', border: off ? '#DCE5F0' : '#10233F', keyColor: off ? '#B7C4D6' : '#4A5B74' });
+    const ctl = (offs) => [C('◀ Back', 'F8', offs.back), C('Step', 'F7', offs.step), C('Over', 'F10', offs.over), C('Out', 'F11', offs.out), C('Reset', 'F12', offs.reset)];
+    const B = (show, title, text, bg, line, fg, actions) => ({ show, title, text, bg, line, fg, actions: actions || [] });
+    const NB = B(false);
+
+    const S = {
+      paused: {
+        controls: ctl({}), primary: { label: 'Continue', bg: '#10233F' }, speed: 'Speed 30/s ▾', bp: 'Breakpoints 1',
+        crumb: 'fact.asm · main ▸ fact(2) ▸ line 40', banner: NB,
+        lines: build({ 30: '$sp = 7fffeff4', 31: 'mem ← 00400038', 32: 'mem ← 2', 33: '$t0 = 0', 34: 'taken', 38: '$a0 = 1', 39: 'returned $v0 = 1', 40: 'next → $a0 = 2' }, { 40: { k: 'cur' } }),
+        con: 'idle', dock: 'normal',
+        hist: { knob: '100%', marks: ['31%', '58%', '88%'], label: 'step 52 · ticks = breakpoint hits · drag to rewind' },
+        status: { first: '● PAUSED', color: '#E8EEF8', items: ['PC 0x00400068', 'STEP 52', 'DELAY SLOTS OFF'], right: 'STEPPED OVER THE CALL (9 INSTRUCTIONS)' },
+      },
+      running: {
+        controls: ctl({ back: 1, step: 1, over: 1, out: 1 }), primary: { label: '❚❚ Pause', bg: '#C2410C' }, speed: 'Speed Max ▾', bp: 'Breakpoints 0',
+        crumb: 'fact.asm · running — values appear when paused', banner: NB,
+        lines: build({ 33: '▶ running' }, { 33: { k: 'run' }, 34: { bp: false } }),
+        con: 'running', dock: 'running',
+        hist: { knob: '100%', marks: ['31%', '58%', '88%'], label: 'recording · 812 steps' },
+        status: { first: '▶ RUNNING', color: '#7FD8A0', items: ['MAX SPEED', 'STEP 812'], right: 'F6 PAUSES · BREAKPOINTS STILL STOP IT' },
+      },
+      breakpoint: {
+        controls: ctl({}), primary: { label: 'Continue', bg: '#10233F' }, speed: 'Speed 30/s ▾', bp: 'Breakpoints 2',
+        crumb: 'fact.asm · main ▸ fact(2) ▸ fact(1) ▸ line 34',
+        banner: B(true, 'Paused at breakpoint', 'line 34 · 3rd hit · beq won’t be taken ($t0 = 1) — base case next', '#FDECEC', '#B91C1C', '#7F1D1D', ['Disable', 'Remove']),
+        lines: build({ 30: '$sp = 7fffefec', 31: 'mem ← 00400068', 32: 'mem ← 1', 33: '$t0 = 1', 34: 'next → not taken' }, { 34: { k: 'cur' }, 42: { bp: true, bpOff: true } }),
+        con: 'idle', dock: 'bp',
+        hist: { knob: '100%', marks: ['31%', '58%', '88%'], label: 'step 48 · ticks = breakpoint hits' },
+        status: { first: '● BREAKPOINT', color: '#F87171', items: ['PC 0x00400050', 'STEP 48', '1 DISABLED (LINE 42)'], right: 'HIT 3 TIMES · F5 CONTINUES TO THE NEXT HIT' },
+      },
+      exception: {
+        controls: ctl({ step: 1, over: 1, out: 1 }), primary: { label: '↻ Run again', bg: '#10233F' }, speed: 'Speed 30/s ▾', bp: 'Breakpoints 1',
+        crumb: 'fact.asm · main ▸ fact(3) ▸ line 31 · stopped by an exception',
+        banner: B(true, 'Address error on store (AdES)', 'sw needs a multiple of 4 — $sp + 4 = 0x7fffeffa', '#FDECEC', '#B91C1C', '#7F1D1D', ['◀ Back', 'Explain']),
+        lines: build({ 30: '$sp = 7fffeff6  ⚠ was -6, not -8', 31: '✕ 7fffeffa not a multiple of 4' }, { 30: { k: 'warn' }, 31: { k: 'bad' } }).map((l) => (l.n === 30 ? Object.assign(l, { ops: '$sp, $sp, -6' }) : l)),
+        con: 'exception', dock: 'exception',
+        hist: { knob: '100%', marks: [], label: '12 steps recorded · Back (F8) returns to the sw' },
+        status: { first: '✕ STOPPED · AdES (5)', color: '#F87171', items: ['PC 0x00400044', 'STEP 12', 'NO HANDLER'], right: 'RUNTIME ERROR - SEE MESSAGES' },
+      },
+      exited: {
+        controls: ctl({ step: 1, over: 1, out: 1 }), primary: { label: '↻ Run again', bg: '#15803D' }, speed: 'Speed 30/s ▾', bp: 'Breakpoints 1',
+        crumb: 'fact.asm · finished · numbers show how many times each line ran',
+        banner: B(true, 'Program finished', 'exit code 0 · 1,204 steps · fact ran 78×: 12 base, 66 recursive', '#ECFDF3', '#15803D', '#14532D', ['Back to review', 'Statistics']),
+        lines: build({ 30: '×78', 31: '×78', 32: '×78', 33: '×78', 34: '×78', 35: '×12', 36: '×12', 37: '×12', 38: '×66', 39: '×66', 40: '×66', 41: '×66', 42: '×66', 43: '×66', 44: '×66' }, {}),
+        con: 'exited', dock: 'halt_exit2',
+        hist: { knob: '100%', marks: ['31%', '58%', '88%'], label: '1,204 steps recorded · drag to review any of them' },
+        status: { first: '■ FINISHED · EXIT CODE 0', color: '#7FD8A0', items: ['STEPS 1,204', '0.04 S', 'NO EXCEPTIONS'], right: 'RESET (F12) STARTS OVER · BACK (F8) REVIEWS' },
+      },
+      rewound: {
+        controls: ctl({}), primary: { label: 'Continue', bg: '#10233F' }, speed: 'Speed 30/s ▾', bp: 'Breakpoints 1',
+        crumb: 'fact.asm · main ▸ fact(2) ▸ line 33 · viewing the past',
+        banner: B(true, 'Rewound to step 40 of 52', 'Step/Continue replay · editing anything drops the 12 later steps', '#FFF1D6', '#C2410C', '#9A3412', ['Jump to latest']),
+        lines: build({ 30: '$sp = 7fffeff4', 31: 'mem ← 00400038', 32: 'mem ← 2', 33: 'next → $t0 = 0' }, { 33: { k: 'cur' } }),
+        con: 'idle', dock: 'rew',
+        hist: { knob: '77%', marks: ['31%', '58%', '88%'], label: 'step 40 / 52 · ▓ = recorded future' },
+        status: { first: '◀ REWOUND', color: '#F0B232', items: ['STEP 40 / 52', 'PC 0x0040004c'], right: '12 LATER STEPS ARE KEPT UNTIL YOU CHANGE SOMETHING' },
+      },
+    };
+    const SL = [
+      L('1,198', '', '', '', '# ─── merge two sorted halves of input_array_of_unsorted_student_scores_for_lab7 into tmp, then copy back ───', ''),
+      L('1,199', 'merge_sorted_halves_into_buffer:', '', '', '', ''),
+      L('1,200', '', 'addiu', '$sp, $sp, -32', '# save $s0–$s5, $ra, $fp', '$sp = 7ff851cc'),
+      L('1,201', '', 'sw', '$ra, 28($sp)', '', 'mem ← 004012c8'),
+      L('1,202', '', 'move', '$s0, $a0', '# lo', '$s0 = 0'),
+      L('1,203', '', 'move', '$s1, $a1', '# hi', '$s1 = 0'),
+      L('1,204', '', 'lw', '$t0, input_array_of_unsorted_student_scores_for_lab7($t1)', '# a[i]', '$t0 = 87', { bp: true }),
+      L('1,205', '', 'lw', '$t2, input_array_of_unsorted_student_scores_for_lab7($t3)', '# a[j]', 'next → $t2 = 92', { k: 'cur' }),
+      L('1,206', '', 'slt', '$t4, $t2, $t0', '# is a[j] < a[i]? if so take from the right half, otherwise from the left half', ''),
+      L('1,207', '', 'bne', '$t4, $zero, merge_sorted_halves_into_buffer_take_right', '', ''),
+      L('1,208', '', 'nop', '', '# delay slot', ''),
+      L('1,209', '', 'sw', '$t0, tmp($t5)', '', ''),
+      L('1,210', '', 'addiu', '$t1, $t1, 4', '', ''),
+      L('1,211', 'L1:', 'addiu', '$t5, $t5, 4', '', ''),
+      L('1,212', '', 'j', 'merge_sorted_halves_into_buffer_loop', '', ''),
+      L('1,213', '', 'nop', '', '', ''),
+    ];
+    S.stress = {
+      controls: ctl({}), primary: { label: 'Continue', bg: '#10233F' }, speed: 'Speed 30/s ▾', bp: 'Breakpoints 14',
+      crumb: 'sorting_lab.asm · main ▸ msort ×31,201 ▸ merge_sorted_halves_into_buffer ▸ line 1,205',
+      banner: NB, lines: SL, con: 'edge', dock: 'edge',
+      hist: { knob: '100%', marks: ['2%', '3%', '5%', '9%', '12%', '20%', '21%', '22%', '50%', '51%', '70%', '71%', '72%', '98%'], label: 'step 1,048,576 · history full, oldest dropped' },
+      status: { first: '● PAUSED', color: '#E8EEF8', items: ['PC 0x00401314', 'STEP 1,048,576', 'DELAY SLOTS ON', 'HISTORY FULL'], right: 'SORTING_LAB.ASM + MACROS.ASM + HANDLERS.ASM · 1,856 LINES · 298 LABELS · 14 BREAKPOINTS' },
+    };
+    const mainLines = [
+      [10, '', '.text', '', ''], [11, '', '.globl', 'main', ''], [12, 'main:', 'la', '$a0, s_title', '# print the title'], [13, '', 'li', '$v0, 4', ''], [14, '', 'syscall', '', ''],
+      [15, 'ask:', 'li', '$v0, 5', '# read_int → $v0'], [16, '', 'syscall', '', ''], [17, '', 'move', '$s0, $v0', '# n'], [18, '', 'slti', '$t1, $s0, 13', '# 13! overflows'], [19, '', 'beq', '$t1, $zero, too_big', ''],
+      [20, '', 'move', '$a0, $s0', '# print n'], [21, '', 'li', '$v0, 1', ''], [22, '', 'syscall', '', ''], [23, '', 'move', '$a0, $s0', '# argument'], [24, '', 'jal', 'fact', '# v0 = fact(n)'], [25, '', 'move', '$s1, $v0', ''], [26, '', 'j', 'print', ''],
+    ];
+    const inHints = { 15: '$v0 = 5', 16: '⏳ waiting for read_int', 25: '$s1 = 1 (last time)' };
+    S.input = Object.assign({}, S.paused, { dock: 'inp',
+      controls: ctl({ step: 1, over: 1, out: 1 }),
+      crumb: 'fact.asm · main ▸ line 16 · syscall 5 (read_int)',
+      banner: B(true, 'Waiting for input', 'type a whole number in the console and press Enter', '#FFF1D6', '#C2410C', '#9A3412', ['Focus console']),
+      lines: mainLines.map(([n, label, mn, ops, comment]) => L(n, label, mn, ops, comment, inHints[n] || '', n === 16 ? { k: 'cur' } : {})),
+      con: 'input',
+      hist: { knob: '100%', marks: ['31%'], label: 'step 31 · drag to rewind' },
+      status: { first: '● WAITING FOR INPUT', color: '#F0B232', items: ['PC 0x00400014', 'STEP 31', 'SYSCALL 5'], right: 'TYPE A NUMBER IN THE CONSOLE' },
+    });
+    // Background for WbWindow's syscall dialogs: same moment as "input", but a modal dialog (svc = 50 / 54 / 56) has the focus, not the console.
+    const DLG = { '50': 'ConfirmDialog', '54': 'InputDialogString', '56': 'MessageDialogInt' };
+    const svc = DLG[this.props.svc] ? this.props.svc : '54';
+    S.dialog = Object.assign({}, S.input, {
+      crumb: 'fact.asm · main ▸ line 16 · syscall ' + svc + ' (' + DLG[svc] + ') · a dialog window is open',
+      banner: B(true, 'Waiting for a dialog', 'syscall ' + svc + ' opened a modal window — answer it there · the console is not waiting', '#FFF1D6', '#C2410C', '#9A3412', []),
+      lines: mainLines.map((r) => (r[0] === 15 ? [15, 'ask:', 'li', '$v0, ' + svc, '# ' + DLG[svc]] : r)).map(([n, label, mn, ops, comment]) => L(n, label, mn, ops, comment, { 15: '$v0 = ' + svc, 16: '⏳ dialog open — answer it', 25: '$s1 = 1 (last time)' }[n] || '', n === 16 ? { k: 'cur' } : {})),
+      con: 'idle',
+      status: { first: '● DIALOG OPEN', color: '#F0B232', items: ['PC 0x00400014', 'STEP 31', 'SYSCALL ' + svc], right: 'ANSWER THE DIALOG TO CONTINUE' },
+    });
+    const mk = (arr, hints, kinds) => arr.map(([n, label, mn, ops, comment]) => L(n, label, mn, ops, comment, hints[n] || '', kinds[n] || {}));
+    const halted = ctl({ step: 1, over: 1, out: 1 });
+    const again = { label: '↻ Run again', bg: '#10233F' };
+    S.paused6 = Object.assign({}, S.paused, {
+      crumb: 'fact.asm · main ▸ fact(6) ▸ fact(5) ▸ line 40', speed: 'Speed Max ▾', bp: 'Breakpoints 0',
+      banner: B(true, 'Paused', 'you pressed F6 · Continue (F5) resumes at the same speed', '#EEF2F8', '#9AABC2', '#10233F', ['Run to cursor']),
+      lines: build({ 38: '$a0 = 4', 39: 'returned $v0 = 24', 40: 'next → $a0 = 5' }, { 34: { bp: false }, 40: { k: 'cur' } }),
+      hist: { knob: '100%', marks: ['31%', '58%', '88%'], label: 'step 507 · drag to rewind' },
+      status: { first: '❚❚ PAUSED (F6)', color: '#E8EEF8', items: ['PC 0x00400068', 'STEP 507', 'SPEED MAX'], right: 'F5 CONTINUES · F7 STEPS ONE INSTRUCTION' },
+    });
+    const sl = [[10, 'main:', 'li', '$t0, 0x10010000', '# bitmap base'], [11, '', 'li', '$t1, 0x00F59E0B', '# orange'], [12, 'loop:', 'sw', '$t1, 0($t0)', '# draw one pixel'], [13, '', 'addiu', '$t0, $t0, 4', ''], [14, '', 'la', '$a0, s_frame', ''], [15, '', 'li', '$v0, 4', ''], [16, '', 'syscall', '', '# "frame N drawn"'], [17, '', 'li', '$a0, 500', ''], [18, '', 'li', '$v0, 32', '# sleep 500 ms'], [19, '', 'syscall', '', ''], [20, '', 'j', 'loop', '']];
+    S.sleeping = Object.assign({}, S.running, {
+      speed: 'Speed 30/s ▾', crumb: 'blink.asm · main ▸ loop ▸ line 19 · syscall 32 (sleep)',
+      lines: mk(sl, { 12: 'mem ← 00f59e0b', 13: '$t0 = 100100a8', 18: '$v0 = 32', 19: '◔ sleeping · 312 ms left' }, { 19: { k: 'run' } }),
+      con: 'sleeping', dock: 'sleep',
+      hist: { knob: '100%', marks: [], label: 'recording · 351 steps (sleep adds none)' },
+      status: { first: '◔ SLEEPING', color: '#93C5FD', items: ['PC 0x00400030', 'STEP 351', '312 MS LEFT'], right: 'F6 PAUSES · SLEEP TIME ISN’T COUNTED AS STEPS' },
+    });
+    const kl = [[58, '', '', '', '# ───── exception handler ─────'], [59, '', '.ktext', '0x80000180', ''], [60, 'handler:', 'mfc0', '$k0, $13', '# Cause'], [61, '', 'srl', '$k1, $k0, 2', ''], [62, '', 'andi', '$k1, $k1, 0x1f', '# ExcCode'], [63, '', 'beq', '$k1, $zero, kbd_int', '# 0 = interrupt'], [64, '', 'la', '$a0, msg_ov', ''], [65, '', 'li', '$v0, 4', ''], [66, '', 'syscall', '', '# "Overflow caught!"'], [67, '', 'mfc0', '$k0, $14', '# EPC'], [68, '', 'addiu', '$k0, $k0, 4', '# skip the add'], [69, '', 'mtc0', '$k0, $14', ''], [70, '', 'eret', '', '# back to the program'], [71, 'kbd_int:', 'lw', '$t9, 0xffff0004', '# read the key'], [72, '', 'sb', '$t9, last_key', ''], [73, '', 'eret', '', '']];
+    const kStuck = kl.map((r) => (r[0] === 68 ? [68, '', '', '', '# (forgot: addiu $k0, $k0, 4)'] : r));
+    S.handler = Object.assign({}, S.paused, {
+      crumb: 'traps.asm · ⚡︎ exception handler (.ktext) ▸ line 70 · from add on line 18',
+      banner: B(true, 'Exception handler', 'your .ktext code is handling an overflow from line 18', '#E8EEF8', '#1F5FD1', '#10233F', ['Show line 18']),
+      lines: mk(kl, { 60: '$k0 = 00000030', 62: '$k1 = 12 (Ov)', 63: 'not taken', 66: 'printed', 67: '$k0 = 00400048', 68: '$k0 = 0040004c', 69: 'EPC ← 0040004c', 70: 'next → back to 0x0040004c' }, { 70: { k: 'cur' } }),
+      dock: 'handler',
+      hist: { knob: '100%', marks: [], label: 'step 214 · Back steps out of the handler too' },
+      status: { first: '⚡︎ IN HANDLER · Ov', color: '#93C5FD', items: ['PC 0x800001ac', 'EXL = 1', 'STEP 214'], right: 'STEP (F7) RUNS ERET AND RETURNS TO YOUR CODE' },
+    });
+    S.interrupt = Object.assign({}, S.paused, {
+      crumb: 'traps.asm · ⚡︎ interrupt ▸ kbd_int ▸ line 71 · main was at line 16',
+      banner: B(true, 'Keyboard interrupt', 'key “a” arrived — your handler runs, then eret resumes main', '#E8EEF8', '#1F5FD1', '#10233F', ['Show main']),
+      lines: mk(kl, { 60: '$k0 = 00000100', 62: '$k1 = 0 (interrupt)', 63: 'taken', 71: 'next → $t9 = 0x61 \'a\'' }, { 71: { k: 'cur' } }),
+      dock: 'interrupt',
+      hist: { knob: '100%', marks: [], label: 'step 902 · drag to rewind' },
+      status: { first: '⚡︎ INTERRUPT · KEYBOARD', color: '#93C5FD', items: ['PC 0x800001b0', 'EXL = 1', 'STEP 902'], right: 'MAIN RESUMES AT 0x00400040 AFTER ERET' },
+    });
+    S.stuck = Object.assign({}, S.paused, {
+      crumb: 'traps.asm · ⚡︎ exception handler · pass 1,000',
+      banner: B(true, 'Handler loop', 'same exception ×1,000 — EPC never moves past the add', '#FDECEC', '#B91C1C', '#7F1D1D', ['◀ Back', 'Explain']),
+      lines: mk(kStuck, { 67: '$k0 = 00400048', 69: 'EPC ← 00400048 (unchanged)', 70: '→ 0x00400048 again · pass 1,000' }, { 68: { k: 'warn' }, 70: { k: 'bad' } }),
+      con: 'stuck', dock: 'stuck',
+      hist: { knob: '100%', marks: [], label: 'step 12,004 · drag to rewind' },
+      status: { first: '❚❚ PAUSED (F6) · REPEATING EXCEPTION', color: '#F87171', items: ['PC 0x800001a8', 'PASS 1,000', 'STEP 12,004'], right: 'FIX: ADD 4 TO EPC BEFORE ERET' },
+    });
+    const e2 = [[45, 'too_big:', 'la', '$a0, s_limit', '# "13! does not fit…"'], [46, '', 'li', '$v0, 4', ''], [47, '', 'syscall', '', ''], [48, '', 'li', '$a0, 3', '# exit code 3 = bad input'], [49, '', 'li', '$v0, 17', '# exit2 (with a code)'], [50, '', 'syscall', '', '']];
+    S.exit2 = Object.assign({}, S.exited, {
+      controls: halted, primary: again, crumb: 'fact.asm · finished at too_big ▸ line 50',
+      banner: B(true, 'Finished with exit code 3', 'syscall 17 (exit2) · a non-zero code usually means “something went wrong”', '#FFF6E5', '#B45309', '#7C2D12', ['Back to review']),
+      lines: mk(e2, { 48: '$a0 = 3', 49: '$v0 = 17', 50: '■ exit(3)' }, { 50: { k: 'warn' } }),
+      con: 'exit2', dock: 'halt_e2',
+      hist: { knob: '100%', marks: [], label: '418 steps recorded · drag to review' },
+      status: { first: '■ FINISHED · EXIT CODE 3', color: '#F0B232', items: ['STEPS 418', 'SYSCALL 17'], right: 'RESET (F12) STARTS OVER · BACK (F8) REVIEWS' },
+    });
+    const bj = [[54, 'done:', 'la', '$a0, s_bye', '# "bye"'], [55, '', 'li', '$v0, 4', ''], [56, '', 'syscall', '', ''], [57, '', '', '', '# main is finished, so…'], [58, '', 'jr', '$ra', '# ✕ nothing called main'], [59, '', '', '', ''], [60, '', '', '', '# (end of file)']];
+    S.badjump = Object.assign({}, S.exited, {
+      controls: halted, primary: again, crumb: 'fact.asm · stopped after line 58 · PC = 0x00000000',
+      banner: B(true, 'Address error (AdEL) at 0x00000000', 'main ended with jr $ra but $ra was 0 — end with li $v0, 10 / syscall', '#FDECEC', '#B91C1C', '#7F1D1D', ['◀ Back', 'Explain']),
+      lines: mk(bj, { 56: 'printed "bye"', 58: '$ra = 0 → jumped to 0x00000000' }, { 58: { k: 'bad' } }),
+      con: 'badjump', dock: 'badjump',
+      hist: { knob: '100%', marks: [], label: '1,187 steps recorded · Back returns to the jr' },
+      status: { first: '✕ STOPPED · AdEL (PC = 0)', color: '#F87171', items: ['PC 0x00000000', 'STEP 1,187'], right: 'BACK (F8) RETURNS TO THE JR $RA' },
+    });
+    S.syscallerr = Object.assign({}, S.exited, {
+      controls: halted, primary: again, crumb: 'fact.asm · main ▸ line 22 · syscall',
+      banner: B(true, 'Unknown syscall 99', '$v0 must hold a service number — line 21 sets 99 (print_int is 1)', '#FDECEC', '#B91C1C', '#7F1D1D', ['◀ Back', 'Syscall list']),
+      lines: mk(mainLines.map((r) => (r[0] === 21 ? [21, '', 'li', '$v0, 99', '# typo: meant 1'] : r)), { 15: '$v0 = 5', 17: '$s0 = 4', 20: '$a0 = 4', 21: '$v0 = 99', 22: '✕ no syscall service 99' }, { 21: { k: 'warn' }, 22: { k: 'bad' } }),
+      con: 'syscallerr', dock: 'halt_syscall',
+      hist: { knob: '100%', marks: [], label: '22 steps recorded' },
+      status: { first: '✕ STOPPED · INVALID SYSCALL', color: '#F87171', items: ['PC 0x0040002c', 'STEP 22', '$V0 = 99'], right: 'BACK (F8) · FIX LINE 21 IN WRITE' },
+    });
+    const fo = [[58, 'done:', 'la', '$a0, s_bye', ''], [59, '', 'li', '$v0, 4', ''], [60, '', 'syscall', '', '# "bye"'], [61, '', '', '', '# end of file (no li $v0, 10 / syscall)']];
+    S.falloff = Object.assign({}, S.exited, {
+      controls: halted, primary: again, crumb: 'fact.asm · finished after line 60',
+      banner: B(true, 'Program finished', 'it dropped off the bottom — no syscall 10, so the simulator stopped after the last line', '#ECFDF3', '#15803D', '#14532D', ['Back to review']),
+      lines: mk(fo, { 60: 'printed "bye"' }, {}),
+      con: 'falloff', dock: 'halt_falloff',
+      hist: { knob: '100%', marks: [], label: '97 steps recorded' },
+      status: { first: '✔ FINISHED (END OF PROGRAM)', color: '#7FD8A0', items: ['STEPS 97'], right: 'TIP: END WITH li $v0, 10 / syscall' },
+    });
+    // ---- runtime exceptions with no handler (the program halts; CP0 records the cause)
+    const errBase = { controls: halted, primary: again, speed: 'Speed 30/s ▾', bp: 'Breakpoints 1' };
+    const RED = ['#FDECEC', '#B91C1C', '#7F1D1D'];
+    const mainVar = (subs) => mainLines.map((r) => subs[r[0]] || r);
+    S.overflow = Object.assign({}, S.exited, errBase, {
+      crumb: 'fact.asm · main ▸ line 25 · 5th round · stopped by an exception',
+      banner: B(true, 'Arithmetic overflow (Ov)', '2395008000 needs 33 bits as a signed value · $s2 was not changed · addu would wrap', RED[0], RED[1], RED[2], ['◀ Back', 'Explain']),
+      lines: mk(mainVar({ 25: [25, '', 'add', '$s2, $s2, $v0', '# total += n!'] }), { 15: '$v0 = 5', 16: 'read 12', 17: '$s0 = 12', 18: '$t1 = 1', 19: 'not taken', 22: 'printed 12', 23: '$a0 = 12', 24: 'returned $v0 = 479001600', 25: '✕ 1916006400 + 479001600 > 2³¹−1' }, { 25: { k: 'bad' } }),
+      con: 'overflow', dock: 'overflow',
+      hist: { knob: '100%', marks: [], label: '803 steps recorded · Back (F8) returns to the add' },
+      status: { first: '✕ STOPPED · Ov (12)', color: '#F87171', items: ['PC 0x00400038', 'STEP 803', 'NO HANDLER'], right: 'RUNTIME ERROR - SEE MESSAGES' },
+    });
+    S.trap = Object.assign({}, S.exited, errBase, {
+      crumb: 'fact.asm · main ▸ line 19 · n = 13 · stopped by a trap',
+      banner: B(true, 'Trap (Tr)', 'teq $t1, $zero fired: 0 == 0 (n = 13 is too big) · a trap is an assertion that stops the program', RED[0], RED[1], RED[2], ['◀ Back', 'Explain']),
+      lines: mk(mainVar({ 19: [19, '', 'teq', '$t1, $zero', '# stop if n ≥ 13'] }), { 15: '$v0 = 5', 16: 'read 13', 17: '$s0 = 13', 18: '$t1 = 0 (13 < 13 is false)', 19: '✕ trap: 0 == 0' }, { 19: { k: 'bad' } }),
+      con: 'trap', dock: 'trap',
+      hist: { knob: '100%', marks: [], label: '9 steps recorded · Back (F8) returns to the teq' },
+      status: { first: '✕ STOPPED · Tr (13)', color: '#F87171', items: ['PC 0x00400020', 'STEP 9', 'NO HANDLER'], right: 'RUNTIME ERROR - SEE MESSAGES' },
+    });
+    const tooBig = base.filter((r) => r[0] >= 36).concat([[45, 'too_big:', 'break', '1', '# TODO: explain the limit, then exit'], [46, '', 'la', '$a0, s_limit', ''], [47, '', 'li', '$v0, 4', ''], [48, '', 'syscall', '', ''], [49, '', 'li', '$v0, 10', ''], [50, '', 'syscall', '', '']]);
+    S.brk = Object.assign({}, S.exited, errBase, {
+      crumb: 'fact.asm · main ▸ too_big ▸ line 45 · beq on line 19 jumped here (n = 13)',
+      banner: B(true, 'Break instruction (Bp)', 'break instruction executed (code 1) · break stops the program on purpose', RED[0], RED[1], RED[2], ['◀ Back', 'Show line 19']),
+      lines: mk(tooBig, { 45: '✕ break 1 · stopped' }, { 45: { k: 'bad' } }),
+      con: 'brk', dock: 'brk',
+      hist: { knob: '100%', marks: [], label: '10 steps recorded · Back (F8) returns to the break' },
+      status: { first: '✕ STOPPED · Bp (9)', color: '#F87171', items: ['PC 0x0040007c', 'STEP 10', 'NO HANDLER'], right: 'RUNTIME ERROR - SEE MESSAGES' },
+    });
+    S.divzero = Object.assign({}, S.exited, errBase, {
+      crumb: 'fact.asm · main ▸ line 25 · n = 0 · stopped inside div',
+      banner: B(true, 'Division by zero', 'div $s1, $v0, $s0 runs break when the divisor is 0 — so Cause says Bp (9), not a divide error', RED[0], RED[1], RED[2], ['◀ Back', 'Explain']),
+      lines: mk(mainVar({ 25: [25, '', 'div', '$s1, $v0, $s0', '# n! / n = (n-1)!'] }), { 15: '$v0 = 5', 16: 'read 0', 17: '$s0 = 0', 18: '$t1 = 1', 19: 'not taken', 22: 'printed 0', 23: '$a0 = 0', 24: 'returned $v0 = 1', 25: '✕ divisor $s0 is 0 → break' }, { 25: { k: 'bad' } }),
+      con: 'divzero', dock: 'divzero',
+      hist: { knob: '100%', marks: [], label: '24 steps recorded · Back (F8) returns to the check' },
+      status: { first: '✕ STOPPED · Bp (9) · DIVISION BY ZERO', color: '#F87171', items: ['PC 0x0040003c', 'STEP 24', 'NO HANDLER'], right: 'RUNTIME ERROR - SEE MESSAGES' },
+    });
+    const patch = [[10, '', '.text', '', ''], [11, 'main:', 'la', '$t0, fact', '# fact’s first instruction'], [12, '', 'li', '$t1, 0x24020001', '# machine code of li $v0, 1'], [13, '', 'sw', '$t1, 0($t0)', '# patch fact to return 1 at once'], [14, '', 'li', '$a0, 5', ''], [15, '', 'jal', 'fact', ''], [16, '', 'move', '$s0, $v0', ''], [17, '', 'move', '$a0, $s0', ''], [18, '', 'li', '$v0, 1', '# print_int'], [19, '', 'syscall', '', ''], [20, '', 'li', '$a0, 10', '# newline'], [21, '', 'li', '$v0, 11', ''], [22, '', 'syscall', '', ''], [23, '', 'li', '$v0, 10', '# exit'], [24, '', 'syscall', '', ''], [25, '', '', '', ''], [26, 'fact:', 'addi', '$sp, $sp, -8', '# 0x00400040']];
+    S.textstore = Object.assign({}, S.exited, errBase, {
+      crumb: 'fact_patch.asm · main ▸ line 13 · Self-modifying code is off',
+      banner: B(true, 'Store into .text blocked (AdES)', '0x00400040 is in .text, which is read-only', RED[0], RED[1], RED[2], ['◀ Back', 'Settings ▸ Self-modifying code']),
+      lines: mk(patch, { 11: '$t0 = 00400040', 12: '$t1 = 24020001', 13: '✕ 0x00400040 is in .text (read-only)', 26: 'unchanged' }, { 13: { k: 'bad' } }),
+      con: 'textstore', dock: 'textstore',
+      hist: { knob: '100%', marks: [], label: '5 steps recorded · Back (F8), turn the setting on, then Continue' },
+      status: { first: '✕ STOPPED · AdES (5)', color: '#F87171', items: ['PC 0x00400010', 'STEP 5', 'SELF-MODIFYING CODE OFF'], right: 'RUNTIME ERROR - SEE MESSAGES' },
+    });
+    const rawDiv = mainVar({ 25: [25, '', 'div', '$v0, $s0', '# HI, LO ← n! ÷ n'], 26: [26, '', 'mflo', '$s1', '# (n-1)!'] }).filter((r) => r[0] > 10).concat([[27, '', 'j', 'print', '']]);
+    S.divraw = Object.assign({}, S.paused, {
+      crumb: 'fact.asm · main ▸ line 27 · n = 0 · no exception happened',
+      banner: B(true, 'Proposed · silent division by zero', 'div by 0 raised nothing, HI/LO kept (as in MARS) · mflo read an old 6 · no warning today', '#FFF6E5', '#B45309', '#7C2D12', ['Explain']),
+      lines: mk(rawDiv, { 16: 'read 0', 17: '$s0 = 0', 22: 'printed 0', 24: 'returned $v0 = 1', 25: '⚠ ÷ 0 · HI, LO unchanged', 26: '$s1 = 6 ← stale LO (from n = 4)', 27: 'next → prints “! / 0 = 6”' }, { 25: { k: 'warn' }, 26: { k: 'warn' }, 27: { k: 'cur' } }),
+      con: 'divraw', dock: 'divraw',
+      hist: { knob: '100%', marks: [], label: 'step 87 · nothing went wrong as far as the CPU knows' },
+      status: { first: '● PAUSED', color: '#E8EEF8', items: ['PC 0x00400040', 'STEP 87', 'NO EXCEPTION'], right: 'PROPOSED: WARN WHEN DIV / DIVU DIVIDE BY 0' },
+    });
+    // ---- step-back limits
+    S.histstart = Object.assign({}, S.paused, {
+      controls: ctl({ back: 1 }), primary: { label: '▶ Run', bg: '#10233F' },
+      crumb: 'fact.asm · main ▸ line 12 · just reset — nothing has run yet',
+      banner: B(true, 'Nothing to undo', 'no instruction has been executed since the program was loaded or reset — step (F7) or run (F5) first', '#FFF6E5', '#B45309', '#7C2D12', ['Step (F7)']),
+      lines: mk(mainLines, { 12: 'next → $a0 = 10010000' }, { 12: { k: 'cur' } }),
+      con: 'fresh', dock: 'histstart',
+      hist: { knob: '0%', marks: [], label: 'step 0 · nothing recorded yet · keeps up to 50,000', knobColor: '#9AABC2' },
+      status: { first: '● READY', color: '#E8EEF8', items: ['PC 0x00400000', 'STEP 0', 'HISTORY 0 / 50,000'], right: 'NOTHING TO UNDO: NO INSTRUCTION HAS BEEN EXECUTED SINCE THE PROGRAM WAS LOADED OR RESET.' },
+      tip: { show: true, left: '372px', text: 'Nothing to undo yet: no instruction has been executed.', note: 'Back is disabled until something has run. Pressing F8 anyway shows the warning in the status bar.' },
+    });
+    S.histoff = Object.assign({}, S.paused, {
+      controls: ctl({ back: 1 }),
+      crumb: 'fact.asm · main ▸ fact(2) ▸ line 40 · step-back history is off',
+      banner: B(true, 'Step back is off', 'Settings ▸ Machine ▸ Step-back history is 0 steps, so nothing is recorded · 50,000 is the default', '#FFF6E5', '#B45309', '#7C2D12', ['Open Settings']),
+      hist: { knob: '0%', marks: [], label: 'not recording · limit 0 steps', future: 'repeating-linear-gradient(45deg, #DCE5F0 0 4px, #EEF2F8 4px 8px)', knobColor: '#9AABC2' },
+      status: { first: '● PAUSED', color: '#E8EEF8', items: ['PC 0x00400068', 'STEP 52', 'HISTORY OFF'], right: 'STEP BACK IS OFF: SET A STEP-BACK HISTORY LIMIT ABOVE 0 IN SETTINGS.' },
+      tip: { show: true, left: '372px', text: 'Step back is off: set a history limit above 0 in Settings.', note: '0 turns undo off (slightly faster). Each remembered step takes about 0.7 KB.' },
+    });
+    // ---- Step Over / Step Out
+    const sortMain = [[20, 'main:', 'la', '$a0, msg_prompt', ''], [21, '', 'li', '$v0, 4', ''], [22, '', 'syscall', '', ''], [23, '', 'li', '$v0, 5', '# how many scores?'], [24, '', 'syscall', '', ''], [25, '', 'move', '$s0, $v0', ''], [26, '', 'la', '$a0, input_array_of_unsorted_student_scores_for_lab7', ''], [27, '', 'li', '$a1, 0', '# lo'], [28, '', 'addiu', '$a2, $s0, -1', '# hi'], [29, '', 'jal', 'msort', '# sort a[lo..hi]'], [30, '', 'la', '$a0, msg_done', ''], [31, '', 'li', '$v0, 4', ''], [32, '', 'syscall', '', ''], [33, '', 'li', '$v0, 10', ''], [34, '', 'syscall', '', '']];
+    S.stepover = Object.assign({}, S.running, {
+      speed: 'Speed 30/s ▾', bp: 'Breakpoints 0',
+      crumb: 'sorting_lab.asm · main ▸ line 29 · stepping over jal msort',
+      banner: B(true, 'Stepping over the call…', 'line 29: jal msort runs at max speed until it returns · F6, F8 or F12 stops it', '#E8EEF8', '#1F5FD1', '#10233F', ['❚❚ Pause (F6)']),
+      lines: mk(sortMain, { 23: '$v0 = 5', 24: 'read 4096', 25: '$s0 = 4096', 27: '$a1 = 0', 28: '$a2 = 4095', 29: '⮩ in msort · 1,204,311 instructions so far', 30: 'stops here when msort returns' }, { 29: { k: 'run' } }),
+      con: 'stepover', dock: 'stepover',
+      hist: { knob: '100%', marks: [], label: 'recording · 1,204,323 steps (Back keeps the newest 50,000)' },
+      status: { first: '⮩ STEPPING OVER', color: '#93C5FD', items: ['MAX SPEED (STEP OVER)', 'STEP 1,204,323'], right: 'STOPS EARLY AT A BREAKPOINT · RESULT GOES TO MESSAGES' },
+      pkey: 'F6',
+    });
+    S.stepout = Object.assign({}, S.paused, {
+      crumb: 'fact.asm · main ▸ fact(2) ▸ line 40 · back from fact(1)',
+      banner: B(true, 'Returned to the caller (8 instructions)', 'fact(1) ran to its jr $ra · stopped after the jal on line 39 · logged in Messages', '#ECFDF3', '#15803D', '#14532D', ['◀ Back to fact(1)']),
+      lines: build({ 30: '$sp = 7fffefec', 31: 'mem ← 00400068', 32: 'mem ← 1', 33: '$t0 = 1', 34: 'not taken', 35: '$v0 = 1', 36: '$sp = 7fffeff4', 37: '→ returned to line 40', 40: 'next → $a0 = 2' }, { 34: { bp: false }, 40: { k: 'cur' } }),
+      con: 'stepout', bp: 'Breakpoints 0',
+      hist: { knob: '100%', marks: [], label: 'step 52 · Back undoes the 8 steps one at a time' },
+      status: { first: '● PAUSED', color: '#E8EEF8', items: ['PC 0x00400068', 'STEP 52', 'DELAY SLOTS OFF'], right: 'RETURNED TO THE CALLER (8 INSTRUCTIONS)' },
+    });
+    S.outmain = Object.assign({}, S.running, {
+      speed: 'Speed 30/s ▾', bp: 'Breakpoints 0',
+      crumb: 'fact.asm · F11 pressed in main (line 12, $ra = 0) — running like Continue',
+      banner: B(true, 'Step Out from main runs like Continue', '$ra was 0 at F11: nothing called main · stops at exit, a breakpoint or F6', '#E8EEF8', '#1F5FD1', '#10233F', ['❚❚ Pause (F6)']),
+      lines: build({ 33: '▶ running (snapshot)' }, { 33: { k: 'run' }, 34: { bp: false } }),
+      con: 'outmain', dock: 'running',
+      hist: { knob: '100%', marks: [], label: 'recording · 1,912 steps' },
+      status: { first: '▶ RUNNING (STEP OUT)', color: '#7FD8A0', items: ['MAX SPEED (STEP OUT)', 'STEP 1,912'], right: 'NO JR $RA AT THIS LEVEL, SO IT NEVER “RETURNS”' },
+      pkey: 'F6',
+    });
+    const s = S[st] || S.paused;
+    const one = (k, keys) => { const o = {}; keys.forEach((x) => { o[x] = x === k; }); return o; };
+    const hist = Object.assign({ future: st === 'rewound' ? 'repeating-linear-gradient(45deg, #DCE5F0 0 4px, #EEF2F8 4px 8px)' : 'transparent', knobColor: st === 'rewound' ? '#C2410C' : '#C2410C' }, s.hist);
+    return {
+      controls: s.controls, primary: s.primary, primaryKey: s.pkey || ((st === 'running' || st === 'sleeping') ? 'F6' : 'F5'), speed: s.speed, bpLabel: s.bp, crumb: s.crumb, banner: s.banner, lines: s.lines,
+      numW: st === 'stress' ? '50px' : '32px',
+      con: one(s.con, ['input', 'idle', 'running', 'exited', 'exception', 'edge', 'sleeping', 'exit2', 'badjump', 'syscallerr', 'falloff', 'stuck', 'overflow', 'trap', 'brk', 'divzero', 'textstore', 'divraw', 'stepover', 'stepout', 'outmain', 'fresh']),
+      dock: one(s.dock, ['normal', 'running', 'exception', 'edge', 'handler', 'interrupt', 'stuck', 'badjump', 'sleep', 'halt_exit2', 'halt_e2', 'halt_falloff', 'halt_syscall', 'overflow', 'trap', 'brk', 'divzero', 'textstore', 'divraw', 'histstart', 'stepover', 'bp', 'rew', 'inp']),
+      hist, status: s.status, tip: s.tip || { show: false, left: '0px', text: '', note: '' },
+    };
+  }
+}
+</script>
+</body>
+</html>

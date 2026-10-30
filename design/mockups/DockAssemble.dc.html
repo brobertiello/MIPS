@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Assemble side dock</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 500px; height: 778px; box-sizing: border-box; background: #FFFFFF; border: 2px solid #10233F; color: #10233F; font-family: 'IBM Plex Sans', system-ui, sans-serif; display: flex; flex-direction: column; overflow: hidden">
+  <div style="height: 36px; flex-shrink: 0; display: flex; align-items: stretch; padding: 0 8px; border-bottom: 1px solid #10233F">
+    <sc-for list="{{tabs}}" as="t" hint-placeholder-count="4">
+      <button onClick="{{t.pick}}" style="border: 0; background: transparent; padding: 0 10px; font: 600 12px 'IBM Plex Sans', sans-serif; color: {{t.color}}; border-bottom: {{t.bar}}; cursor: pointer; white-space: nowrap">{{t.label}}</button>
+    </sc-for>
+  </div>
+  <sc-if value="{{stale}}" hint-placeholder-val="{{false}}">
+    <div style="flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: #FFF1D6; border-bottom: 1px solid #C2410C; font-size: 12px; color: #9A3412"><b>Out of date</b><span>source changed since 10:42 (2 edits)</span><span style="margin-left: auto; padding: 1px 8px; background: #10233F; color: #FFFFFF; font-weight: 600">Re-assemble F3</span></div>
+  </sc-if>
+
+  <!-- REPORT -->
+  <sc-if value="{{is.report}}" hint-placeholder-val="{{true}}">
+    <div style="flex: 1; padding: 14px; display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: hidden">
+      <div style="border: 2px solid {{rep.color}}; background: {{rep.bg}}; padding: 10px 12px; display: flex; align-items: center; gap: 10px"><span style="font-size: 20px; color: {{rep.color}}">{{rep.icon}}</span><div style="min-width: 0"><b style="font-size: 15px">{{rep.title}}</b><div style="font-size: 12px; color: #4A5B74">{{rep.sub}}</div></div></div>
+      <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px">
+        <sc-for list="{{stats}}" as="s" hint-placeholder-count="6">
+          <div style="border: 1px solid #9AABC2; padding: 8px 10px; min-width: 0"><div style="font-family: 'IBM Plex Mono', monospace; font-size: 20px; font-weight: 600; color: {{s.color}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{s.v}}</div><div style="font-size: 11.5px; color: #4A5B74">{{s.k}}</div></div>
+        </sc-for>
+      </div>
+      <sc-if value="{{showMix}}" hint-placeholder-val="{{true}}">
+        <div style="display: flex; flex-direction: column; gap: 5px">
+          <div style="font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: #4A5B74">INSTRUCTION MIX</div>
+          <sc-for list="{{mix}}" as="m" hint-placeholder-count="5">
+            <div style="display: grid; grid-template-columns: 110px minmax(0, 1fr) 44px; align-items: center; gap: 8px; font-size: 12px"><span>{{m.k}}</span><div style="height: 10px; background: #EEF2F8"><div style="height: 10px; width: {{m.w}}; background: #1F5FD1"></div></div><span style="font-family: 'IBM Plex Mono', monospace; text-align: right">{{m.n}}</span></div>
+          </sc-for>
+        </div>
+      </sc-if>
+      <div style="font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: #4A5B74">{{msgHead}}</div>
+      <sc-for list="{{repMsgs}}" as="r" hint-placeholder-count="2">
+        <div style="border: 1px solid #9AABC2; border-left: 4px solid {{r.color}}; padding: 8px 10px; font-size: 12.5px; line-height: 18px"><b style="color: {{r.color}}">{{r.kind}}</b> <span style="font-family: 'IBM Plex Mono', monospace; color: #1F5FD1; text-decoration: underline">{{r.loc}}</span> {{r.text}}<span style="float: right; font-family: 'IBM Plex Mono', monospace; font-weight: 600; color: {{r.color}}">{{r.count}}</span></div>
+      </sc-for>
+      <div style="margin-top: auto; display: flex; gap: 8px">
+        <span style="flex: 1; text-align: center; padding: 9px 0; background: {{cta.bg}}; color: {{cta.fg}}; border: {{cta.border}}; font-weight: 600; font-size: 13px">{{cta.label}}</span>
+        <span style="padding: 9px 12px; border: 1px solid {{cta.side}}; color: {{cta.sideFg}}; font-size: 13px">Export dump…</span>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- LABELS & VARIABLES -->
+  <sc-if value="{{is.labels}}" hint-placeholder-val="{{false}}">
+    <div style="flex: 1; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow: hidden">
+      <div style="display: flex; gap: 8px; align-items: center"><input aria-label="Filter symbols" value="{{symFilter}}" placeholder="Filter symbols…" style="flex: 1; height: 28px; border: 1px solid #9AABC2; padding: 0 8px; font: 12.5px 'IBM Plex Sans', sans-serif; color: #10233F; background: #FFFFFF"><span style="padding: 3px 8px; border: 1px solid #10233F; font-size: 12px; white-space: nowrap">Sort: address ▾</span></div>
+      <sc-if value="{{failed}}" hint-placeholder-val="{{false}}"><div style="background: #FDECEC; border-left: 4px solid #B91C1C; padding: 7px 10px; font-size: 12.5px; color: #7F1D1D">From the failed attempt — addresses are provisional and may change once it assembles.</div></sc-if>
+      <div style="font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: #C2410C">{{dataHead}}</div>
+      <div style="display: grid; grid-template-columns: 138px 96px minmax(0, 1fr) 72px; font-size: 12px; line-height: 25px">
+        <sc-for list="{{dataSyms}}" as="d" hint-placeholder-count="6">
+          <span style="font-family: 'IBM Plex Mono', monospace; color: #C2410C; font-weight: 600; border-top: 1px dashed #B7C4D6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 6px">{{d.name}}</span><span style="font-family: 'IBM Plex Mono', monospace; border-top: 1px dashed #B7C4D6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{d.type}}</span><span style="font-family: 'IBM Plex Mono', monospace; border-top: 1px dashed #B7C4D6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 6px">{{d.init}}</span><span style="font-family: 'IBM Plex Mono', monospace; color: #4A5B74; border-top: 1px dashed #B7C4D6; text-align: right">{{d.addr}}</span>
+        </sc-for>
+      </div>
+      <div style="font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: #C2410C">{{codeHead}}</div>
+      <div style="display: grid; grid-template-columns: 170px minmax(0, 1fr) 72px; font-size: 12px; line-height: 25px">
+        <sc-for list="{{codeSyms}}" as="c" hint-placeholder-count="5">
+          <span style="font-family: 'IBM Plex Mono', monospace; font-weight: 600; color: {{c.color}}; border-top: 1px dashed #B7C4D6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 6px">{{c.name}}</span><span style="border-top: 1px dashed #B7C4D6; color: {{c.refColor}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{c.refs}}</span><span style="font-family: 'IBM Plex Mono', monospace; color: #4A5B74; border-top: 1px dashed #B7C4D6; text-align: right">{{c.addr}}</span>
+        </sc-for>
+      </div>
+      <div style="margin-top: auto; font-size: 12px; color: #4A5B74">{{symFoot}}</div>
+    </div>
+  </sc-if>
+
+  <!-- MEMORY LAYOUT -->
+  <sc-if value="{{is.layout}}" hint-placeholder-val="{{false}}">
+    <div style="flex: 1; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow: hidden">
+      <sc-if value="{{failed}}" hint-placeholder-val="{{false}}">
+        <div style="border: 1px dashed #9AABC2; padding: 24px 16px; text-align: center; font-size: 13px; color: #2C3E58; line-height: 20px">The memory layout appears once the program assembles.<br><span style="color: #4A5B74">Fix the errors in the Report tab first.</span></div>
+      </sc-if>
+      <sc-if value="{{notFailed}}" hint-placeholder-val="{{true}}">
+        <div style="display: flex; flex-direction: column; gap: 6px">
+          <div style="font-size: 12.5px; color: #4A5B74; margin-bottom: 4px">Where everything lands in the 32-bit address space (not to scale)</div>
+          <sc-for list="{{segs}}" as="s" hint-placeholder-count="8">
+            <div style="display: grid; grid-template-columns: 86px minmax(0, 1fr); gap: 10px; align-items: stretch">
+              <span style="font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; color: #4A5B74; padding-top: 4px">{{s.addr}}</span>
+              <div style="border: {{s.border}}; background: {{s.bg}}; height: {{s.h}}; box-sizing: border-box; padding: 4px 10px; display: flex; flex-direction: column; justify-content: center; min-width: 0">
+                <div style="display: flex; gap: 8px; align-items: baseline"><b style="font-size: 12.5px; white-space: nowrap">{{s.name}}</b><span style="margin-left: auto; font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; color: {{s.useColor}}; white-space: nowrap">{{s.use}}</span></div>
+                <div style="font-size: 11.5px; color: {{s.noteColor}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{s.note}}</div>
+              </div>
+            </div>
+          </sc-for>
+          <div style="font-size: 12px; color: #4A5B74; margin-top: 6px">Addresses follow the standard MARS layout — the same jump buttons appear in the Run stage’s Memory tab.</div>
+        </div>
+      </sc-if>
+    </div>
+  </sc-if>
+
+  <!-- ENCODING -->
+  <sc-if value="{{is.encoding}}" hint-placeholder-val="{{false}}">
+    <div style="flex: 1; padding: 14px; display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: hidden">
+      <sc-if value="{{failed}}" hint-placeholder-val="{{false}}">
+        <div style="border: 1px dashed #9AABC2; padding: 24px 16px; text-align: center; font-size: 13px; color: #2C3E58; line-height: 20px">No machine code yet.<br><span style="color: #4A5B74">Once it assembles, the Inspector in the Run stage can decode any hex word.</span></div>
+      </sc-if>
+      <sc-if value="{{encNormal}}" hint-placeholder-val="{{true}}">
+        <div style="display: flex; flex-direction: column; gap: 12px">
+          <div style="font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: #C2410C">SELECTED IN LISTING · 0x00400068</div>
+          <div style="display: flex; align-items: baseline; gap: 12px"><b style="font-family: 'IBM Plex Mono', monospace; font-size: 18px">lw $a0, 0($sp)</b><span style="font-size: 12px; color: #4A5B74">source line 40</span></div>
+          <div style="font-family: 'IBM Plex Mono', monospace; font-size: 22px; letter-spacing: 0.04em">0x8fa40000</div>
+          <div style="display: grid; grid-template-columns: 6fr 5fr 5fr 16fr; text-align: center; font-family: 'IBM Plex Mono', monospace">
+            <sc-for list="{{fields}}" as="f" hint-placeholder-count="4">
+              <div style="border: 2px solid #10233F; margin-left: -2px; background: {{f.bg}}; padding: 6px 2px"><div style="font-size: 12px; letter-spacing: 0.06em">{{f.bits}}</div><div style="font-family: 'IBM Plex Sans', sans-serif; font-size: 11px; color: #4A5B74; margin-top: 4px">{{f.name}}</div><div style="font-size: 13px; font-weight: 600; margin-top: 2px">{{f.val}}</div></div>
+            </sc-for>
+          </div>
+          <div style="display: grid; grid-template-columns: 6fr 5fr 5fr 16fr; font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; color: #5F7088"><span>31–26</span><span>25–21</span><span>20–16</span><span>15–0</span></div>
+          <div style="border: 1px solid #9AABC2; padding: 10px 12px; font-size: 13px; line-height: 20px; display: flex; flex-direction: column; gap: 2px">
+            <div><b>Format</b> I-type (immediate)</div>
+            <div><b>Means</b> $a0 ← memory[ $sp + 0 ]</div>
+            <div><b>Little-endian bytes</b> <span style="font-family: 'IBM Plex Mono', monospace">00 00 a4 8f</span></div>
+          </div>
+          <div style="font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: #4A5B74">FROM A PSEUDO-INSTRUCTION</div>
+          <div style="border: 1px dashed #9AABC2; padding: 10px 12px; font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; line-height: 20px; white-space: pre-line">la $a0, s_title   (line 12)
+→ lui $at, 0x1001
+→ ori $a0, $at, 0x0000</div>
+        </div>
+      </sc-if>
+      <sc-if value="{{encEdge}}" hint-placeholder-val="{{false}}">
+        <div style="display: flex; flex-direction: column; gap: 12px">
+          <div style="font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: #C2410C">SELECTED IN LISTING · 0x10010008 · DATA</div>
+          <div style="display: flex; align-items: baseline; gap: 12px"><b style="font-family: 'IBM Plex Mono', monospace; font-size: 18px">.word -1</b><span style="font-size: 12px; color: #4A5B74">input_array_…[2] · line 1,031</span></div>
+          <div style="background: #EEF2F8; padding: 8px 12px; font-size: 12.5px; line-height: 18px">This word is <b>data</b>, not an instruction — it never runs unless the PC lands here by mistake.</div>
+          <div style="display: grid; grid-template-columns: 120px minmax(0, 1fr); font-size: 13px; line-height: 26px">
+            <sc-for list="{{dataViews}}" as="v" hint-placeholder-count="6"><span style="color: #4A5B74; border-top: 1px dashed #B7C4D6">{{v.k}}</span><span style="font-family: 'IBM Plex Mono', monospace; border-top: 1px dashed #B7C4D6; overflow-wrap: anywhere">{{v.v}}</span></sc-for>
+          </div>
+          <div style="font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: #4A5B74">LONGEST EXPANSIONS IN THIS FILE</div>
+          <div style="border: 1px dashed #9AABC2; padding: 10px 12px; font-family: 'IBM Plex Mono', monospace; font-size: 12px; line-height: 19px; white-space: pre-line">blt $t0, 0x12345678, loop   (line 1,410)
+→ lui  $at, 0x1234
+→ ori  $at, $at, 0x5678
+→ slt  $at, $t0, $at
+→ bne  $at, $zero, loop</div>
+          <div style="border: 1px solid #B45309; border-left: 4px solid #B45309; padding: 8px 10px; font-size: 12.5px; line-height: 18px"><b style="color: #B45309">Branch too far</b> line 1,722 — beq reaches ±32,767 instructions (±131 KB); the target is 140,212 bytes away. The assembler can’t fix this — use <span style="font-family: 'IBM Plex Mono', monospace">j</span> or move the code closer.</div>
+        </div>
+      </sc-if>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"tab":{"editor":"enum","options":["report","labels","layout","encoding"],"default":"report"},"state":{"editor":"enum","options":["ok","failed","stale","edge","warnings","includemissing"],"default":"ok"},"$preview":{"width":500,"height":778}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { tab: props.tab || 'report' }; }
+  renderVals() {
+    const st = this.props.state || 'ok';
+    const incMiss = st === 'includemissing';
+    const failed = st === 'failed' || incMiss, edge = st === 'edge', warned = st === 'warnings';
+    const cur = this.state.tab;
+    const defs = [['report', failed ? 'Report · 3 ✕' : warned ? 'Report · 5 ▲' : 'Report'], ['labels', 'Labels & Variables'], ['layout', 'Memory layout'], ['encoding', 'Encoding']];
+    const tabs = defs.map(([id, label]) => ({ label, color: id === cur ? (failed && id === 'report' ? '#B91C1C' : warned && id === 'report' ? '#B45309' : '#10233F') : '#4A5B74', bar: id === cur ? '3px solid #1F5FD1' : '3px solid transparent', pick: () => this.setState({ tab: id }) }));
+    const is = {}; defs.forEach(([id]) => { is[id] = id === cur; });
+
+    const REP = {
+      ok: { color: '#15803D', bg: '#FFFFFF', icon: '✓', title: 'Assembled fact.asm', sub: '10:42:07 · 0 errors · 1 warning · took 3 ms' },
+      stale: { color: '#B45309', bg: '#FFFFFF', icon: '↻', title: 'Assembled fact.asm — out of date', sub: 'From 10:42:07 · the editor has newer changes' },
+      failed: { color: '#B91C1C', bg: '#FDECEC', icon: '✕', title: 'Assembly failed', sub: '10:44:31 · 3 errors · 1 warning · nothing was loaded' },
+      includemissing: { color: '#B91C1C', bg: '#FDECEC', icon: '✕', title: 'Assembly failed', sub: '10:44:31 · 2 errors + 1 follow-on · nothing was loaded' },
+      edge: { color: '#15803D', bg: '#FFFFFF', icon: '✓', title: 'Assembled sorting_lab.asm + 2 includes', sub: '11:05:38 · 0 errors · 1,071 warnings · took 41 ms' },
+      warnings: { color: '#B45309', bg: '#FFF6E5', icon: '▲', title: 'Assembled fact.asm — with 5 warnings', sub: '10:42:07 · 0 errors · 5 warnings · Run is enabled' },
+    };
+    const S = (v, k, color) => ({ v, k, color: color || '#10233F' });
+    let stats = [S('38', 'instructions'), S('144', 'data bytes'), S('12', 'labels'), S('11', 'pseudo-ops'), S('2', 'procedures'), S('1', 'include')];
+    if (failed) stats = [S('—', 'instructions', '#9AABC2'), S('—', 'data bytes', '#9AABC2'), S('3', 'errors', '#B91C1C'), S('1', 'warning', '#B45309'), S('24', 'first error line', '#B91C1C'), S('1', 'include')];
+    if (incMiss) stats = [S('—', 'instructions', '#9AABC2'), S('—', 'data bytes', '#9AABC2'), S('3', 'errors', '#B91C1C'), S('0', 'warnings', '#4A5B74'), S('3', 'first error line', '#B91C1C'), S('2', 'includes')];
+    if (warned) stats = [S('38', 'instructions'), S('144', 'data bytes'), S('12', 'labels'), S('5', 'warnings', '#B45309'), S('2', 'procedures'), S('1', 'include')];
+    if (edge) stats = [S('4,112', 'instructions'), S('32,896', 'data bytes'), S('298', 'labels'), S('1,388', 'pseudo-ops'), S('23', 'procedures'), S('2', 'includes')];
+    const mixRaw = edge ? [['Arithmetic / logic', 1694], ['Load / store', 1203], ['Branch / jump', 911], ['Syscall', 288], ['Floating point', 16]] : [['Arithmetic / logic', 17], ['Load / store', 8], ['Branch / jump', 7], ['Syscall', 5], ['Floating point', 1]];
+    const max = mixRaw[0][1];
+    const mix = mixRaw.map(([k, n]) => ({ k, n: n.toLocaleString('en-US'), w: Math.max(1, Math.round((n / max) * 100)) + '%' }));
+    const RM = (kind, color, loc, text, count) => ({ kind, color, loc, text, count: count || '' });
+    let repMsgs = [RM('Warning', '#B45309', 'line 8', '“buffer” is declared but never used (proposed check — the assembler has no such warning yet).'), RM('Note', '#4A5B74', '', '11 pseudo-instructions (la, li, move) became 13 real ones. Toggle “Show expansions” in the listing.')];
+    let msgHead = 'MESSAGES';
+    if (failed) {
+      msgHead = 'FIX THESE FIRST';
+      repMsgs = [
+        RM('Error', '#B91C1C', 'line 24', 'Unknown label “fac” — did you mean “fact”?'),
+        RM('Error', '#B91C1C', 'line 36', '“addi” needs 3 operands, found 2: addi $sp, 8'),
+        RM('Error', '#B91C1C', 'line 41', '“$s8” is not a register — use $fp or $30'),
+        RM('Warning', '#B45309', 'line 8', '“buffer” is declared but never used (proposed check — the assembler has no such warning yet).'),
+      ];
+    }
+    if (incMiss) {
+      // Same errors as the main panel of WbAssemble state "includemissing".
+      repMsgs = [
+        RM('Error', '#B91C1C', 'line 3', 'Can’t find the include file “lib/print_macros.asm”'),
+        RM('Error', '#B91C1C', 'a/util.asm:14', '“mulx” is not an instruction'),
+        RM('Follow-on', '#B91C1C', 'line 31', 'print_int is undefined only because its include failed'),
+      ];
+    }
+    if (warned) {
+      // Real assembler wording (assembler/passes.rs + preprocess.rs); none of these stop the program from running.
+      msgHead = 'WARNINGS · THE PROGRAM STILL RUNS';
+      repMsgs = [
+        RM('Warning', '#B45309', 'line 1', "'macros.asm' is saved as UTF-16 (little-endian); it was converted (save it as UTF-8)"),
+        RM('Warning', '#B45309', 'line 11', "'.globl mian': the label 'mian' is never defined"),
+        RM('Warning', '#B45309', 'line 14', "the code operand of 'syscall' does not choose the service (the simulator ignores it): put the service number in $v0 first, e.g. 'li $v0, 4' followed by 'syscall'"),
+        RM('Warning', '#B45309', 'line 29', "'.ent' is not supported and was ignored"),
+        RM('Warning', '#B45309', 'line 45', "'.end' is not supported and was ignored"),
+        RM('Messages', '#4A5B74', '', '“Assembled fact.asm: 38 instruction words (152 bytes) and 144 bytes of data, with 5 warnings. Press F5 to run or F7 to step.”'),
+      ];
+    }
+    if (edge) repMsgs = [RM('Warning', '#B45309', 'lines 12–1,840', 'Unaligned .word after .byte — padding added.', '×1,071'), RM('Note', '#4A5B74', '', '1,388 pseudo-instructions expanded to 2,031 real ones.')];
+    const cta = failed
+      ? { label: 'Go to first error in Write', bg: '#B91C1C', fg: '#FFFFFF', border: '0', side: '#DCE5F0', sideFg: '#9AABC2' }
+      : st === 'stale' ? { label: 'Re-assemble & run ▸  (F5)', bg: '#1F5FD1', fg: '#FFFFFF', border: '0', side: '#10233F', sideFg: '#10233F' }
+      : { label: 'Run ▸  (F5)', bg: '#1F5FD1', fg: '#FFFFFF', border: '0', side: '#10233F', sideFg: '#10233F' };
+
+    const D = (name, type, init, addr) => ({ name, type, init, addr });
+    let dataSyms = [D('s_title', '.asciiz', '"Recursive factorial\\n"', '10010000'), D('s_bang', '.asciiz', '"! = "', '10010015'), D('s_limit', '.asciiz', '"13! does not fit…"', '1001001a'), D('results', '.word ×13', '1, 1, 0 …', '10010058'), D('pi', '.float', '3.1415927', '1001008c'), D('buffer', '.space 64', '(zeros)', '10010090')];
+    const C = (name, refs, addr, bad) => ({ name, refs, addr, color: bad ? '#B91C1C' : '#10233F', refColor: bad ? '#B91C1C' : '#2C3E58' });
+    let codeSyms = [C('◆ main', 'entry point', '00400000'), C('ask', 'jump target ×1', '00400010'), C('fact', 'called from main, fact', '00400040'), C('recurse', 'branch target ×1', '00400060'), C('too_big', 'branch target ×1', '0040007c'), C('print', 'jump target ×1', '00400088')];
+    let dataHead = 'DATA · .data at 0x10010000', codeHead = 'CODE · .text at 0x00400000';
+    let symFilter = '', symFoot = 'Click a symbol to highlight it in the listing · ⇧-click to open it in Memory when running · .globl symbols marked ◆';
+    if (failed) codeSyms = codeSyms.slice(0, 3).concat([incMiss ? C('print_int ?', 'used on line 31 · its include is missing', '———', true) : C('fac ?', 'used on line 24 · never defined', '———', true)]);
+    if (warned) codeSyms = [C('main', 'entry point · not .globl (line 11 says mian)', '00400000')].concat(codeSyms.slice(1));
+    if (edge) {
+      dataSyms = [D('input_array_of_unsorted_student_scores_for_lab7', '.word ×4096', '87, 92, -1, 100, 64, 71, 55, 99, 0, 0, …', '10010000'), D('tmp', '.space 16384', '(zeros)', '10014000'), D('msg_prompt', '.asciiz', '"Enter the number of scores you want to sort (max 4096), then press Enter: "', '10018000'), D('nan_marker', '.float', 'NaN', '1001806c'), D('big', '.double', '1.7976931348623157e308', '10018070')];
+      codeSyms = [C('◆ main', 'entry point', '00400000'), C('msort', 'called ×3 (recursive)', '004012a0'), C('merge_sorted_halves_into_buffer', 'called from msort', '004012f8'), C('L1', 'branch target ×1', '0040133c'), C('… 294 more', 'type to filter', '')];
+      dataHead = 'DATA · 61 symbols · .data at 0x10010000'; codeHead = 'CODE · 237 symbols · .text at 0x00400000';
+      symFoot = 'Names longer than the column are cut with … and shown in full on hover. Lists over 200 symbols are virtualised.';
+    }
+
+    const SG = (addr, name, note, use, h, o) => { o = o || {}; return { addr, name, note, use, h, border: o.warn ? '2px solid #B45309' : o.used ? '2px solid #10233F' : '1px dashed #9AABC2', bg: o.warn ? '#FFF6E5' : o.used ? (o.bg || '#E8EEF8') : '#FFFFFF', useColor: o.warn ? '#B45309' : o.used ? '#9A3412' : '#5F7088', noteColor: o.warn ? '#9A3412' : '#4A5B74' }; };
+    let segs = [
+      SG('ffff0000', 'MMIO', 'keyboard & display registers', 'not used', '40px'),
+      SG('90000000', '.kdata', 'kernel data', '0 B', '36px'),
+      SG('80000000', '.ktext', 'exception handler code (fact.asm has none)', 'not used', '40px'),
+      SG('7fffeffc', 'stack ↓', 'grows down from $sp', 'at run time', '52px', { used: true, bg: '#FFF1D6' }),
+      SG('10040000', 'heap ↑', 'sbrk (syscall 9) grows up', 'not used', '40px'),
+      SG('10010000', '.data', 'your labels: s_title … buffer', '144 B + .space 64', '56px', { used: true }),
+      SG('10008000', '$gp / .extern', 'global pointer region', '0 B', '36px'),
+      SG('00400000', '.text', 'your code: main, fact', '152 B · 38 instr', '56px', { used: true }),
+    ];
+    if (edge) segs = [
+      SG('ffff0000', 'MMIO', 'bitmap display base 0x10010000 overlaps your .data!', 'conflict', '48px', { warn: true }),
+      SG('90000000', '.kdata', 'handler save area', '64 B', '36px', { used: true, bg: '#EEF2F8' }),
+      SG('80000000', '.ktext', 'your custom handler (handlers.asm)', '312 B', '40px', { used: true, bg: '#EEF2F8' }),
+      SG('7fffeffc', 'stack ↓', 'deepest recursion seen: 13 frames (msort)', 'at run time', '52px', { used: true, bg: '#FFF1D6' }),
+      SG('10040000', 'heap ↑', 'sbrk requests are made at run time', 'run time', '40px'),
+      SG('10010000', '.data', '32,896 B — 17% of the space before the heap', '32.1 KB', '64px', { used: true }),
+      SG('10008000', '$gp / .extern', 'global pointer region', '0 B', '36px'),
+      SG('00400000', '.text', '23 procedures in 3 files', '16.1 KB · 4,112', '56px', { used: true }),
+    ];
+
+    const fields = [
+      { bits: '100011', name: 'opcode', val: 'lw', bg: '#E8EEF8' },
+      { bits: '11101', name: 'rs', val: '$sp', bg: '#FFFFFF' },
+      { bits: '00100', name: 'rt', val: '$a0', bg: '#FFF1D6' },
+      { bits: '0000000000000000', name: 'offset', val: '0', bg: '#FFFFFF' },
+    ];
+    const dataViews = [['hex', '0xffffffff'], ['signed int', '-1'], ['unsigned', '4,294,967,295'], ['float', 'NaN (quiet)'], ['ASCII', 'ÿÿÿÿ  (Latin-1 0xff ×4)'], ['as instruction', 'not a valid MIPS32 instruction']].map(([k, v]) => ({ k, v }));
+
+    return {
+      tabs, is, failed, notFailed: !failed, stale: st === 'stale', rep: REP[st] || REP.ok, stats, mix, showMix: !failed && !warned, msgHead, repMsgs, cta,
+      dataSyms, codeSyms, dataHead, codeHead, symFilter, symFoot, segs, fields, dataViews,
+      encNormal: !failed && !edge, encEdge: edge,
+    };
+  }
+}
+</script>
+</body>
+</html>

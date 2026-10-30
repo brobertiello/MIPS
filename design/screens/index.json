@@ -1,0 +1,1136 @@
+[
+ {
+  "name": "WbWrite",
+  "page": "wb",
+  "title": "Stage 1 · Write",
+  "component": "WbWrite",
+  "attrs": "",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbAssemble",
+  "page": "wb",
+  "title": "Stage 2 · Assemble",
+  "component": "WbAssemble",
+  "attrs": "",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRun",
+  "page": "wb",
+  "title": "Stage 3 · Run & inspect (Workbench)",
+  "component": "WbRun",
+  "attrs": "",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "DockRunTop",
+  "page": "wb",
+  "title": "Run top dock · Machine",
+  "component": "DockRunTop",
+  "attrs": "",
+  "w": 560,
+  "h": 330
+ },
+ {
+  "name": "DockRunTopPipeline",
+  "page": "wb",
+  "title": "Run top dock · Pipeline",
+  "component": "DockRunTop",
+  "attrs": "tab=pipeline",
+  "w": 560,
+  "h": 330
+ },
+ {
+  "name": "DockRunTopDevices",
+  "page": "wb",
+  "title": "Run top dock · Devices",
+  "component": "DockRunTop",
+  "attrs": "tab=devices",
+  "w": 560,
+  "h": 330
+ },
+ {
+  "name": "DockRunTopInspector",
+  "page": "wb",
+  "title": "Run top dock · Inspector",
+  "component": "DockRunTop",
+  "attrs": "tab=inspector",
+  "w": 560,
+  "h": 330
+ },
+ {
+  "name": "DockRunBottom",
+  "page": "wb",
+  "title": "Run bottom dock · Registers",
+  "component": "DockRunBottom",
+  "attrs": "",
+  "w": 560,
+  "h": 402
+ },
+ {
+  "name": "DockRunBottomFpu",
+  "page": "wb",
+  "title": "Run bottom dock · FPU",
+  "component": "DockRunBottom",
+  "attrs": "tab=fpu",
+  "w": 560,
+  "h": 402
+ },
+ {
+  "name": "DockRunBottomCp0",
+  "page": "wb",
+  "title": "Run bottom dock · CP0",
+  "component": "DockRunBottom",
+  "attrs": "tab=cp0",
+  "w": 560,
+  "h": 402
+ },
+ {
+  "name": "DockRunBottomMemory",
+  "page": "wb",
+  "title": "Run bottom dock · Memory",
+  "component": "DockRunBottom",
+  "attrs": "tab=memory",
+  "w": 560,
+  "h": 402
+ },
+ {
+  "name": "DockRunBottomStack",
+  "page": "wb",
+  "title": "Run bottom dock · Stack",
+  "component": "DockRunBottom",
+  "attrs": "tab=stack",
+  "w": 560,
+  "h": 402
+ },
+ {
+  "name": "DockRunBottomVariables",
+  "page": "wb",
+  "title": "Run bottom dock · Variables",
+  "component": "DockRunBottom",
+  "attrs": "tab=variables",
+  "w": 560,
+  "h": 402
+ },
+ {
+  "name": "DockConsole",
+  "page": "wb",
+  "title": "Console dock · Console",
+  "component": "DockConsole",
+  "attrs": "",
+  "w": 824,
+  "h": 196
+ },
+ {
+  "name": "DockConsoleMessages",
+  "page": "wb",
+  "title": "Console dock · Messages",
+  "component": "DockConsole",
+  "attrs": "tab=messages",
+  "w": 824,
+  "h": 196
+ },
+ {
+  "name": "DockWrite",
+  "page": "wb",
+  "title": "Write side dock · Reference",
+  "component": "DockWrite",
+  "attrs": "",
+  "w": 480,
+  "h": 778
+ },
+ {
+  "name": "DockWriteOutline",
+  "page": "wb",
+  "title": "Write side dock · Outline",
+  "component": "DockWrite",
+  "attrs": "tab=outline",
+  "w": 480,
+  "h": 778
+ },
+ {
+  "name": "DockWriteProblems",
+  "page": "wb",
+  "title": "Write side dock · Problems",
+  "component": "DockWrite",
+  "attrs": "tab=problems",
+  "w": 480,
+  "h": 778
+ },
+ {
+  "name": "DockWriteExamples",
+  "page": "wb",
+  "title": "Write side dock · Examples",
+  "component": "DockWrite",
+  "attrs": "tab=examples",
+  "w": 480,
+  "h": 778
+ },
+ {
+  "name": "DockAssemble",
+  "page": "wb",
+  "title": "Assemble side dock · Report",
+  "component": "DockAssemble",
+  "attrs": "",
+  "w": 500,
+  "h": 778
+ },
+ {
+  "name": "DockAssembleLabels",
+  "page": "wb",
+  "title": "Assemble side dock · Labels & Variables",
+  "component": "DockAssemble",
+  "attrs": "tab=labels",
+  "w": 500,
+  "h": 778
+ },
+ {
+  "name": "DockAssembleLayout",
+  "page": "wb",
+  "title": "Assemble side dock · Memory layout",
+  "component": "DockAssemble",
+  "attrs": "tab=layout",
+  "w": 500,
+  "h": 778
+ },
+ {
+  "name": "DockAssembleEncoding",
+  "page": "wb",
+  "title": "Assemble side dock · Encoding",
+  "component": "DockAssemble",
+  "attrs": "tab=encoding",
+  "w": 500,
+  "h": 778
+ },
+ {
+  "name": "WbWriteEmpty",
+  "page": "states",
+  "title": "Write · File ▸ New (blank)",
+  "component": "WbWrite",
+  "attrs": "state=empty",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbWriteUnsaved",
+  "page": "states",
+  "title": "Write · unsaved changes on open",
+  "component": "WbWrite",
+  "attrs": "state=unsaved",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbWriteLarge",
+  "page": "states",
+  "title": "Write · stress: 1,856-line file, 1,283 problems",
+  "component": "WbWrite",
+  "attrs": "state=large",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbAssembleFailed",
+  "page": "states",
+  "title": "Assemble · failed",
+  "component": "WbAssemble",
+  "attrs": "state=failed",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbAssembleStale",
+  "page": "states",
+  "title": "Assemble · out of date (source edited)",
+  "component": "WbAssemble",
+  "attrs": "state=stale",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunRunning",
+  "page": "states",
+  "title": "Run · running at max speed",
+  "component": "WbRun",
+  "attrs": "state=running",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunBreakpoint",
+  "page": "states",
+  "title": "Run · stopped at a breakpoint",
+  "component": "WbRun",
+  "attrs": "state=breakpoint",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunException",
+  "page": "states",
+  "title": "Run · runtime exception (AdES)",
+  "component": "WbRun",
+  "attrs": "state=exception",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunExited",
+  "page": "states",
+  "title": "Run · program exited",
+  "component": "WbRun",
+  "attrs": "state=exited",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunRewound",
+  "page": "states",
+  "title": "Run · rewound into history",
+  "component": "WbRun",
+  "attrs": "state=rewound",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunStress",
+  "page": "states",
+  "title": "Run · stress: deep recursion, long lines",
+  "component": "WbRun",
+  "attrs": "state=stress",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunInput",
+  "page": "states",
+  "title": "Run · waiting for read_int input",
+  "component": "WbRun",
+  "attrs": "state=input",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "EdgeRunTopMachine",
+  "page": "states",
+  "title": "Machine · PC jumped into .data",
+  "component": "DockRunTop",
+  "attrs": "state=edge tab=machine",
+  "w": 560,
+  "h": 330
+ },
+ {
+  "name": "EdgeRunTopPipeline",
+  "page": "states",
+  "title": "Pipeline · cycle 10k, delay slots, long names",
+  "component": "DockRunTop",
+  "attrs": "state=edge tab=pipeline",
+  "w": 560,
+  "h": 330
+ },
+ {
+  "name": "EdgeRunTopDevices",
+  "page": "states",
+  "title": "Devices · bitmap overlaps .data, key overrun",
+  "component": "DockRunTop",
+  "attrs": "state=edge tab=devices",
+  "w": 560,
+  "h": 330
+ },
+ {
+  "name": "EdgeRunTopInspector",
+  "page": "states",
+  "title": "Inspector · invalid instruction word",
+  "component": "DockRunTop",
+  "attrs": "state=edge tab=inspector",
+  "w": 560,
+  "h": 330
+ },
+ {
+  "name": "EdgeRunBottomRegisters",
+  "page": "states",
+  "title": "Registers · decimal extremes + bad edit",
+  "component": "DockRunBottom",
+  "attrs": "state=edge tab=registers",
+  "w": 560,
+  "h": 402
+ },
+ {
+  "name": "EdgeRunBottomFpu",
+  "page": "states",
+  "title": "FPU · NaN, ±Inf, denormal, long values",
+  "component": "DockRunBottom",
+  "attrs": "state=edge tab=fpu",
+  "w": 560,
+  "h": 402
+ },
+ {
+  "name": "EdgeRunBottomCp0",
+  "page": "states",
+  "title": "CP0 · interrupt pending while masked",
+  "component": "DockRunBottom",
+  "attrs": "state=edge tab=cp0",
+  "w": 560,
+  "h": 402
+ },
+ {
+  "name": "EdgeRunBottomMemory",
+  "page": "states",
+  "title": "Memory · binary, gaps, bad address",
+  "component": "DockRunBottom",
+  "attrs": "state=edge tab=memory",
+  "w": 560,
+  "h": 402
+ },
+ {
+  "name": "EdgeRunBottomStack",
+  "page": "states",
+  "title": "Stack · runaway recursion (31k frames)",
+  "component": "DockRunBottom",
+  "attrs": "state=edge tab=stack",
+  "w": 560,
+  "h": 402
+ },
+ {
+  "name": "EdgeRunBottomVariables",
+  "page": "states",
+  "title": "Variables · long names, huge arrays, bad strings",
+  "component": "DockRunBottom",
+  "attrs": "state=edge tab=variables",
+  "w": 560,
+  "h": 402
+ },
+ {
+  "name": "EdgeConsole",
+  "page": "states",
+  "title": "Console · trimmed, wrapping, control chars, bad input",
+  "component": "DockConsole",
+  "attrs": "state=edge tab=console",
+  "w": 824,
+  "h": 196
+ },
+ {
+  "name": "EdgeConsoleMessages",
+  "page": "states",
+  "title": "Messages · 1,284 messages, ×999+, long paths",
+  "component": "DockConsole",
+  "attrs": "state=edge tab=messages",
+  "w": 824,
+  "h": 196
+ },
+ {
+  "name": "EdgeWriteReference",
+  "page": "states",
+  "title": "Reference · no results, directive, register",
+  "component": "DockWrite",
+  "attrs": "state=edge tab=reference",
+  "w": 480,
+  "h": 778
+ },
+ {
+  "name": "EdgeWriteOutline",
+  "page": "states",
+  "title": "Outline · 298 labels, long names, duplicate",
+  "component": "DockWrite",
+  "attrs": "state=edge tab=outline",
+  "w": 480,
+  "h": 778
+ },
+ {
+  "name": "EdgeWriteProblems",
+  "page": "states",
+  "title": "Problems · 1,283 grouped",
+  "component": "DockWrite",
+  "attrs": "state=edge tab=problems",
+  "w": 480,
+  "h": 778
+ },
+ {
+  "name": "EdgeAssembleReport",
+  "page": "states",
+  "title": "Report · large program",
+  "component": "DockAssemble",
+  "attrs": "state=edge tab=report",
+  "w": 500,
+  "h": 778
+ },
+ {
+  "name": "EdgeAssembleLabels",
+  "page": "states",
+  "title": "Labels · long names and values",
+  "component": "DockAssemble",
+  "attrs": "state=edge tab=labels",
+  "w": 500,
+  "h": 778
+ },
+ {
+  "name": "EdgeAssembleLayout",
+  "page": "states",
+  "title": "Layout · bitmap/data conflict",
+  "component": "DockAssemble",
+  "attrs": "state=edge tab=layout",
+  "w": 500,
+  "h": 778
+ },
+ {
+  "name": "EdgeAssembleEncoding",
+  "page": "states",
+  "title": "Encoding · data word, long expansion",
+  "component": "DockAssemble",
+  "attrs": "state=edge tab=encoding",
+  "w": 500,
+  "h": 778
+ },
+ {
+  "name": "FailedAssembleLabels",
+  "page": "states",
+  "title": "Labels · after a failed assemble",
+  "component": "DockAssemble",
+  "attrs": "state=failed tab=labels",
+  "w": 500,
+  "h": 778
+ },
+ {
+  "name": "WbRunExit2",
+  "page": "more",
+  "title": "Run · exited with a non-zero code (exit2)",
+  "component": "WbRun",
+  "attrs": "state=exit2",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunBadJump",
+  "page": "more",
+  "title": "Run · jumped to 0x00000000 (main returned)",
+  "component": "WbRun",
+  "attrs": "state=badjump",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunSyscallErr",
+  "page": "more",
+  "title": "Run · invalid syscall service",
+  "component": "WbRun",
+  "attrs": "state=syscallerr",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunFallOff",
+  "page": "more",
+  "title": "Run · finished by dropping off the bottom",
+  "component": "WbRun",
+  "attrs": "state=falloff",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunPaused6",
+  "page": "more",
+  "title": "Run · paused with F6",
+  "component": "WbRun",
+  "attrs": "state=paused6",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunSleeping",
+  "page": "more",
+  "title": "Run · sleeping (syscall 32)",
+  "component": "WbRun",
+  "attrs": "state=sleeping",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunHandler",
+  "page": "more",
+  "title": "Run · inside your .ktext exception handler",
+  "component": "WbRun",
+  "attrs": "state=handler",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunInterrupt",
+  "page": "more",
+  "title": "Run · keyboard interrupt being handled",
+  "component": "WbRun",
+  "attrs": "state=interrupt",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunStuck",
+  "page": "more",
+  "title": "Run · handler stuck repeating (EPC not advanced)",
+  "component": "WbRun",
+  "attrs": "state=stuck",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbAssembleIncludeMissing",
+  "page": "more",
+  "title": "Assemble · missing include + error in an included file",
+  "component": "WbAssemble",
+  "attrs": "state=includemissing",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "ConsoleReadString",
+  "page": "more",
+  "title": "Console · read_string longer than the buffer",
+  "component": "DockConsole",
+  "attrs": "state=readstr",
+  "w": 824,
+  "h": 196
+ },
+ {
+  "name": "ConsoleReadChar",
+  "page": "more",
+  "title": "Console · read_char (one key, no Enter)",
+  "component": "DockConsole",
+  "attrs": "state=readchar",
+  "w": 824,
+  "h": 196
+ },
+ {
+  "name": "ConsoleReadFloat",
+  "page": "more",
+  "title": "Console · read_float with a comma",
+  "component": "DockConsole",
+  "attrs": "state=readfloat",
+  "w": 824,
+  "h": 196
+ },
+ {
+  "name": "ConsolePaste",
+  "page": "more",
+  "title": "Console · multi-line paste queued",
+  "component": "DockConsole",
+  "attrs": "state=paste",
+  "w": 824,
+  "h": 196
+ },
+ {
+  "name": "ConsoleNoProgram",
+  "page": "more",
+  "title": "Console · no program loaded",
+  "component": "DockConsole",
+  "attrs": "state=noprogram",
+  "w": 824,
+  "h": 196
+ },
+ {
+  "name": "WbWindow",
+  "page": "windows",
+  "title": "App menu (logo ▾) · every command + shortcut",
+  "component": "WbWindow",
+  "attrs": "",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WinWelcome",
+  "page": "windows",
+  "title": "First run · Welcome + session restore toasts",
+  "component": "WbWindow",
+  "attrs": "kind=welcome",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WinSettings",
+  "page": "windows",
+  "title": "Settings · Machine (with change notice)",
+  "component": "WbWindow",
+  "attrs": "kind=settings",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WinSettingsArgs",
+  "page": "windows",
+  "title": "Settings · Program arguments (unclosed quote)",
+  "component": "WbWindow",
+  "attrs": "kind=settingsargs",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WinBreakpoints",
+  "page": "windows",
+  "title": "Breakpoints window (with proposed extras)",
+  "component": "WbWindow",
+  "attrs": "kind=breakpoints",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WinInclude",
+  "page": "windows",
+  "title": "Included file window (read-only, changed on disk)",
+  "component": "WbWindow",
+  "attrs": "kind=include",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WinReference",
+  "page": "windows",
+  "title": "Help ▸ Reference · topic page",
+  "component": "WbWindow",
+  "attrs": "kind=reference",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WinShortcuts",
+  "page": "windows",
+  "title": "Help ▸ Keyboard shortcuts + About",
+  "component": "WbWindow",
+  "attrs": "kind=shortcuts",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WinConfirm",
+  "page": "windows",
+  "title": "Syscall 50 · ConfirmDialog",
+  "component": "WbWindow",
+  "attrs": "kind=confirm",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WinInputDialog",
+  "page": "windows",
+  "title": "Syscall 54 · InputDialogString (will be cut)",
+  "component": "WbWindow",
+  "attrs": "kind=inputdlg",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WinMessage",
+  "page": "windows",
+  "title": "Syscall 56 · MessageDialogInt + icon kinds",
+  "component": "WbWindow",
+  "attrs": "kind=message",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunOverflow",
+  "page": "more",
+  "title": "Run · Arithmetic overflow from add (Ov 12), no handler",
+  "component": "WbRun",
+  "attrs": "state=overflow",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunTrap",
+  "page": "more",
+  "title": "Run · Trap from teq (Tr 13), no handler",
+  "component": "WbRun",
+  "attrs": "state=trap",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunBreak",
+  "page": "more",
+  "title": "Run · break instruction (Bp 9), no handler",
+  "component": "WbRun",
+  "attrs": "state=brk",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunDivZero",
+  "page": "more",
+  "title": "Run · Division by zero in the div pseudo-instruction (Bp 9)",
+  "component": "WbRun",
+  "attrs": "state=divzero",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunDivSilent",
+  "page": "more",
+  "title": "Run · Plain div by zero: no exception, HI/LO unchanged (proposed warning)",
+  "component": "WbRun",
+  "attrs": "state=divraw",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunTextStore",
+  "page": "more",
+  "title": "Run · Store into .text blocked (AdES, Self-modifying code off)",
+  "component": "WbRun",
+  "attrs": "state=textstore",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunHistStart",
+  "page": "more",
+  "title": "Run · Start of history: Back disabled after Reset",
+  "component": "WbRun",
+  "attrs": "state=histstart",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunHistOff",
+  "page": "more",
+  "title": "Run · Step-back history off (limit 0)",
+  "component": "WbRun",
+  "attrs": "state=histoff",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunStepOver",
+  "page": "more",
+  "title": "Run · Step Over in progress (max speed until the call returns)",
+  "component": "WbRun",
+  "attrs": "state=stepover",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunStepOut",
+  "page": "more",
+  "title": "Run · Step Out finished, result logged",
+  "component": "WbRun",
+  "attrs": "state=stepout",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbRunStepOutMain",
+  "page": "more",
+  "title": "Run · Step Out pressed in main runs like Continue",
+  "component": "WbRun",
+  "attrs": "state=outmain",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "DockRunBottomMemEdit",
+  "page": "more",
+  "title": "Run bottom dock · Memory edit in progress (valid word)",
+  "component": "DockRunBottom",
+  "attrs": "state=memedit tab=memory",
+  "w": 560,
+  "h": 402
+ },
+ {
+  "name": "DockRunBottomMemEditBad",
+  "page": "more",
+  "title": "Run bottom dock · Memory edit, value does not fit in 32 bits",
+  "component": "DockRunBottom",
+  "attrs": "state=memeditbad tab=memory",
+  "w": 560,
+  "h": 402
+ },
+ {
+  "name": "DockRunBottomMemDouble",
+  "page": "more",
+  "title": "Run bottom dock · Memory edit in Double format (valid)",
+  "component": "DockRunBottom",
+  "attrs": "state=memdouble tab=memory",
+  "w": 560,
+  "h": 402
+ },
+ {
+  "name": "DockRunBottomMemDoubleBad",
+  "page": "more",
+  "title": "Run bottom dock · Memory edit in Double format (invalid 2,5)",
+  "component": "DockRunBottom",
+  "attrs": "state=memdoublebad tab=memory",
+  "w": 560,
+  "h": 402
+ },
+ {
+  "name": "DockRunBottomMemRunning",
+  "page": "more",
+  "title": "Run bottom dock · Memory cannot be edited while running",
+  "component": "DockRunBottom",
+  "attrs": "state=memrunning tab=memory",
+  "w": 560,
+  "h": 402
+ },
+ {
+  "name": "DockConsoleCapped",
+  "page": "more",
+  "title": "Console dock · Messages at the 10,000-entry cap",
+  "component": "DockConsole",
+  "attrs": "state=capped tab=messages",
+  "w": 824,
+  "h": 196
+ },
+ {
+  "name": "WbAssembleWarnings",
+  "page": "more",
+  "title": "Assemble · assembled with warnings only (Run stays enabled)",
+  "component": "WbAssemble",
+  "attrs": "state=warnings",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "DockAssembleWarnings",
+  "page": "more",
+  "title": "Assemble dock · Report with 5 real assembler warnings",
+  "component": "DockAssemble",
+  "attrs": "state=warnings",
+  "w": 500,
+  "h": 778
+ },
+ {
+  "name": "WbWriteHover",
+  "page": "more",
+  "title": "Write · hover help card on lw + F1 to Reference",
+  "component": "WbWrite",
+  "attrs": "state=hover",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbWriteNavigate",
+  "page": "more",
+  "title": "Write · Go to line (Ctrl+G, past the end), F1 on a label, gutter breakpoint hover",
+  "component": "WbWrite",
+  "attrs": "state=navigate",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WbWriteEncoding",
+  "page": "more",
+  "title": "Write · file-encoding notices on open (UTF-16 converted, U+FFFD, UTF-16 without BOM)",
+  "component": "WbWrite",
+  "attrs": "state=encoding",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "DockRunTopDevicesConfig",
+  "page": "more",
+  "title": "Devices · bitmap settings: unit, display, base-address presets",
+  "component": "DockRunTop",
+  "attrs": "tab=devices state=devconfig",
+  "w": 560,
+  "h": 330
+ },
+ {
+  "name": "DockRunTopDevicesKeys",
+  "page": "more",
+  "title": "Devices · keyboard capture focused, pending keys, custom base error",
+  "component": "DockRunTop",
+  "attrs": "tab=devices state=devkeys",
+  "w": 560,
+  "h": 330
+ },
+ {
+  "name": "DockRunTopDecoder",
+  "page": "more",
+  "title": "Inspector · Decoder playground (decode a word, assemble one line)",
+  "component": "DockRunTop",
+  "attrs": "tab=inspector state=playground",
+  "w": 560,
+  "h": 330
+ },
+ {
+  "name": "DockRunTopConverter",
+  "page": "more",
+  "title": "Inspector · Number converter (0.1 as IEEE single, clickable bits)",
+  "component": "DockRunTop",
+  "attrs": "tab=inspector state=converter",
+  "w": 560,
+  "h": 330
+ },
+ {
+  "name": "DockRunTopPipelineOptions",
+  "page": "more",
+  "title": "Pipeline · Forwarding off, branches in EX, Rows 6",
+  "component": "DockRunTop",
+  "attrs": "tab=pipeline state=pipeopts",
+  "w": 560,
+  "h": 330
+ },
+ {
+  "name": "DockRunTopPipelineDropped",
+  "page": "more",
+  "title": "Pipeline · older instructions dropped from the trace",
+  "component": "DockRunTop",
+  "attrs": "tab=pipeline state=dropped",
+  "w": 560,
+  "h": 330
+ },
+ {
+  "name": "WinStatistics",
+  "page": "windows",
+  "title": "Statistics window · opened from the step count",
+  "component": "WbWindow2",
+  "attrs": "kind=statistics",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WinExportMenu",
+  "page": "windows",
+  "title": "File ▸ Export · nothing loaded (greyed items)",
+  "component": "WbWindow2",
+  "attrs": "kind=exportmenu",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WinExportSheet",
+  "page": "windows",
+  "title": "Export preview sheet · source changed (proposed)",
+  "component": "WbWindow2",
+  "attrs": "kind=exportsheet",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WinExportRange",
+  "page": "windows",
+  "title": "Export memory range · valid + invalid range",
+  "component": "WbWindow2",
+  "attrs": "kind=exportrange",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WinUnsavedExit",
+  "page": "windows",
+  "title": "Unsaved changes · Exit (+ New, Example, untitled)",
+  "component": "WbWindow2",
+  "attrs": "kind=unsavedexit",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WinSettingsAssembler",
+  "page": "windows",
+  "title": "Settings · Assembler",
+  "component": "WbWindow2",
+  "attrs": "kind=settingsassembler",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WinSettingsEditor",
+  "page": "windows",
+  "title": "Settings · Editor",
+  "component": "WbWindow2",
+  "attrs": "kind=settingseditor",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WinSettingsDisplay",
+  "page": "windows",
+  "title": "Settings · Display",
+  "component": "WbWindow2",
+  "attrs": "kind=settingsdisplay",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WinContextMenus",
+  "page": "windows",
+  "title": "Context menus · code row and Labels & Variables",
+  "component": "WbWindow2",
+  "attrs": "kind=contextmenus",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "WinToasts",
+  "page": "windows",
+  "title": "Notifications · toast specimen",
+  "component": "WbWindow2",
+  "attrs": "kind=toasts",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "SysDesignLight",
+  "page": "system",
+  "title": "Design system · Light (Blueprint)",
+  "component": "DesignSystem",
+  "attrs": "theme=light",
+  "w": 1440,
+  "h": 2840
+ },
+ {
+  "name": "SysDesignDark",
+  "page": "system",
+  "title": "Design system · Dark",
+  "component": "DesignSystem",
+  "attrs": "theme=dark",
+  "w": 1440,
+  "h": 2840
+ },
+ {
+  "name": "SysDesignPhosphor",
+  "page": "system",
+  "title": "Design system · Phosphor (proposed)",
+  "component": "DesignSystem",
+  "attrs": "theme=phosphor",
+  "w": 1440,
+  "h": 2950
+ },
+ {
+  "name": "SysRunDark",
+  "page": "system",
+  "title": "Run · paused · Dark theme",
+  "component": "WbRunDark",
+  "attrs": "",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "SysRunPhosphor",
+  "page": "system",
+  "title": "Run · paused · Phosphor theme (proposed)",
+  "component": "WbRunPhosphor",
+  "attrs": "",
+  "w": 1440,
+  "h": 900
+ },
+ {
+  "name": "SysNarrow1280",
+  "page": "system",
+  "title": "Run · narrow window 1280 × 800",
+  "component": "WbNarrow",
+  "attrs": "width=1280",
+  "w": 1280,
+  "h": 800
+ },
+ {
+  "name": "SysNarrow1024",
+  "page": "system",
+  "title": "Run · narrow window 1024 × 768 (More ▾, merged dock, console drawer)",
+  "component": "WbNarrow",
+  "attrs": "width=1024",
+  "w": 1024,
+  "h": 768
+ }
+]

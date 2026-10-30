@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workbench · Run · narrow windows</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: {{w}}; height: {{h}}; box-sizing: border-box; position: relative; background-color: #F3F6FA; background-image: linear-gradient(#DCE5F0 1px, transparent 1px), linear-gradient(90deg, #DCE5F0 1px, transparent 1px); background-size: 24px 24px; color: #10233F; font-family: 'IBM Plex Sans', system-ui, sans-serif; display: flex; flex-direction: column; overflow: hidden">
+
+  <div style="height: 56px; box-sizing: border-box; flex-shrink: 0; display: flex; align-items: center; gap: 12px; padding: 0 16px; background: #FFFFFF; border-bottom: 2px solid #10233F; min-width: 0">
+    <span style="font-family: 'IBM Plex Mono', monospace; font-weight: 600; font-size: 17px; white-space: nowrap">MIPS/LAB</span>
+    <div style="display: flex; flex-shrink: 0">
+      <span style="padding: 7px 12px; border: 2px solid #10233F; background: #FFFFFF; font-size: 13px; font-weight: 600; white-space: nowrap">1 Write</span>
+      <span style="padding: 7px 12px; border: 2px solid #10233F; border-left: 0; background: #FFFFFF; font-size: 13px; font-weight: 600; white-space: nowrap">2 Assemble</span>
+      <span style="padding: 7px 12px; border: 2px solid #10233F; border-left: 0; background: #1F5FD1; color: #FFFFFF; font-size: 13px; font-weight: 600; white-space: nowrap">3 Run</span>
+    </div>
+    <div style="width: 2px; height: 30px; background: #10233F; flex-shrink: 0"></div>
+    <div style="display: flex; gap: 4px; flex-shrink: 0">
+      <sc-for list="{{controls}}" as="c" hint-placeholder-count="5">
+        <button style="height: 36px; padding: 0 10px; border: 2px solid #10233F; background: {{c.bg}}; color: #10233F; font: 600 12px 'IBM Plex Sans', sans-serif; cursor: pointer; white-space: nowrap">{{c.label}} <span style="font-family: 'IBM Plex Mono', monospace; font-weight: 400; color: #4A5B74">{{c.key}}</span></button>
+      </sc-for>
+      <sc-if value="{{more.show}}" hint-placeholder-val="{{false}}">
+        <button aria-haspopup="menu" aria-expanded="false" style="height: 36px; padding: 0 10px; border: 2px solid #10233F; background: #FFFFFF; color: #10233F; font: 600 12px 'IBM Plex Sans', sans-serif; cursor: pointer; white-space: nowrap">More ▾</button>
+      </sc-if>
+      <button style="height: 36px; padding: 0 14px; border: 2px solid #10233F; background: #10233F; color: #FFFFFF; font: 600 12px 'IBM Plex Sans', sans-serif; cursor: pointer; white-space: nowrap">Continue <span style="font-family: 'IBM Plex Mono', monospace; font-weight: 400">F5</span></button>
+    </div>
+    <sc-if value="{{speed.show}}" hint-placeholder-val="{{true}}">
+      <button title="Speed: 30 instructions per second" style="height: 36px; padding: 0 10px; border: 2px solid #10233F; background: #FFFFFF; color: #10233F; font: 600 12px 'IBM Plex Sans', sans-serif; cursor: pointer; white-space: nowrap; flex-shrink: 0">{{speed.label}}</button>
+    </sc-if>
+    <div style="margin-left: auto; display: flex; gap: 4px; flex-shrink: 0">
+      <sc-if value="{{bpBtn.show}}" hint-placeholder-val="{{true}}">
+        <button title="Breakpoints (1)" aria-label="Breakpoints: 1" style="height: 36px; padding: 0 10px; border: 2px solid #10233F; background: #FFFFFF; color: #10233F; font: 600 12px 'IBM Plex Sans', sans-serif; cursor: pointer; white-space: nowrap; display: flex; align-items: center; gap: 6px"><span style="width: 9px; height: 9px; border-radius: 50%; background: #B91C1C"></span>{{bpBtn.label}}</button>
+      </sc-if>
+      <button aria-label="Settings" style="width: 36px; height: 36px; border: 2px solid #10233F; background: #FFFFFF; cursor: pointer; display: flex; align-items: center; justify-content: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#10233F" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg></button>
+      <button aria-label="Help and reference" style="width: 36px; height: 36px; border: 2px solid #10233F; background: #FFFFFF; color: #10233F; font: 700 15px 'IBM Plex Sans', sans-serif; cursor: pointer">?</button>
+    </div>
+  </div>
+
+  <div style="flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) {{dockW}}; gap: 12px; padding: 12px 16px; min-height: 0">
+    <div style="display: flex; flex-direction: column; gap: 12px; min-height: 0; min-width: 0">
+      <div style="flex: 1; background: #FFFFFF; border: 2px solid #10233F; display: flex; flex-direction: column; min-height: 0; overflow: hidden">
+        <div style="display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid #10233F; font-size: 12px; min-width: 0">
+          <b style="letter-spacing: .1em">CODE</b><span style="color: #4A5B74; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0">fact.asm · main ▸ fact(2) ▸ line 40</span>
+          <span style="margin-left: auto; color: #4A5B74; white-space: nowrap">{{codeHint}}<span style="color: #1F5FD1; text-decoration: underline">Edit source</span></span>
+        </div>
+        <div style="padding: 6px 0; font-family: 'IBM Plex Mono', monospace; font-size: 13px; line-height: 25px; overflow: hidden; flex-shrink: 0">
+          <sc-for list="{{lines}}" as="ln" hint-placeholder-count="12">
+            <div style="display: flex; align-items: center; background: {{ln.bg}}; box-shadow: {{ln.bar}}; min-width: 0">
+              <span style="width: 26px; flex-shrink: 0; display: flex; justify-content: center"><sc-if value="{{ln.bp}}" hint-placeholder-val="{{false}}"><span style="width: 10px; height: 10px; border-radius: 50%; background: #B91C1C"></span></sc-if></span>
+              <span style="width: 32px; flex-shrink: 0; text-align: right; padding-right: 14px; color: #5F7088">{{ln.n}}</span>
+              <span style="width: 86px; flex-shrink: 0; color: #C2410C; font-weight: 600; white-space: nowrap">{{ln.label}}</span>
+              <span style="width: 54px; flex-shrink: 0; color: #1F5FD1; font-weight: 600">{{ln.mn}}</span>
+              <span style="width: {{opsW}}; flex-shrink: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 8px; box-sizing: border-box">{{ln.ops}}</span>
+              <span style="flex: 1; min-width: 0; color: #5F7088; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{ln.comment}}</span>
+              <span style="flex-shrink: 0; margin: 0 14px 0 10px; font-size: 12px; color: {{ln.hintColor}}; font-weight: {{ln.hintWeight}}; white-space: nowrap">{{ln.hint}}</span>
+            </div>
+          </sc-for>
+        </div>
+        <div style="margin: auto 12px 12px; padding: 8px 12px; background: #FFF1D6; border: 1px dashed #C2410C; border-left: 4px solid #C2410C; font-size: 12px; line-height: 17px; color: #9A3412">
+          <div style="font-weight: 700; letter-spacing: .06em; font-size: 11px; margin-bottom: 3px">DESIGN NOTE · PROPOSED · {{noteTitle}}</div>
+          <div style="display: flex; gap: 14px; align-items: flex-start">
+            <div style="flex: 1; min-width: 0"><sc-for list="{{notes}}" as="n" hint-placeholder-count="4"><div style="display: flex; gap: 6px"><span style="font-weight: 700">›</span><span>{{n}}</span></div></sc-for></div>
+            <sc-if value="{{more.show}}" hint-placeholder-val="{{false}}">
+              <div style="width: 196px; flex-shrink: 0; color: #10233F">
+                <div style="font-size: 11px; font-weight: 600; color: #9A3412; margin-bottom: 3px">More ▾ when opened</div>
+                <div role="menu" style="background: #FFFFFF; border: 2px solid #10233F; box-shadow: 4px 4px 0 rgba(16,35,63,0.15); padding: 4px 0; font-size: 12px">
+                  <sc-for list="{{more.items}}" as="i" hint-placeholder-count="4">
+                    <div role="menuitem" style="display: flex; align-items: center; gap: 6px; height: 25px; padding: 0 10px; border-top: {{i.rule}}; background: {{i.bg}}"><span style="width: 12px; color: #1F5FD1">{{i.check}}</span><span style="flex: 1; white-space: nowrap">{{i.label}}</span><span style="font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #4A5B74; white-space: nowrap">{{i.key}}</span></div>
+                  </sc-for>
+                </div>
+              </div>
+            </sc-if>
+          </div>
+        </div>
+      </div>
+
+      <sc-if value="{{con.full}}" hint-placeholder-val="{{true}}">
+        <div style="height: 168px; flex-shrink: 0; box-sizing: border-box; background: #FFFFFF; border: 2px solid #10233F; display: flex; flex-direction: column; overflow: hidden">
+          <div style="height: 32px; flex-shrink: 0; display: flex; align-items: stretch; padding: 0 8px; border-bottom: 1px solid #10233F">
+            <span style="display: flex; align-items: center; padding: 0 10px; font-size: 12px; font-weight: 600; border-bottom: 3px solid #1F5FD1">Console</span>
+            <span style="display: flex; align-items: center; padding: 0 10px; font-size: 12px; font-weight: 600; color: #4A5B74; border-bottom: 3px solid transparent">Messages · 5</span>
+            <div style="margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 11.5px">
+              <sc-for list="{{conActions}}" as="a" hint-placeholder-count="4"><span style="padding: 2px 8px; border: 1px solid #9AABC2">{{a}}</span></sc-for>
+            </div>
+          </div>
+          <div style="flex: 1; padding: 6px 12px; font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; line-height: 19px; white-space: pre-wrap; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end"><div>{{conOut}}</div></div>
+          <div style="height: 36px; flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-top: 1px dashed #B7C4D6">
+            <span style="font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: #4A5B74; font-weight: 600">Input ▸</span>
+            <div role="textbox" aria-label="Program input" style="flex: 1; min-width: 0; height: 24px; box-sizing: border-box; display: flex; align-items: center; border: 1px solid #9AABC2; padding: 0 8px; font: 13px 'IBM Plex Mono', monospace; color: #5F7088; background: #FFFFFF; white-space: nowrap; overflow: hidden">Type ahead — used by the next read syscall</div>
+            <span style="font-size: 11.5px; color: #5F7088; white-space: nowrap">nothing is waiting yet</span>
+          </div>
+        </div>
+      </sc-if>
+      <sc-if value="{{con.drawer}}" hint-placeholder-val="{{false}}">
+        <div role="button" aria-expanded="false" style="height: 40px; flex-shrink: 0; box-sizing: border-box; background: #FFFFFF; border: 2px solid #10233F; display: flex; align-items: center; gap: 10px; padding: 0 12px; font-size: 12px; min-width: 0">
+          <b style="white-space: nowrap">▴ Console</b>
+          <span style="font-family: 'IBM Plex Mono', monospace; color: #4A5B74; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1">last line: Enter n (0–12): 2</span>
+          <span style="padding: 1px 8px; border: 1px solid #9AABC2; white-space: nowrap">Messages · 5</span>
+          <span style="color: #5F7088; white-space: nowrap">input: nothing waiting</span>
+        </div>
+      </sc-if>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 12px; min-height: 0">
+      <sc-if value="{{split}}" hint-placeholder-val="{{true}}">
+        <div style="height: 256px; flex-shrink: 0; box-sizing: border-box; background: #FFFFFF; border: 2px solid #10233F; display: flex; flex-direction: column; overflow: hidden">
+          <div style="height: 36px; flex-shrink: 0; display: flex; align-items: stretch; padding: 0 8px; border-bottom: 1px solid #10233F">
+            <sc-for list="{{topTabs}}" as="tb" hint-placeholder-count="4"><span style="display: flex; align-items: center; padding: 0 9px; font-size: 12px; font-weight: 600; color: {{tb.color}}; border-bottom: {{tb.bar}}; white-space: nowrap">{{tb.label}}</span></sc-for>
+            <span style="margin-left: auto; align-self: center; font-size: 12px; font-weight: 500; color: #1F5FD1; white-space: nowrap">Machine stage ⤢</span>
+          </div>
+          <div style="flex: 1; padding: 10px 12px; display: flex; flex-direction: column; gap: 9px; min-height: 0">
+            <div style="font-size: 12px; color: #4A5B74; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Next: <b style="font-family: 'IBM Plex Mono', monospace; color: #10233F">lw $a0, 0($sp)</b> — the parts it uses light up</div>
+            <div style="display: flex; align-items: stretch; gap: 3px">
+              <sc-for list="{{path}}" as="p" hint-placeholder-count="5">
+                <div style="flex: 1; min-width: 0; border: 2px solid {{p.border}}; background: {{p.bg}}; padding: 5px 2px; text-align: center; font-size: 11px; line-height: 15px"><b style="font-size: 11.5px; white-space: nowrap">{{p.name}}</b><br><span style="font-family: 'IBM Plex Mono', monospace; white-space: nowrap">{{p.value}}</span></div>
+                <sc-if value="{{p.arrow}}" hint-placeholder-val="{{true}}"><span style="align-self: center; color: #1F5FD1; font-weight: 700">→</span></sc-if>
+              </sc-for>
+            </div>
+            <div style="display: flex; flex-direction: column">
+              <div style="border: 2px solid #C2410C; border-top: 0; height: 12px; margin: -5px 6% 0 30%"></div>
+              <div style="font-size: 12px; color: #9A3412; font-weight: 600; text-align: center; margin-top: 2px">↺ write back $a0 ← 2</div>
+            </div>
+            <div style="display: flex; gap: 4px; font-size: 11px; margin-top: auto">
+              <sc-for list="{{segs}}" as="s" hint-placeholder-count="6"><span style="flex: {{s.grow}}; min-width: 0; padding: 4px 4px; border: {{s.border}}; background: {{s.bg}}; text-align: center; white-space: nowrap; overflow: hidden">{{s.name}}</span></sc-for>
+            </div>
+            <div style="font-size: 12px; color: #4A5B74; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Bus: address 7fffeff4 (stack) → data 2</div>
+          </div>
+        </div>
+      </sc-if>
+
+      <div style="flex: 1; box-sizing: border-box; background: #FFFFFF; border: 2px solid #10233F; display: flex; flex-direction: column; overflow: hidden; min-height: 0">
+        <div style="height: 36px; flex-shrink: 0; display: flex; align-items: stretch; padding: 0 8px; border-bottom: 1px solid #10233F">
+          <sc-for list="{{botTabs}}" as="tb" hint-placeholder-count="6"><span style="display: flex; align-items: center; padding: 0 {{tabPad}}; font-size: 12px; font-weight: 600; color: {{tb.color}}; border-bottom: {{tb.bar}}; white-space: nowrap">{{tb.label}}</span></sc-for>
+        </div>
+        <sc-if value="{{strip}}" hint-placeholder-val="{{false}}">
+          <div style="flex-shrink: 0; padding: 8px 12px; border-bottom: 1px dashed #B7C4D6; display: flex; flex-direction: column; gap: 6px; background: #F3F6FA">
+            <div style="display: flex; font-size: 12px; color: #4A5B74; white-space: nowrap"><span>Next: <b style="font-family: 'IBM Plex Mono', monospace; color: #10233F">lw $a0, 0($sp)</b></span><span style="margin-left: auto; color: #1F5FD1">Machine ▸</span></div>
+            <div style="display: flex; align-items: center; gap: 3px; font-family: 'IBM Plex Mono', monospace; font-size: 10.5px">
+              <sc-for list="{{miniPath}}" as="p" hint-placeholder-count="5"><span style="flex: 1; min-width: 0; text-align: center; padding: 2px 0; border: 1px solid {{p.border}}; background: {{p.bg}}; white-space: nowrap; overflow: hidden">{{p.name}}</span><sc-if value="{{p.arrow}}" hint-placeholder-val="{{true}}"><span style="color: #1F5FD1">→</span></sc-if></sc-for>
+            </div>
+          </div>
+        </sc-if>
+        <div style="flex: 1; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; min-height: 0">
+          <div style="display: flex; gap: 10px; align-items: center; font-size: 12px; min-width: 0"><span style="padding: 2px 8px; border: 1px solid #10233F; white-space: nowrap">Hex ▾</span><span style="color: #4A5B74; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{regNote}}</span></div>
+          <div style="display: grid; grid-template-columns: repeat({{regCols}}, minmax(0, 1fr)); gap: 4px; font-family: 'IBM Plex Mono', monospace; font-size: {{regFont}}">
+            <sc-for list="{{regs}}" as="r" hint-placeholder-count="35">
+              <div style="display: flex; justify-content: space-between; gap: 4px; padding: 3px 6px; border: {{r.border}}; background: {{r.bg}}; white-space: nowrap"><span style="color: {{r.nameColor}}">{{r.name}}</span><span style="color: {{r.valColor}}">{{r.value}}</span></div>
+            </sc-for>
+          </div>
+          <div style="margin-top: auto; font-size: 11.5px; line-height: 16px; color: #4A5B74">{{dockFoot}}</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div style="height: 30px; box-sizing: border-box; flex-shrink: 0; display: flex; align-items: center; gap: 12px; padding: 0 16px; background: #FFFFFF; border-top: 2px solid #10233F; font-size: 12px">
+    <b style="letter-spacing: .1em">HISTORY</b>
+    <div style="flex: 1; height: 12px; position: relative; background: #EEF2F8">
+      <sc-for list="{{marks}}" as="m" hint-placeholder-count="3"><span style="position: absolute; top: 0; bottom: 0; width: 2px; left: {{m}}; background: #1F5FD1"></span></sc-for>
+      <span style="position: absolute; left: 100%; top: -4px; bottom: -4px; width: 4px; margin-left: -4px; background: #C2410C"></span>
+    </div>
+    <span style="font-family: 'IBM Plex Mono', monospace; white-space: nowrap">{{histLabel}}</span>
+  </div>
+  <div style="height: 34px; flex-shrink: 0; display: flex; align-items: center; gap: 20px; padding: 0 16px; background: #10233F; color: #E8EEF8; font-size: 12px; font-family: 'IBM Plex Mono', monospace; min-width: 0">
+    <span style="white-space: nowrap">● PAUSED</span>
+    <sc-for list="{{statusItems}}" as="s" hint-placeholder-count="3"><span style="white-space: nowrap">{{s}}</span></sc-for>
+    <span style="margin-left: auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">STEPPED OVER THE CALL (9 INSTRUCTIONS)</span>
+  </div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"width":{"editor":"enum","options":["1280","1024"],"default":"1280"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const narrow = String(this.props.width || '1280') === '1024';
+    const L = (n, label, mn, ops, comment, hint, o) => {
+      o = o || {};
+      const cur = o.k === 'cur';
+      return { n, label, mn, ops, comment, hint, bp: !!o.bp, bg: cur ? '#FFF1D6' : 'transparent', bar: cur ? 'inset 4px 0 0 #C2410C' : 'none', hintColor: cur ? '#9A3412' : '#5F7088', hintWeight: cur ? 700 : 400 };
+    };
+    const base = [
+      [28, '', '', '', '# int fact(int n)'],
+      [29, '', '', '', '#   returns n! in $v0'],
+      [30, 'fact:', 'addi', '$sp, $sp, -8', '# push frame'],
+      [31, '', 'sw', '$ra, 4($sp)', ''],
+      [32, '', 'sw', '$a0, 0($sp)', ''],
+      [33, '', 'slti', '$t0, $a0, 2', '# n < 2 ?'],
+      [34, '', 'beq', '$t0, $zero, recurse', ''],
+      [35, '', 'li', '$v0, 1', '# base case'],
+      [36, '', 'addi', '$sp, $sp, 8', ''],
+      [37, '', 'jr', '$ra', ''],
+      [38, 'recurse:', 'addi', '$a0, $a0, -1', ''],
+      [39, '', 'jal', 'fact', '# fact(n-1)'],
+      [40, '', 'lw', '$a0, 0($sp)', '# restore n'],
+      [41, '', 'lw', '$ra, 4($sp)', ''],
+      [42, '', 'mul', '$v0, $a0, $v0', ''],
+      [43, '', 'addi', '$sp, $sp, 8', '# pop frame'],
+      [44, '', 'jr', '$ra', ''],
+    ];
+    const hints = { 30: '$sp = 7fffeff4', 31: 'mem ← 00400038', 32: 'mem ← 2', 33: '$t0 = 0', 34: 'taken', 38: '$a0 = 1', 39: 'returned $v0 = 1', 40: 'next → $a0 = 2' };
+    const first = narrow ? 31 : 31, last = narrow ? 41 : 42;
+    const lines = base.filter((r) => r[0] >= first && r[0] <= last).map(([n, label, mn, ops, comment]) => L(n, label, mn, ops, comment, hints[n] || '', { bp: n === 34, k: n === 40 ? 'cur' : '' }));
+
+    const C = (label, key) => ({ label, key, bg: '#FFFFFF' });
+    const controls = narrow ? [C('◀ Back', 'F8'), C('Step', 'F7'), C('Over', 'F10')] : [C('◀ Back', 'F8'), C('Step', 'F7'), C('Over', 'F10'), C('Out', 'F11'), C('Reset', 'F12')];
+    const MI = (label, key, o) => { o = o || {}; return { label, key, check: o.check || '', rule: o.rule ? '1px solid #DCE5F0' : '0 solid transparent', bg: o.hot ? '#E8EEF8' : 'transparent' }; };
+    const more = narrow
+      ? { show: true, items: [MI('Step Out', 'F11', { hot: true }), MI('Reset', 'F12'), MI('Speed: 30/s', '▸', { rule: true }), MI('Breakpoints… (1)', '')] }
+      : { show: false, items: [] };
+
+    const tab = (label, on) => ({ label, color: on ? '#10233F' : '#4A5B74', bar: on ? '3px solid #1F5FD1' : '3px solid transparent' });
+    const topTabs = [tab('Machine', true), tab('Pipeline'), tab('Devices'), tab('Inspector')];
+    const botTabs = narrow
+      ? [tab('Registers', true), tab('Machine'), tab('Memory'), tab('Stack'), tab('More ▾')]
+      : [tab('Registers', true), tab('FPU'), tab('CP0'), tab('Memory'), tab('Stack'), tab('Variables')];
+
+    const P = (name, value, mem, arrow) => ({ name, value, arrow, border: mem ? '#C2410C' : '#1F5FD1', bg: mem ? '#FFF1D6' : '#E8EEF8' });
+    const path = [P('PC', '…0068', false, true), P('Instr', '8fa40000', false, true), P('Regs', '$sp', false, true), P('ALU', '+0', false, true), P('Data mem', '→ 2', true, false)];
+    const miniPath = [P('PC', '', false, true), P('Instr', '', false, true), P('Regs', '', false, true), P('ALU', '', false, true), P('Mem → 2', '', true, false)];
+    const SG = (name, grow, hot) => ({ name, grow, border: hot ? '2px solid #C2410C' : '1px solid #9AABC2', bg: hot ? '#FFF1D6' : '#FFFFFF' });
+    const segs = [SG('.text', 1), SG('.data', 1), SG('heap', 1), SG('free', 2), SG('stack ←', 1, true), SG('MMIO', 1)];
+
+    const names = ['zero', 'at', 'v0', 'v1', 'a0', 'a1', 'a2', 'a3', 't0', 't1', 't2', 't3', 't4', 't5', 't6', 't7', 's0', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 't8', 't9', 'k0', 'k1', 'gp', 'sp', 'fp', 'ra'];
+    const vals = { at: '10010000', v0: '00000001', a0: '00000001', s0: '00000002', s1: '00000001', gp: '10008000', sp: '7fffeff4', ra: '00400068' };
+    const ch = { v0: 1, ra: 1 };
+    const R = (name, value, c, dim) => ({ name, value, border: c ? '2px solid #C2410C' : '1px solid #DCE5F0', bg: c ? '#FFF1D6' : '#FFFFFF', nameColor: c ? '#9A3412' : '#4A5B74', valColor: dim ? '#9AABC2' : '#10233F' });
+    const regs = names.map((n) => R('$' + n, vals[n] || '00000000', ch[n], n === 'zero')).concat([R('pc', '00400068'), R('hi', '00000000'), R('lo', '00000002')]);
+
+    const notes1280 = [
+      'Header uses about 1,080 of 1,280 px after Speed shortens to “30/s ▾” and Breakpoints to “● 1” (tooltips keep the names). The spare room absorbs a larger font size.',
+      'Right docks narrow from 560 to 480 px. Registers keep 4 columns at 11 px: cells shrink, never wrap. Gutters and gaps go from 16 to 12 px.',
+      'Console 196 → 168 px, Machine 330 → 256 px; Code takes the rest.',
+    ];
+    const notes1024 = [
+      'Out, Reset, Speed and Breakpoints move into More ▾; F11 and F12 still work. Continue stays last, so it never moves.',
+      'The two right docks merge into one 400 px dock with a one-line Machine strip on top.',
+      'Console becomes a 40 px drawer. It opens over the code on click, and by itself when a read syscall waits.',
+      'Minimums: code 540 px, dock 380 px. The window can’t go below 960 × 600 (main.rs).',
+    ];
+    return {
+      w: narrow ? '1024px' : '1280px', h: narrow ? '768px' : '800px', dockW: narrow ? '400px' : '480px',
+      controls, more,
+      speed: { show: !narrow, label: '30/s ▾' },
+      bpBtn: { show: !narrow, label: '1' },
+      codeHint: narrow ? '' : 'click the gutter for a breakpoint · ',
+      lines, opsW: narrow ? '180px' : '230px',
+      noteTitle: narrow ? '1024 × 768' : '1280 × 800',
+      notes: narrow ? notes1024 : notes1280,
+      con: { full: !narrow, drawer: narrow },
+      conActions: ['Load input…', 'Copy', 'Save…', 'Clear'],
+      conOut: 'Enter n (0–12): 1\n1! = 1\nEnter n (0–12): 2\n2',
+      split: !narrow, strip: narrow,
+      topTabs, botTabs, tabPad: narrow ? '9px' : '8px', path, miniPath, segs,
+      regs, regCols: narrow ? '3' : '4', regFont: narrow ? '12px' : '11px',
+      regNote: narrow ? 'changed last step are outlined' : 'changed last step are outlined · double-click to edit',
+      dockFoot: narrow ? 'More ▾ holds Pipeline, Devices, Inspector, FPU, CP0 and Variables. Tabs can still be dragged out into their own window.' : '',
+      marks: ['31%', '58%', '88%'],
+      histLabel: narrow ? 'step 52 · drag to rewind' : 'step 52 · ticks = breakpoint hits · drag to rewind',
+      statusItems: ['PC 0x00400068', 'STEP 52', 'DELAY SLOTS OFF'],
+    };
+  }
+}
+</script>
+</body>
+</html>
