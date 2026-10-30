@@ -2819,6 +2819,7 @@ here with the final state.
 | R20 | **Shell wiring owed by wave 3.** SHELL calls `wb::focus::track(ctx)` once per frame, `wb::canvas::grid` before the dock and `wb::canvas::scanlines` after the windows, checks how scanlines layer against popups, and adds the run-command auto-switch to Run (F5 in Write shows Run). SHELL-HEADER deletes `toolbar::tests::ui_glyphs_render` (KIT's `every_text_glyph_renders` covers it). |
 | R21 | **Layout migration.** WORKBENCH-BASE's `mips.dock` → `mips.wb.*` migration resets a stored layout once on the first launch (D15, LegacyReset note). This is expected. |
 | R22 | INTEGRATION adds the CORE-A and CORE-B items (`Machine::deepest_call`, `DeepestCall`, `Devices::{KEY_QUEUE_CAP, dropped_keys}`, `MachineConfig::key_queue_cap`, `AsmReport::{symbols, data_items}`) to `contracts_are_reachable`. |
+| R23 | **IBM Plex is bundled** (the user approved it): Plex Sans 400/500/600/700 and Plex Mono 400/500/600 1.1.0 with `OFL.txt` are in `crates/mips-gui/assets/fonts`, so `cfg(mips_plex_fonts)` is on, the weights render, and shots show the real letterforms. Packages from wave 4 on compare glyph shapes and widths with the boards too. Wave 3 worktrees were cut before this; the wave-3 integrator re-runs the gate with the fonts. |
 
 ---
 
