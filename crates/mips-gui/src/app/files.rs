@@ -126,7 +126,9 @@ impl MipsApp {
     }
 
     pub(in crate::app) fn new_document(&mut self, ctx: &egui::Context) {
-        let doc = Document::new(files::NEW_FILE_TEMPLATE.to_string(), None);
+        // An empty document: the editor offers the template (Blank program) and the other
+        // starting points in its start chooser (WA §3.3.9).
+        let doc = Document::new(String::new(), None);
         self.replace_document(doc, None, Self::line_ending_for_new_files());
         self.log.push_from(
             LogSource::File,
