@@ -1,7 +1,7 @@
 //! Text fields with states (SS §3.9, RB §1.3, WN §1.4).
 //!
 //! A frameless `TextEdit` inside a painted box: 26 px high (× chrome scale),
-//! 8 px side padding, the role's font, `btn_radius` corners. The border tells
+//! 8 px side padding (window fields: 10 px inside a 2 px border), the role's font, `btn_radius` corners. The border tells
 //! the state: 1 px `border` (normal), 2 px `accent` plus the keyboard focus
 //! ring (focus), 2 px `error` / `warn` / `label` (error, warning, waiting for
 //! input), and a `raised` box with a `cell_border` line and `disabled` text
@@ -52,14 +52,25 @@ pub fn field_look(state: FieldState, p: &Palette) -> (Color32, Stroke, Color32) 
 /// Height of a field in a dialog (WN §1.4: 32–34 px; px, × chrome scale).
 pub const DIALOG_FIELD_H: f32 = 32.0;
 
+/// Side padding of a dock field (SS §3.9: 0 8; px).
+pub const FIELD_PAD: f32 = 8.0;
+/// Side padding of a window field: the boards' 10 px inside a 2 px border
+/// (WN §5.2, R66; px).
+pub const DIALOG_FIELD_PAD: f32 = 10.0 + 2.0;
+
 /// Draw a field (`Normal` shows the Focus styling while focused).
 pub fn text_field(ui: &mut Ui, field: Field<'_>) -> Response {
-    text_field_h(ui, field, FIELD_H)
+    field_with(ui, field, FIELD_H, FIELD_PAD)
 }
 
 /// [`text_field`] `height` board px high (× chrome scale), e.g.
-/// [`DIALOG_FIELD_H`] for the fields of dialogs and windows (WN §1.4).
+/// [`DIALOG_FIELD_H`] for the fields of dialogs and windows (WN §1.4), with
+/// the window fields' padding ([`DIALOG_FIELD_PAD`]).
 pub fn text_field_h(ui: &mut Ui, field: Field<'_>, height: f32) -> Response {
+    field_with(ui, field, height, DIALOG_FIELD_PAD)
+}
+
+fn field_with(ui: &mut Ui, field: Field<'_>, height: f32, pad: f32) -> Response {
     let p = palette(ui);
     let s = metrics(ui).s;
     let font = super::text::font(ui, field.role);
@@ -72,7 +83,7 @@ pub fn text_field_h(ui: &mut Ui, field: Field<'_>, height: f32) -> Response {
     let radius = CornerRadius::same(p.btn_radius);
     ui.painter().rect_filled(rect, radius, fill);
 
-    let pad = 8.0 * s;
+    let pad = pad * s;
     let row = ui.ctx().fonts_mut(|f| f.row_height(&font));
     let inner = Rect::from_center_size(rect.center(), vec2((width - 2.0 * pad).max(1.0), row));
     let hint = RichText::new(field.hint).font(font.clone()).color(if disabled { p.disabled } else { p.faint });
@@ -115,6 +126,29 @@ mod tests {
                 (p.raised, Stroke::new(1.0, p.disabled_border), p.disabled)
             );
         }
+    }
+
+    /// R66: a window field keeps its text 10 px inside a 2 px border; a dock
+    /// field 8 px from its edge.
+    #[test]
+    fn window_fields_have_the_boards_padding() {
+        let ctx = egui::Context::default();
+        crate::panels::testing::install(&ctx);
+        let (mut a, mut b) = (String::from("data.txt"), String::from("data.txt"));
+        let _ = crate::wb::tests::run(&ctx, egui::RawInput::default(), |ui| {
+            let field = |text, salt: &str| Field {
+                text,
+                id_salt: egui::Id::new(("wb-pad-field", salt.to_owned())),
+                width: Some(200.0),
+                hint: "",
+                state: FieldState::Normal,
+                role: TypeRole::Mono,
+            };
+            let dialog = text_field_h(ui, field(&mut a, "dialog"), DIALOG_FIELD_H);
+            assert_eq!(dialog.rect.width().round(), 200.0 - 2.0 * 12.0);
+            let dock = text_field(ui, field(&mut b, "dock"));
+            assert_eq!(dock.rect.width().round(), 200.0 - 2.0 * 8.0);
+        });
     }
 
     #[test]

@@ -5,7 +5,8 @@
 //! MenuItem / MenuSubItem role, the shortcut right-aligned in the MenuKey role
 //! (`faint`, `muted` on the hot fill), a painted ▸ for submenus, and 14 px
 //! right padding. Hovered, focused and `hot` rows sit on `field`. Disabled
-//! rows are greyed, not hidden, and still explain themselves on hover. A rule
+//! rows are greyed, not hidden, take the hot fill under the pointer too and
+//! still explain themselves on hover. A rule
 //! is a 1 px `cell_border` line on the row's top edge.
 
 use super::button::allocate;
@@ -184,7 +185,9 @@ pub fn item(ui: &mut Ui, item: MenuItem<'_>) -> Response {
         None => WidgetInfo::labeled(WidgetType::Button, enabled, &label_text),
     });
     if ui.is_rect_visible(rect) {
-        let hot = item.hot || (item.enabled && (response.hovered() || response.has_focus()));
+        // A greyed row under the pointer gets the hot fill too (R60): it still
+        // explains itself on hover. Its text stays greyed.
+        let hot = item.hot || response.contains_pointer() || (item.enabled && response.has_focus());
         let painter = ui.painter();
         if hot {
             painter.rect_filled(rect, 0.0, p.field);

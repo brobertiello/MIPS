@@ -44,6 +44,13 @@ const BAR_PAD: f32 = 8.0;
 const TAB_CLOSE_W: f32 = 24.0;
 /// A painted badge mark (px at the default text size).
 const MARK_SIZE: f32 = 7.0;
+/// The ▲ mark is larger: 9 × 8 px on the boards ("Stack ▲", R40).
+const TRIANGLE_MARK_SIZE: f32 = 9.0;
+
+/// The painted size of a badge mark's icon (px at the default text size).
+pub fn mark_size(icon: Icon) -> f32 {
+    if icon == Icon::Triangle { TRIANGLE_MARK_SIZE } else { MARK_SIZE }
+}
 /// The 1 px rule under a tab bar: egui_dock paints it inside the bar, and the
 /// boards put it below their 36 px strip.
 const RULE_W: f32 = 1.0;
@@ -53,6 +60,8 @@ pub const MORE_RESERVE: f32 = 76.0;
 const MORE_MENU_W: f32 = 180.0;
 /// Padding of the merged-dock caption (px, board `SysNarrow1024`: 8 12).
 const CAPTION_PAD: Vec2 = vec2(12.0, 8.0);
+/// The largest share of the merged leaf's body the caption may take.
+pub const CAPTION_MAX_SHARE: f32 = 0.25;
 /// The caption's second sentence (board `SysNarrow1024`).
 pub const CAPTION_DRAG: &str = "Tabs can still be dragged out into their own window.";
 
@@ -443,8 +452,8 @@ impl<'a, 'b> Viewer<'a, 'b> {
     }
 
     /// The spaces at the end of a title that hold its mark.
-    fn mark_room(&self) -> usize {
-        mark_spaces(MARK_SIZE * self.scale, self.space_w)
+    fn mark_room(&self, mark: BadgeMark) -> usize {
+        mark_spaces(mark_size(mark_icon(mark, &self.palette).0) * self.scale, self.space_w)
     }
 
     /// More ▾ after the merged leaf's whole tabs: it covers the tabs the
@@ -534,14 +543,20 @@ impl<'a, 'b> Viewer<'a, 'b> {
             p.muted,
             TextWrapping::wrap_at_width((rest.width() - 2.0 * pad.x).max(1.0)),
         );
-        let caption_h = (caption.size().y + 2.0 * pad.y).min(rest.height());
+        // The caption gives way when it would take more than a quarter of
+        // the leaf (narrow windows, large text): the panel comes first.
+        let caption_h = caption.size().y + 2.0 * pad.y;
+        let show_caption = caption_h <= rest.height() * CAPTION_MAX_SHARE;
+        let caption_h = if show_caption { caption_h } else { 0.0 };
         let panel = Rect::from_min_max(rest.min, pos2(rest.right(), rest.bottom() - caption_h));
         let mut child =
             ui.new_child(UiBuilder::new().max_rect(panel).layout(*ui.layout()).id_salt(("mips-merged", tab)));
         child.set_clip_rect(panel.intersect(ui.clip_rect()));
         self.panels.tab_ui(tab, &mut child, self.cx);
-        let at = pos2(rest.left() + pad.x, rest.bottom() - caption_h + pad.y);
-        caption.paint(&ui.painter().with_clip_rect(rest.intersect(ui.clip_rect())), at, p.muted);
+        if show_caption {
+            let at = pos2(rest.left() + pad.x, rest.bottom() - caption_h + pad.y);
+            caption.paint(&ui.painter().with_clip_rect(rest.intersect(ui.clip_rect())), at, p.muted);
+        }
     }
 }
 
@@ -556,8 +571,8 @@ impl TabViewer for Viewer<'_, '_> {
         let badge = self.panels.badge(*tab, self.cx).unwrap_or_default();
         self.marks[*tab as usize] = badge.mark;
         let mut s = badge_label(*tab, &badge);
-        if badge.mark.is_some() {
-            s.push_str(&" ".repeat(self.mark_room()));
+        if let Some(mark) = badge.mark {
+            s.push_str(&" ".repeat(self.mark_room(mark)));
         }
         let mut title = RichText::new(s);
         if let Some(font) = &self.font {
@@ -641,11 +656,12 @@ impl TabViewer for Viewer<'_, '_> {
         if let Some(mark) = self.marks[*tab as usize] {
             // The mark fills the title's trailing spaces after the first one.
             let close = if self.is_closeable(tab) { TAB_CLOSE_W.min(self.bar_h) } else { 0.0 };
-            let room = (self.mark_room() - 1) as f32 * self.space_w;
+            let room = (self.mark_room(mark) - 1) as f32 * self.space_w;
             let center = pos2(rect.right() - close - TAB_TEXT_PAD - room / 2.0, rect.center().y);
             let (icon, _) = mark_icon(mark, p);
             let color = label_color(front, Some(mark), p);
-            icons::paint(&painter, Rect::from_center_size(center, Vec2::splat(MARK_SIZE * self.scale)), icon, color);
+            let side = mark_size(icon) * self.scale;
+            icons::paint(&painter, Rect::from_center_size(center, Vec2::splat(side)), icon, color);
         }
         if response.has_focus() && wb::focus::keyboard_nav(&response.ctx) {
             wb::focus::ring_rect(&painter, rect.shrink(3.0), p);
@@ -749,7 +765,7 @@ mod tests {
             let p = crate::theme::palette(ui);
             let job = title.into_layout_job(ui.style(), egui::FontSelection::Default, Align::LEFT);
             assert!(job.text.starts_with("Messages · 1 "), "{:?}", job.text);
-            assert_eq!(job.text.len() - job.text.trim_end().len(), viewer.mark_room());
+            assert_eq!(job.text.len() - job.text.trim_end().len(), viewer.mark_room(BadgeMark::Error));
             assert!(job.sections.iter().all(|s| s.format.color == p.error), "toned behind");
         });
         out.textures_delta.clear();

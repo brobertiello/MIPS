@@ -178,8 +178,9 @@ pub fn reference_body(stage: Stage, mode: LayoutMode) -> Vec2 {
 
 /// The smallest main view (Editor, Listing, Code) beside a side dock (px, SS §5.3).
 pub const PRIMARY_MIN: f32 = 540.0;
-/// The smallest side dock (px). When the window cannot hold both minimums,
-/// the side column shrinks first.
+/// The smallest side dock (px). When the window cannot hold both minimums
+/// (only below about 964 px), the main view gives way and the side dock keeps
+/// this (POLISH-KIT: Write and Assemble docks stay at least 380 wide).
 pub const SIDE_MIN: f32 = 380.0;
 /// The smallest Run top dock (Machine …), px.
 pub const RUN_TOP_MIN: f32 = 180.0;
@@ -255,8 +256,9 @@ fn clamp_like_dock(fraction: f32, size: f32) -> f32 {
 /// Px anchoring (SS §5.4): for every designed gap of the main surface, the
 /// fraction that gives its dock the px target of `mode` (when `targets`, i.e.
 /// the user has not sized the stage), or keeps the user's size; either way
-/// within the minimums of SS §5.3 (the anchored dock shrinks first when the
-/// body cannot hold both). `body` is the rect the main surface is drawn in.
+/// within the minimums of SS §5.3 (when the body cannot hold both, the
+/// anchored dock keeps its minimum and the other child gives way, down to the
+/// dock's own drag limit). `body` is the rect the main surface is drawn in.
 /// Returns every split of the main surface with its fraction now.
 pub fn anchor(
     dock: &mut DockState<Tab>,
@@ -286,7 +288,8 @@ pub fn anchor(
             let current = if second { size - (size * fraction + gap / 2.0) } else { size * fraction - gap / 2.0 };
             let want = if targets { target } else { current };
             let room = size - gap - min_other;
-            let px = want.min(room).max(min_fixed.min(room));
+            let floor = min_fixed.min((size - gap - SEPARATOR_EXTRA).max(0.0));
+            let px = want.min(room).max(floor);
             fraction = if second { fraction_second(px, size, gap) } else { fraction_first(px, size, gap) };
             fraction = clamp_like_dock(fraction, size);
             if (fraction - split.fraction).abs() > 1e-6 {

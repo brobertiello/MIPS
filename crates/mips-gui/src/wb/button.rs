@@ -12,7 +12,7 @@ use super::{Icon, TypeRole, focus, icons, metrics, tooltip};
 use crate::theme::{Palette, palette};
 use eframe::egui::text::TextWrapping;
 use eframe::egui::{
-    self, Color32, CornerRadius, CursorIcon, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
+    self, Color32, CornerRadius, CursorIcon, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
     WidgetType, pos2, vec2,
 };
 
@@ -32,7 +32,8 @@ pub enum ButtonKind {
     IconOnly,
 }
 
-/// The height class of a button: 36 / 32 / 26 / 22 × s.
+/// The height class of a button: 36 / 34 / 26 / 22 × s (footer 34 as on the
+/// window boards, R73).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonSize {
     Header,
@@ -82,6 +83,11 @@ impl ButtonKind {
         matches!(self, ButtonKind::Accent | ButtonKind::Secondary | ButtonKind::Emphasis | ButtonKind::DangerOutline)
     }
 
+    /// The header kinds painted on a strong fill (primary, pause, success, danger).
+    fn is_filled(self) -> bool {
+        matches!(self, ButtonKind::Primary | ButtonKind::Pause | ButtonKind::SuccessPrimary | ButtonKind::DangerPrimary)
+    }
+
     /// The colours of this kind (SS §3.3 table, WN §1.4).
     pub fn look(self, p: &Palette, enabled: bool, hovered: bool) -> ButtonLook {
         let w = p.btn_border_w;
@@ -93,6 +99,14 @@ impl ButtonKind {
                 k if k.is_window_kind() => {
                     ButtonLook { bg: p.raised, fg: p.disabled, key: p.key_off, border: Stroke::new(1.0, p.cell_border) }
                 }
+                // A filled header kind loses its fill: a raised box with the
+                // disabled border (SS §6.2 "Assemble" when empty, R32).
+                k if k.is_filled() => ButtonLook {
+                    bg: p.raised,
+                    fg: p.disabled,
+                    key: p.key_off,
+                    border: Stroke::new(w, p.disabled_border),
+                },
                 _ => ButtonLook {
                     bg: p.btn_bg,
                     fg: p.disabled,
@@ -226,8 +240,12 @@ impl<'a> WbButton<'a> {
             (ButtonKind::Secondary | ButtonKind::Emphasis | ButtonKind::Accent, _) => TypeRole::Body13,
             _ => TypeRole::Button,
         };
-        let weight = match self.kind {
-            ButtonKind::Emphasis | ButtonKind::Accent => Weight::SemiBold,
+        let weight = match (self.kind, self.size) {
+            // Mini buttons (popover Save / Cancel, tab-bar actions) stay 400 (R40).
+            (_, ButtonSize::Mini) => Weight::Regular,
+            (ButtonKind::Emphasis | ButtonKind::Accent, _) => Weight::SemiBold,
+            // Window footers set their Secondary buttons in 600 too (WN §8, R73).
+            (ButtonKind::Secondary, ButtonSize::Footer) => Weight::SemiBold,
             _ => text::spec(role).weight,
         };
         (text::font_weighted(ui, role, weight), role)
@@ -293,30 +311,34 @@ impl<'a> WbButton<'a> {
         let parts = self.parts(ui);
         let size = vec2(self.width_of(&parts), parts.height);
         let (rect, response) = allocate(ui, size, self.enabled, Sense::click());
+        // A button in a disabled ui looks disabled too (egui's sizing pass is
+        // a disabled ui as well, so the allocation keeps `self.enabled`: a
+        // focus requested on the first frame sticks).
+        let enabled = self.enabled && ui.is_enabled();
         let label = self.label.to_owned();
-        let enabled = self.enabled;
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, &label));
         if ui.is_rect_visible(rect) {
             let p = palette(ui);
-            let hovered = self.enabled && (response.hovered() || response.has_focus());
-            let look = self.kind.look(&p, self.enabled, hovered);
-            paint_box(ui, rect, &look, CornerRadius::same(p.btn_radius));
-            paint_parts(ui, rect, &parts, &look);
+            let painter = super::token_painter(ui);
+            let hovered = enabled && (response.hovered() || response.has_focus());
+            let look = self.kind.look(&p, enabled, hovered);
+            paint_box(&painter, rect, &look, CornerRadius::same(p.btn_radius));
+            paint_parts(&painter, rect, &parts, &look);
             if self.kind == ButtonKind::Link
                 && hovered
                 && let Some(label) = &parts.label
             {
                 let x0 = rect.center().x - parts.content_w() / 2.0;
                 let y = rect.center().y + label.size().y / 2.0 - 1.0;
-                ui.painter().hline(x0..=x0 + parts.content_w(), y, Stroke::new(1.0, look.fg));
+                painter.hline(x0..=x0 + parts.content_w(), y, Stroke::new(1.0, look.fg));
             }
             focus::ring(ui, &response);
         }
         let mut response = response;
-        if self.kind == ButtonKind::Link && self.enabled {
+        if self.kind == ButtonKind::Link && enabled {
             response = response.on_hover_cursor(CursorIcon::PointingHand);
         }
-        if self.enabled {
+        if enabled {
             if let Some(tip) = self.tooltip {
                 response = response.on_hover_text(tip);
             }
@@ -349,12 +371,11 @@ pub fn allocate(ui: &mut Ui, size: Vec2, enabled: bool, sense: Sense) -> (Rect, 
     }
 }
 
-fn paint_box(ui: &Ui, rect: Rect, look: &ButtonLook, radius: CornerRadius) {
-    ui.painter().rect(rect, radius, look.bg, look.border, StrokeKind::Inside);
+fn paint_box(painter: &Painter, rect: Rect, look: &ButtonLook, radius: CornerRadius) {
+    painter.rect(rect, radius, look.bg, look.border, StrokeKind::Inside);
 }
 
-fn paint_parts(ui: &Ui, rect: Rect, parts: &Parts, look: &ButtonLook) {
-    let painter = ui.painter();
+fn paint_parts(painter: &Painter, rect: Rect, parts: &Parts, look: &ButtonLook) {
     let mut x = rect.center().x - parts.content_w() / 2.0;
     let cy = rect.center().y;
     if let Some((icon, side)) = parts.icon {
@@ -393,7 +414,8 @@ pub fn checkbox16(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
         paint_checkbox(ui, boxed, checked, enabled, &p);
         if let Some(laid) = &laid {
             let color = if enabled { p.ink } else { p.disabled };
-            laid.paint(ui.painter(), pos2(boxed.right() + gap, rect.center().y - laid.size().y / 2.0), color);
+            let at = pos2(boxed.right() + gap, rect.center().y - laid.size().y / 2.0);
+            laid.paint(&super::token_painter(ui), at, color);
         }
         focus::ring_part(ui, &response, boxed);
     }
@@ -403,7 +425,7 @@ pub fn checkbox16(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
 /// The 16 px box of [`checkbox16`]: `control_border`, checked = accent fill
 /// with a painted ✓ in `on_accent`.
 pub fn paint_checkbox(ui: &Ui, boxed: Rect, checked: bool, enabled: bool, p: &Palette) {
-    let painter = ui.painter();
+    let painter = &super::token_painter(ui);
     let radius = CornerRadius::same(p.btn_radius.min(3));
     if !enabled {
         painter.rect(boxed, radius, p.raised, Stroke::new(1.0, p.cell_border), StrokeKind::Inside);
@@ -436,7 +458,8 @@ pub fn radio14(ui: &mut Ui, selected: bool, label: &str) -> Response {
         paint_radio(ui, center, side / 2.0, selected, enabled, &p);
         if let Some(laid) = &laid {
             let color = if enabled { p.ink } else { p.disabled };
-            laid.paint(ui.painter(), pos2(rect.left() + side + gap, rect.center().y - laid.size().y / 2.0), color);
+            let at = pos2(rect.left() + side + gap, rect.center().y - laid.size().y / 2.0);
+            laid.paint(&super::token_painter(ui), at, color);
         }
         focus::ring_part(ui, &response, Rect::from_center_size(center, vec2(side, side)));
     }
@@ -446,7 +469,7 @@ pub fn radio14(ui: &mut Ui, selected: bool, label: &str) -> Response {
 /// The circle of [`radio14`]: `control_border`; selected = accent fill with a
 /// 2 px `panel` ring inset.
 pub fn paint_radio(ui: &Ui, center: egui::Pos2, radius: f32, selected: bool, enabled: bool, p: &Palette) {
-    let painter = ui.painter();
+    let painter = &super::token_painter(ui);
     if !enabled {
         painter.circle(center, radius - 0.5, p.raised, Stroke::new(1.0, p.cell_border));
         if selected {
@@ -488,7 +511,7 @@ pub fn link(ui: &mut Ui, text: &str) -> Response {
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Link, enabled, text));
     if ui.is_rect_visible(rect) {
         let color = if enabled { p.accent } else { p.disabled };
-        laid.paint(ui.painter(), rect.min, color);
+        laid.paint(&super::token_painter(ui), rect.min, color);
         if enabled && (response.hovered() || response.has_focus()) {
             let font = text::font(ui, TypeRole::Body);
             let row = ui.ctx().fonts_mut(|f| f.row_height(&font));

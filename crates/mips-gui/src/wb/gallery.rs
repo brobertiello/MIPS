@@ -92,8 +92,13 @@ impl Gallery {
     }
 
     fn save(&mut self, name: &str) {
+        self.save_to("kit", name);
+    }
+
+    /// Save to `target/shots/{package}/{name}`.
+    fn save_to(&mut self, package: &str, name: &str) {
         let image = self.harness.render().unwrap_or_else(|e| panic!("gallery: rendering failed: {e}"));
-        let path = out_dir("kit").join(name);
+        let path = out_dir(package).join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         image.save(&path).unwrap_or_else(|e| panic!("gallery: could not write {}: {e}", path.display()));
     }
@@ -669,7 +674,7 @@ fn settings_modal(ui: &mut Ui, _marks: &Marks) {
                     (
                         false,
                         "Step-back history",
-                        "0 turns Back off. About 0.7 KB per step — ≈ 35 MB at this size.",
+                        "0 turns Back off. About 0.75 KB per step — ≈ 38 MB at this size.",
                         Some("50,000 steps"),
                     ),
                     (false, "Pipeline trace", "Executed instructions the Pipeline tab keeps (0–100,000).", Some("512")),
@@ -1032,5 +1037,32 @@ fn shots_kit_tool_window() {
         let mut gallery = Gallery::new(vec2(1440.0, 900.0), theme, tool_and_tip);
         gallery.hover("back");
         gallery.save(&format!("tool_window_tip_{name}.png"));
+    }
+}
+
+/// Every kit gallery after POLISH-KIT (R32, R40, R49, R60, R66, R73), in the
+/// three themes, to `target/shots/polish_kit/` (PLAN §0 rule 14): next to
+/// `2-system/SysDesign*.png`, `5-windows/WinSettings.png`, `WbWindow.png` and
+/// `WinToasts.png`.
+#[test]
+#[ignore = "renders with wgpu; run with `cargo test -p mips-gui --lib -- --ignored shots_polish_kit_ --test-threads=1`"]
+fn shots_polish_kit_gallery() {
+    for (theme, name, height) in [
+        (ThemeChoice::Light, "light", 900.0),
+        (ThemeChoice::Dark, "dark", 900.0),
+        (ThemeChoice::Phosphor, "phosphor", 1000.0),
+    ] {
+        let mut gallery = Gallery::new(vec2(1440.0, height), theme, components);
+        gallery.key(egui::Key::Tab);
+        gallery.hover("hover");
+        gallery.save_to("polish_kit", &format!("components_{name}.png"));
+        let mut gallery = Gallery::new(vec2(1440.0, 900.0), theme, settings_modal);
+        gallery.save_to("polish_kit", &format!("modal_settings_{name}.png"));
+        let mut gallery = Gallery::new(vec2(1440.0, 900.0), theme, menu_panel);
+        gallery.hover("context-row");
+        gallery.save_to("polish_kit", &format!("menu_panel_{name}.png"));
+        let mut gallery = Gallery::new(vec2(1440.0, 900.0), theme, tool_and_tip);
+        gallery.hover("back");
+        gallery.save_to("polish_kit", &format!("tool_window_tip_{name}.png"));
     }
 }
