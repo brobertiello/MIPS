@@ -2,9 +2,10 @@
 //! the console dock so they sit next to the 824 × 196 boards
 //! `1-wb/DockConsole.png`, `3-states/EdgeConsole.png` and
 //! `4-more/Console{ReadString,ReadChar,ReadFloat,Paste,NoProgram}.png`, plus
-//! the console of the WbRun boards (exited, exception, running, stuck,
-//! divraw). The programs really wait, run or stop; the printed text is the
-//! boards' (their en dashes cannot be printed by a Latin-1 program). Run with
+//! the console of the WbRun boards (exited, exit code 3, fall-off, exception,
+//! running, sleeping, stepping over, stuck, divraw). The programs really
+//! wait, run or stop; the printed text is the boards' (their en dashes cannot
+//! be printed by a Latin-1 program). Run with
 //! `cargo test -p mips-gui --lib -- --ignored shots_b_console_ --test-threads=1`.
 
 use super::*;
@@ -42,6 +43,15 @@ const FOREVER: &str = "main:   addi $t0, $t0, 1\n        j main\n";
 const STUCK: &str = "        .text\nmain:   li $t0, 0x7fffffff\nloop:   add $t1, $t0, $t0\n        j loop\n        .kdata\nmsg:    .asciiz \"Overflow caught!\\n\"\n        .ktext 0x80000180\n        li $v0, 4\n        la $a0, msg\n        syscall\n        eret\n";
 /// `div` by 0, then `mflo` reads the old LO (6 = 24 / 4).
 const DIV_RAW: &str = "main:   li $t0, 24\n        li $t1, 4\n        div $t0, $t1\n        mflo $s0\n        li $t2, 0\n        div $t0, $t2\n        mflo $s1\n        li $v0, 10\n        syscall\n";
+
+/// Prints a frame line, then sleeps a minute (syscall 32).
+const SLEEP: &str = "        .data\nmsg:    .asciiz \"frame 42 drawn\\n\"\n        .text\nmain:   la $a0, msg\n        li $v0, 4\n        syscall\n        li $a0, 60000\n        li $v0, 32\n        syscall\n        j main\n";
+/// Calls a function that never returns (Step Over runs on and on).
+const STEP_OVER: &str = "main:   jal msort\n        li $v0, 10\n        syscall\nmsort:  j msort\n";
+/// Exits with code 3 (syscall 17).
+const EXIT3: &str = "main:   li $a0, 3\n        li $v0, 17\n        syscall\n";
+/// Runs off the end of the text.
+const FALL_OFF: &str = "main:   li $t0, 1\n";
 
 /// The boards' factorial output so far.
 const FACT_OUT: &str = "Recursive factorial\nEnter n (0–12): 1\n1! = 1\nEnter n (0–12): ";
@@ -186,7 +196,8 @@ fn shots_b_console_no_program() {
 }
 
 /// The WbRun console states: exited, exception, running (● LIVE, caret,
-/// queued input), stuck (fold and Same output footer), divraw.
+/// queued input), stuck (fold and Same output footer), divraw, sleeping,
+/// stepping over, exit code 3 and fall-off.
 #[test]
 #[ignore = "renders with wgpu; run with `cargo test -p mips-gui --lib -- --ignored shots_b_console_ --test-threads=1`"]
 fn shots_b_console_run_states() {
@@ -230,6 +241,31 @@ fn shots_b_console_run_states() {
     print(&mut shot, "Enter n (0–12): 4\n4! / 4 = 6\nEnter n (0–12): 0\n0");
     shot.app(|app| app.workbench.focus(Tab::Console));
     save(&mut shot, "divraw");
+
+    // Sleeping in syscall 32 (WbRunSleeping): no LIVE badge and no caret.
+    let mut shot = console_shot(ThemeChoice::Light, (1440.0, 900.0), Some(SLEEP), true);
+    shot.frames(5);
+    shot.app(|app| app.workbench.focus(Tab::Console));
+    save(&mut shot, "sleeping");
+    shot.key(Key::F6, Modifiers::NONE);
+
+    // Stepping over a call that does not return (WbRunStepOver).
+    let mut shot = console_shot(ThemeChoice::Light, (1440.0, 900.0), Some(STEP_OVER), false);
+    print(&mut shot, "sorting 8 numbers\n");
+    shot.key(Key::F10, Modifiers::NONE);
+    shot.frames(3);
+    shot.app(|app| app.workbench.focus(Tab::Console));
+    save(&mut shot, "step_over");
+    shot.key(Key::F6, Modifiers::NONE);
+
+    // Exit code 3 (WbRunExit2) and dropping off the bottom (WbRunFallOff).
+    for (src, name) in [(EXIT3, "exit3"), (FALL_OFF, "fall_off")] {
+        let mut shot = console_shot(ThemeChoice::Light, (1440.0, 900.0), Some(src), false);
+        print(&mut shot, "Enter n (0–12): 13\n13! does not fit in 32 bits\n");
+        shot.key(Key::F5, Modifiers::NONE);
+        shot.app(|app| app.workbench.focus(Tab::Console));
+        save(&mut shot, name);
+    }
 
     // Dark and Phosphor: the exception and the paste states.
     for (theme, name) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Phosphor, "phosphor")] {
