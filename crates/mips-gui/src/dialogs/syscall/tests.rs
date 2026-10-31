@@ -410,3 +410,23 @@ fn dialog_glyphs_render() {
         assert!(text::missing_glyphs(&ctx, &mono_family, &painted(s)).is_empty(), "{s}");
     }
 }
+
+/// Footer buttons pad their label 16 px on each side (WN §8 "padding 7 × 16"),
+/// whatever the kit's own padding for the kind.
+#[test]
+fn footer_buttons_pad_their_labels_16px() {
+    use crate::wb::button::{ButtonSize, WbButton};
+    let ctx = themed(ThemeChoice::Light);
+    let mut out = ctx.run_ui(RawInput::default(), |ui| {
+        let s = metrics(ui).s;
+        for kind in [ButtonKind::Secondary, ButtonKind::Emphasis, ButtonKind::Accent] {
+            for label in ["No", "Cancel", "Save & quit"] {
+                let plain = |l| WbButton::new(l).size(ButtonSize::Footer).kind(kind).measure(ui);
+                let label_w = plain(label) - plain("");
+                let w = shell::footer_button(ui, label, kind).measure(ui);
+                assert!((w - (label_w + 2.0 * shell::FOOTER_BUTTON_PAD_X * s)).abs() < 0.01, "{kind:?} {label}: {w}");
+            }
+        }
+    });
+    out.textures_delta.clear();
+}

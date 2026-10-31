@@ -14,7 +14,7 @@ use crate::examples::EXAMPLES;
 use crate::header::APP_BRAND;
 use crate::run_loop::group_thousands;
 use crate::theme::palette;
-use crate::wb::button::{ButtonKind, ButtonSize, WbButton};
+use crate::wb::button::ButtonKind;
 use crate::wb::text;
 use crate::wb::window::Scrim;
 use crate::wb::{TypeRole, metrics};
@@ -222,13 +222,12 @@ pub fn unsaved_prompt(ctx: &egui::Context, op: &PendingOp, cx: &PromptCtx) -> Op
         });
         let mut choice = None;
         shell::footer(ui, vec2(18.0, 12.0), |ui| {
-            let button = |label| WbButton::new(label).size(ButtonSize::Footer);
-            let primary = button(&texts.primary).kind(ButtonKind::Accent).show(ui);
+            let primary = shell::footer_button(ui, &texts.primary, ButtonKind::Accent).show(ui);
             if first {
                 primary.request_focus();
             }
-            let discard = button(DONT_SAVE).kind(ButtonKind::Emphasis).show(ui);
-            let cancel = button("Cancel").kind(ButtonKind::Secondary).show(ui);
+            let discard = shell::footer_button(ui, DONT_SAVE, ButtonKind::Emphasis).show(ui);
+            let cancel = shell::footer_button(ui, "Cancel", ButtonKind::Secondary).show(ui);
             if primary.clicked() {
                 choice = Some(PromptChoice::Save);
             } else if discard.clicked() {

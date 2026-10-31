@@ -19,7 +19,7 @@ mod tests;
 
 use crate::run_loop::group_thousands;
 use crate::theme::palette;
-use crate::wb::button::{ButtonKind, ButtonSize, WbButton};
+use crate::wb::button::ButtonKind;
 use crate::wb::input::{DIALOG_FIELD_H, Field, FieldState, text_field_h};
 use crate::wb::text::{self, Weight};
 use crate::wb::window::Scrim;
@@ -354,17 +354,20 @@ impl SyscallDialog {
         });
         shell::footer(ui, vec2(16.0, 10.0), |ui| {
             let focus = std::mem::take(&mut self.focus_pending);
-            let button = |label| WbButton::new(label).size(ButtonSize::Footer);
             match req {
                 IoRequest::Confirm { .. } => {
-                    let yes = button("Yes").kind(ButtonKind::Accent).tooltip("The program receives 0 in $a0.").show(ui);
+                    let yes = shell::footer_button(ui, "Yes", ButtonKind::Accent)
+                        .tooltip("The program receives 0 in $a0.")
+                        .show(ui);
                     if focus {
                         yes.request_focus();
                     }
-                    let no =
-                        button("No").kind(ButtonKind::Secondary).tooltip("The program receives 1 in $a0.").show(ui);
-                    let cancel =
-                        button("Cancel").kind(ButtonKind::Secondary).tooltip("The program receives 2 in $a0.").show(ui);
+                    let no = shell::footer_button(ui, "No", ButtonKind::Secondary)
+                        .tooltip("The program receives 1 in $a0.")
+                        .show(ui);
+                    let cancel = shell::footer_button(ui, "Cancel", ButtonKind::Secondary)
+                        .tooltip("The program receives 2 in $a0.")
+                        .show(ui);
                     if yes.clicked() {
                         answer = Some(DialogResponse::Confirm(ConfirmChoice::Yes));
                     } else if no.clicked() {
@@ -378,9 +381,8 @@ impl SyscallDialog {
                 | IoRequest::InputDouble { .. }
                 | IoRequest::InputString { .. } => {
                     // The field took the first-frame focus.
-                    let ok = button("OK").kind(ButtonKind::Accent).show(ui);
-                    let cancel = button("Cancel")
-                        .kind(ButtonKind::Secondary)
+                    let ok = shell::footer_button(ui, "OK", ButtonKind::Accent).show(ui);
+                    let cancel = shell::footer_button(ui, "Cancel", ButtonKind::Secondary)
                         .tooltip("The program receives status -2 in $a1.")
                         .show(ui);
                     if ok.clicked() || submitted {
@@ -390,7 +392,7 @@ impl SyscallDialog {
                     }
                 }
                 IoRequest::Message { .. } | IoRequest::MessageValue { .. } => {
-                    let ok = button("OK").kind(ButtonKind::Accent).show(ui);
+                    let ok = shell::footer_button(ui, "OK", ButtonKind::Accent).show(ui);
                     if focus {
                         ok.request_focus();
                     }

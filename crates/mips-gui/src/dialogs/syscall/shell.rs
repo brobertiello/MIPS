@@ -10,6 +10,7 @@
 //! `Order::Foreground`).
 
 use crate::theme::{palette, palette_ctx};
+use crate::wb::button::{ButtonKind, ButtonSize, WbButton};
 use crate::wb::text::{self, Weight};
 use crate::wb::window::{Scrim, clamp_window, scrim_color, window_frame};
 use crate::wb::{TypeRole, metrics};
@@ -163,6 +164,21 @@ pub fn footer(ui: &mut Ui, pad: Vec2, add: impl FnOnce(&mut Ui)) {
     let mut child = ui.new_child(UiBuilder::new().max_rect(row).layout(Layout::right_to_left(Align::Center)));
     child.spacing_mut().item_spacing.x = 8.0 * m.s;
     add(&mut child);
+}
+
+/// Side padding of a footer button (board px; WN §8 "padding 7 × 16", and the
+/// unsaved prompt's board buttons).
+pub const FOOTER_BUTTON_PAD_X: f32 = 16.0;
+
+/// A footer-height button of `kind` whose label is padded
+/// [`FOOTER_BUTTON_PAD_X`] on each side (the kit pads Secondary and Emphasis
+/// buttons 10 px, so "No" and "Cancel" came out narrower than the boards').
+pub fn footer_button<'a>(ui: &Ui, label: &'a str, kind: ButtonKind) -> WbButton<'a> {
+    let button = WbButton::new(label).size(ButtonSize::Footer).kind(kind);
+    // An unlabelled button of the same kind measures the kit's own padding.
+    let kit_pad = WbButton::new("").size(ButtonSize::Footer).kind(kind).measure(ui);
+    let label_w = button.measure(ui) - kit_pad;
+    button.min_width(label_w + 2.0 * FOOTER_BUTTON_PAD_X * metrics(ui).s)
 }
 
 /// The legend strip at the bottom of a syscall dialog: `canvas` fill, padding
