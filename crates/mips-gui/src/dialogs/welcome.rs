@@ -11,6 +11,7 @@
 use super::help::{self, LogoLine};
 use crate::examples::EXAMPLES;
 use crate::notify::{NoticeAction, NoticeBuilder, NoticeKind, RESTORE_SECONDS, Ttl};
+use crate::panels::Action;
 use crate::theme::palette;
 use crate::wb::button::{ButtonKind, ButtonSize, WbButton};
 use crate::wb::icons::{self, Icon};
@@ -18,6 +19,7 @@ use crate::wb::metrics::metrics;
 use crate::wb::table::dashed_rule;
 use crate::wb::text::{self, GlyphText, TypeRole, Weight};
 use crate::wb::window::Scrim;
+use crate::workbench::Stage;
 use eframe::egui::text::TextWrapping;
 use eframe::egui::{self, Align, Id, Layout, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 
@@ -154,6 +156,12 @@ pub fn welcome_window(ctx: &egui::Context, open: &mut bool, wcx: &mut super::Win
     if choice.is_some() || shown.esc {
         *open = false;
     }
+    // Start closes the window and shows Write (WN §6), also when Welcome was
+    // reopened from Help in another stage; Open an example… shows the
+    // Examples tab, which is in Write.
+    if choice == Some(WelcomeChoice::Start) && wcx.stage != Stage::Write {
+        wcx.actions.push(Action::SwitchStage(Stage::Write));
+    }
     choice
 }
 
@@ -249,7 +257,7 @@ fn footer(ui: &mut Ui, show: &mut bool, start: &str, rects: &mut WelcomeRects) -
     let mut choice = None;
     let mut right = ui.new_child(UiBuilder::new().max_rect(row).layout(Layout::right_to_left(Align::Center)));
     right.spacing_mut().item_spacing.x = 8.0 * m.s;
-    let start_button = WbButton::new(start).kind(ButtonKind::Primary).size(ButtonSize::Footer).show(&mut right);
+    let start_button = WbButton::new(start).kind(ButtonKind::Accent).size(ButtonSize::Footer).show(&mut right);
     rects.start = start_button.rect;
     if start_button.clicked() {
         choice = Some(WelcomeChoice::Start);

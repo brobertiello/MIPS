@@ -172,7 +172,8 @@ pub const HELP: [HelpSection; 4] = [
             row(
                 &[TOGGLE_BREAKPOINT],
                 "Toggle breakpoint",
-                "Toggle a breakpoint on the editor's cursor line, the selected Text Segment row or the current                  instruction",
+                "Toggle a breakpoint on the editor's cursor line, the selected Text Segment row or the current \
+                 instruction",
             ),
             row(&[STEP_OVER], "Step over", "Execute one instruction, running a call (jal, jalr, bal) to its return"),
             row(&[STEP_OUT], "Step out", "Run until the current function returns to its caller"),
@@ -333,6 +334,7 @@ mod tests {
         assert!(HELP[2].rows[1].keys.is_empty(), "text size is done from the menu");
         for row in HELP.iter().flat_map(|s| s.rows) {
             assert!(row.hover.len() > row.label.len() / 2 && !row.hover.is_empty(), "{}", row.label);
+            assert!(!row.hover.contains("  ") && row.hover.trim() == row.hover, "one-line hover text: {}", row.hover);
         }
         assert_eq!(HELP_WORD, KeyboardShortcut::new(Modifiers::NONE, Key::F1));
     }

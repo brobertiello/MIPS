@@ -133,7 +133,7 @@ fn about_modal(ctx: &Context, id: Id) -> bool {
         about_body(ui);
         let mut close = false;
         window::footer(ui, |ui| {
-            close = WbButton::new("Close").kind(ButtonKind::Primary).size(ButtonSize::Footer).show(ui).clicked();
+            close = WbButton::new("Close").kind(ButtonKind::Accent).size(ButtonSize::Footer).show(ui).clicked();
         });
         closed || close
     });

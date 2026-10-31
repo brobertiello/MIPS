@@ -47,6 +47,7 @@ struct World {
     file_label: String,
     example: Option<String>,
     size: Vec2,
+    stage: Stage,
     open: bool,
     choices: Vec<WelcomeChoice>,
 }
@@ -67,6 +68,7 @@ impl World {
             file_label: file_label.to_string(),
             example: example.map(str::to_string),
             size: Vec2::new(1440.0, 900.0),
+            stage: Stage::Write,
             open: true,
             choices: Vec::new(),
         }
@@ -83,7 +85,7 @@ impl World {
             run_view: &self.run_view,
             breakpoints: &self.breakpoints,
             notifier: &mut self.notifier,
-            stage: Stage::Write,
+            stage: self.stage,
             workspace: Rect::from_min_max(Pos2::new(0.0, 56.0), Pos2::new(self.size.x, self.size.y - 34.0)),
             now: 1.0,
             loaded: &loaded,
@@ -225,12 +227,50 @@ fn start_and_open_an_example_choose_and_close() {
     w.click(&ctx, start.center());
     assert_eq!(w.choices, [WelcomeChoice::Start]);
     assert!(!w.open);
+    assert!(w.actions.is_empty(), "already in Write");
     let mut w = World::new("hello.asm", Some("hello.asm"));
     w.settle(&ctx);
     let examples = welcome_rects(&ctx).unwrap().examples;
     w.click(&ctx, examples.center());
     assert_eq!(w.choices, [WelcomeChoice::OpenExamples]);
     assert!(!w.open);
+    assert!(w.actions.is_empty(), "the shell focuses the Examples tab");
+}
+
+/// Reopened from Help in Run, Start closes the window and shows Write (WN §6).
+#[test]
+fn start_shows_the_write_stage() {
+    let ctx = themed(ThemeChoice::Light);
+    let mut w = World::new("hello.asm", Some("hello.asm"));
+    w.stage = Stage::Run;
+    w.settle(&ctx);
+    let start = welcome_rects(&ctx).unwrap().start;
+    w.click(&ctx, start.center());
+    assert_eq!(w.choices, [WelcomeChoice::Start]);
+    assert!(matches!(w.actions.as_slice(), [Action::SwitchStage(Stage::Write)]));
+}
+
+/// The footer's buttons follow WN §1.4: the primary Start is filled with
+/// `accent` (the board's blue), Open an example… is a secondary outline.
+#[test]
+fn start_is_the_accent_primary() {
+    for theme in THREE {
+        let ctx = themed(theme);
+        let mut w = World::new("hello.asm", Some("hello.asm"));
+        let out = w.settle(&ctx);
+        let p = crate::theme::palette_ctx(&ctx);
+        let r = welcome_rects(&ctx).unwrap();
+        let fill_at = |rect: Rect| {
+            out.shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Rect(s) if s.rect.contains(rect.center()) && s.rect.width() <= rect.width() + 1.0 => {
+                    Some(s.fill)
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(fill_at(r.start), Some(p.accent), "{theme:?}");
+        assert_ne!(fill_at(r.examples), Some(p.accent), "{theme:?}");
+    }
 }
 
 #[test]

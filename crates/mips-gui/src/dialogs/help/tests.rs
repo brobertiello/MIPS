@@ -256,3 +256,35 @@ fn help_strings_have_their_glyphs() {
     }
     assert!(text::missing_glyphs(&ctx, &family, SHORTCUTS_ABOUT).is_empty(), "· is a real glyph");
 }
+
+/// A row's hover text shows above the modal, also after a click inside the
+/// window (a press moves the modal's layer to the top of its order).
+#[test]
+fn hover_text_stays_above_the_modal_after_a_click() {
+    let ctx = themed(ThemeChoice::Light);
+    let mut open = true;
+    let out = settle(&ctx, |ctx| shortcuts_window(ctx, &mut open));
+    let at = text_rect(&out, "Assemble").expect("Assemble row").center();
+    let hover = "Assemble the program in the editor";
+    let mut shown = |events: Vec<Event>| {
+        let out = frame(&ctx, events, |ctx| shortcuts_window(ctx, &mut open));
+        texts(&out).iter().any(|t| t == hover)
+    };
+    shown(vec![Event::PointerMoved(at)]);
+    for _ in 0..5 {
+        shown(vec![]);
+    }
+    assert!(shown(vec![]), "the hover text shows");
+    let top = ctx.memory(|m| m.areas().top_layer_id(MODAL_ORDER)).unwrap();
+    assert_ne!(top.id, shortcuts_id(), "the tooltip is above the modal");
+    for events in click(at) {
+        shown(vec![events]);
+    }
+    shown(vec![Event::PointerMoved(at + vec2(2.0, 0.0))]);
+    for _ in 0..5 {
+        shown(vec![]);
+    }
+    assert!(shown(vec![]), "the hover text shows again");
+    let top = ctx.memory(|m| m.areas().top_layer_id(MODAL_ORDER)).unwrap();
+    assert_ne!(top.id, shortcuts_id(), "the tooltip is still above the modal");
+}
