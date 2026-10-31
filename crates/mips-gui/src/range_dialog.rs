@@ -22,8 +22,8 @@ use crate::wb::window::{self, ToolAnchor, ToolSpec};
 use crate::wb::{Role, Tone, TypeRole, focus, metrics};
 use eframe::egui::text::{TextFormat, TextWrapping};
 use eframe::egui::{
-    self, Color32, CornerRadius, FontId, Id, Margin, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
-    WidgetInfo, WidgetType, pos2, vec2,
+    self, Align, Color32, CornerRadius, FontId, Id, Layout, Margin, Pos2, Rect, Response, Sense, Stroke, StrokeKind,
+    Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 use mips_core::CpuState;
 use mips_core::isa::registers;
@@ -691,13 +691,22 @@ fn preview(ui: &mut Ui, view: &RangeView<'_>, start: u32, end: u32, format: Rang
             Stroke::new(1.0, p.border),
             StrokeKind::Inside,
         );
+        // Mono text is 1.12 × the board's, so the dump's ASCII column can be
+        // wider than the box: it scrolls sideways instead of being cut off.
         let inner = rect.shrink2(pad + Vec2::splat(1.0));
-        let painter = ui.painter().with_clip_rect(inner.intersect(ui.clip_rect()));
-        for (i, line) in lines.iter().enumerate() {
-            let format = TextFormat { font_id: font.clone(), color: p.ink, ..Default::default() };
-            let laid = text::layout_glyphs(ui.ctx(), &[(line, format)], TextWrapping::no_max_width());
-            let y = inner.top() + i as f32 * line_h + (line_h - laid.size().y) / 2.0;
-            laid.paint(&painter, pos2(inner.left(), y), p.ink);
-        }
+        let mut child = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
+        egui::ScrollArea::horizontal()
+            .id_salt("mips-export-range-preview")
+            .auto_shrink([false, true])
+            .max_height(inner.height())
+            .show(&mut child, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                for line in &lines {
+                    let format = TextFormat { font_id: font.clone(), color: p.ink, ..Default::default() };
+                    let laid = text::layout_glyphs(ui.ctx(), &[(line, format)], TextWrapping::no_max_width());
+                    let (row, _) = ui.allocate_exact_size(vec2(laid.size().x, line_h), Sense::hover());
+                    laid.paint(ui.painter(), pos2(row.left(), row.center().y - laid.size().y / 2.0), p.ink);
+                }
+            });
     });
 }
