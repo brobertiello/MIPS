@@ -1,22 +1,127 @@
-//! The syscall dialogs (50–59): the modal for each dialog request, its title, Escape answer and input hints.
+//! The syscall dialogs (50–59), WN §8: the modal for each dialog request, its
+//! title, tag, icon, legend, Escape answer and input hints.
+//!
+//! The modal sits on the strong scrim, 500 px wide, with the caption "The
+//! program is paused until you answer · …" above it. The title bar names the
+//! request ("Program question" / "Program input" / "Program message") and tags
+//! the syscall ("syscall 54 · InputDialogString") from `$v0` as read when the
+//! request first appears. A 34 px icon disc, the message (and for input
+//! dialogs the field and its status hint), the footer buttons and the legend
+//! strip follow. Answers, the Escape mapping and the hint's status prediction
+//! are unchanged from before the restyle.
 
-use super::DIALOG_WIDTH;
+pub mod shell;
+
+#[cfg(test)]
+mod shots;
+#[cfg(test)]
+mod tests;
+
+use crate::run_loop::group_thousands;
 use crate::theme::palette;
-use eframe::egui::{self, Id, Key, Modifiers, RichText};
+use crate::wb::button::{ButtonKind, ButtonSize, WbButton};
+use crate::wb::input::{DIALOG_FIELD_H, Field, FieldState, text_field_h};
+use crate::wb::text::{self, Weight};
+use crate::wb::window::Scrim;
+use crate::wb::{Icon, Tone, TypeRole, icons, metrics};
+use eframe::egui::text::TextWrapping;
+use eframe::egui::{self, Color32, FontId, Id, Key, Modifiers, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
 use mips_core::syscalls;
 use mips_core::{ConfirmChoice, DialogResponse, IoRequest, MessageKind};
+use shell::DialogSpec;
 
-/// Title of the dialog for a request, naming the syscall that asked for it.
+/// Width of a syscall dialog (board px, WN §8).
+pub const SYSCALL_DIALOG_W: f32 = 500.0;
+
+/// Printed on the scrim above every syscall dialog (WN §8).
+pub const CAPTION: &str = "The program is paused until you answer · Run controls are disabled while this is open";
+
+/// The hint before anything is typed (advice).
+pub const HINT_NOTHING_TYPED: &str = "Nothing typed yet: the program would get −3 (empty).";
+/// The hint for a valid answer.
+pub const HINT_SENDS: &str = "Enter or OK sends it to the program.";
+/// The hint once the field was emptied again.
+pub const HINT_EMPTY: &str = "Empty: the program gets −3.";
+/// The hint for an integer the dialog does not take.
+pub const HINT_NOT_DECIMAL: &str = "Not a whole number in decimal (digits with an optional sign; no spaces or 0x).";
+/// The hint for a float or double the dialog does not take.
+pub const HINT_NOT_NUMBER: &str = "Not a valid number.";
+/// Appended to the too-long hint when a character is beyond Latin-1.
+pub const HINT_BEYOND_LATIN1: &str = " A character beyond Latin-1, such as €, is stored as ?.";
+
+/// Title of the dialog for a request (WN §8).
 pub fn dialog_title(req: &IoRequest) -> &'static str {
     match req {
-        IoRequest::Confirm { .. } => "Confirm (syscall 50)",
-        IoRequest::InputInt { .. } => "Enter an integer (syscall 51)",
-        IoRequest::InputFloat { .. } => "Enter a float (syscall 52)",
-        IoRequest::InputDouble { .. } => "Enter a double (syscall 53)",
-        IoRequest::InputString { .. } => "Enter text (syscall 54)",
-        IoRequest::Message { .. } => "Message (syscall 55)",
-        IoRequest::MessageValue { .. } => "Message (syscalls 56-59)",
+        IoRequest::Confirm { .. } => "Program question",
+        IoRequest::Message { .. } | IoRequest::MessageValue { .. } => "Program message",
         _ => "Program input",
+    }
+}
+
+/// The MARS name of a dialog syscall.
+pub fn service_name(service: u32) -> Option<&'static str> {
+    Some(match service {
+        50 => "ConfirmDialog",
+        51 => "InputDialogInt",
+        52 => "InputDialogFloat",
+        53 => "InputDialogDouble",
+        54 => "InputDialogString",
+        55 => "MessageDialog",
+        56 => "MessageDialogInt",
+        57 => "MessageDialogFloat",
+        58 => "MessageDialogDouble",
+        59 => "MessageDialogString",
+        _ => return None,
+    })
+}
+
+/// The service number of a request: `$v0` (read when the request appeared)
+/// when it lies in the request's range, else the request's default (50, 51…,
+/// 55). `None` for a value message (56–59) whose `$v0` is unknown, and for
+/// console requests.
+pub fn dialog_service(req: &IoRequest, v0: Option<u32>) -> Option<u32> {
+    let (default, range) = match req {
+        IoRequest::Confirm { .. } => (Some(50), 50..=50),
+        IoRequest::InputInt { .. } => (Some(51), 51..=51),
+        IoRequest::InputFloat { .. } => (Some(52), 52..=52),
+        IoRequest::InputDouble { .. } => (Some(53), 53..=53),
+        IoRequest::InputString { .. } => (Some(54), 54..=54),
+        IoRequest::Message { .. } => (Some(55), 55..=55),
+        IoRequest::MessageValue { .. } => (None, 56..=59),
+        _ => return None,
+    };
+    v0.filter(|n| range.contains(n)).or(default)
+}
+
+/// The title bar tag, "syscall {n} · {Name}" ("syscalls 56–59 · MessageDialog"
+/// for a value message whose service is unknown; empty for console requests).
+pub fn dialog_tag(req: &IoRequest, v0: Option<u32>) -> String {
+    match (dialog_service(req, v0), req) {
+        (Some(n), _) => format!("syscall {n} · {}", service_name(n).unwrap_or("Dialog")),
+        (None, IoRequest::MessageValue { .. }) => "syscalls 56–59 · MessageDialog".to_string(),
+        (None, _) => String::new(),
+    }
+}
+
+/// The legend strip under the footer (WN §8 table). It is set in a mono
+/// font, so minus signs are ASCII; `←` is painted.
+pub fn dialog_legend(req: &IoRequest, service: Option<u32>) -> &'static str {
+    match req {
+        IoRequest::Confirm { .. } => "$a0 ← 0 Yes · 1 No · 2 Cancel",
+        IoRequest::InputInt { .. } => "$a0 ← the number · $a1 ← 0 OK · -1 not a number · -2 Cancel · -3 empty",
+        IoRequest::InputFloat { .. } | IoRequest::InputDouble { .. } => {
+            "$f0 ← the number · $a1 ← 0 OK · -1 not a number · -2 Cancel · -3 empty"
+        }
+        IoRequest::InputString { .. } => "$a1 ← 0 OK · -2 Cancel · -3 empty · -4 cut short",
+        IoRequest::Message { .. } => "$a1 picks the icon: 0 error · 1 info · 2 warning · 3 question · other: none",
+        IoRequest::MessageValue { .. } => match service {
+            Some(56) => "message + the integer in $a1",
+            Some(57) => "message + the float in $f12",
+            Some(58) => "message + the double in $f12",
+            Some(59) => "message + the string at $a1",
+            _ => "message + the value in $a1 or $f12",
+        },
+        _ => "",
     }
 }
 
@@ -34,51 +139,89 @@ pub fn escape_response(req: &IoRequest) -> Option<DialogResponse> {
     }
 }
 
-/// A note telling the student what status the program will receive for
-/// this input (the syscall reports problems through `$a1`). The checks are
-/// the syscalls' own parsers ([`syscalls::parse_dialog_int`],
+/// What the input dialog tells the student about their answer: the `$a1`
+/// status the program will receive, a sentence, and whether it is a problem
+/// (warn colours) or advice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputHint {
+    pub status: i32,
+    pub sentence: String,
+    pub problem: bool,
+}
+
+impl InputHint {
+    fn new(status: i32, sentence: impl Into<String>, problem: bool) -> Self {
+        Self { status, sentence: sentence.into(), problem }
+    }
+}
+
+/// The hint for `text` in an input dialog (51–54) before the user typed
+/// anything else; `None` for other requests. See [`input_hint_after`].
+pub fn input_hint(req: &IoRequest, text: &str) -> Option<InputHint> {
+    input_hint_after(req, text, false)
+}
+
+/// The status the program will receive for `text` (the syscall reports
+/// problems through `$a1`) and a sentence explaining it (WN §8 table).
+/// `typed`: the user has typed something since the dialog opened, so an
+/// empty field is a problem rather than advice. The checks are the
+/// syscalls' own parsers ([`syscalls::parse_dialog_int`],
 /// [`syscalls::parse_f32`], [`syscalls::parse_f64`]), so the hint predicts
 /// exactly what the program gets.
-pub fn input_hint(req: &IoRequest, text: &str) -> Option<String> {
+pub fn input_hint_after(req: &IoRequest, text: &str, typed: bool) -> Option<InputHint> {
+    if !matches!(
+        req,
+        IoRequest::InputInt { .. }
+            | IoRequest::InputFloat { .. }
+            | IoRequest::InputDouble { .. }
+            | IoRequest::InputString { .. }
+    ) {
+        return None;
+    }
     // Only a zero-length answer is "empty" (-3); blanks are unparsable (-1), as in MARS.
-    let empty = text.is_empty();
-    match req {
-        IoRequest::InputInt { .. } if empty => Some("Empty: the program will get status -3 in $a1.".into()),
+    if text.is_empty() {
+        return Some(if typed {
+            InputHint::new(-3, HINT_EMPTY, true)
+        } else {
+            InputHint::new(-3, HINT_NOTHING_TYPED, false)
+        });
+    }
+    Some(match req {
         // Java's Integer.parseInt, as in MARS: no blanks, no 0x (unlike read_int).
-        IoRequest::InputInt { .. } if syscalls::parse_dialog_int(text).is_none() => Some(
-            "Not a whole number in decimal (digits with an optional sign; no spaces or 0x): the program will \
-             get status -1 in $a1."
-                .into(),
-        ),
-        IoRequest::InputFloat { .. } | IoRequest::InputDouble { .. } if empty => {
-            Some("Empty: the program will get status -3 in $a1.".into())
+        IoRequest::InputInt { .. } if syscalls::parse_dialog_int(text).is_none() => {
+            InputHint::new(-1, HINT_NOT_DECIMAL, true)
         }
         IoRequest::InputFloat { .. } if syscalls::parse_f32(text).is_none() => {
-            Some("Not a valid number: the program will get status -1 in $a1.".into())
+            InputHint::new(-1, HINT_NOT_NUMBER, true)
         }
         IoRequest::InputDouble { .. } if syscalls::parse_f64(text).is_none() => {
-            Some("Not a valid number: the program will get status -1 in $a1.".into())
-        }
-        IoRequest::InputString { .. } if text.is_empty() => {
-            Some("Empty: the program will get status -3 in $a1.".into())
+            InputHint::new(-1, HINT_NOT_NUMBER, true)
         }
         // The buffer holds `max_len - 1` characters, one Latin-1 byte each,
         // plus the terminating NUL.
         IoRequest::InputString { max_len, .. } if text.chars().count() as u64 + 1 > u64::from(*max_len) => {
-            let room = max_len.saturating_sub(1);
-            let beyond_latin1 = if text.chars().any(|c| u32::from(c) > 0xff) {
-                " (a character beyond Latin-1, such as €, is stored as ?)"
-            } else {
-                ""
-            };
-            Some(format!(
-                "Longer than the buffer: only the first {room} characters are stored{beyond_latin1} (status -4)."
-            ))
+            let n = text.chars().count() as u64;
+            let room = u64::from(max_len.saturating_sub(1));
+            let mut sentence = format!(
+                "{} characters, but the buffer holds {} (+ NUL). The end will be cut.",
+                group_thousands(n),
+                group_thousands(room)
+            );
+            if text.chars().any(|c| u32::from(c) > 0xff) {
+                sentence.push_str(HINT_BEYOND_LATIN1);
+            }
+            InputHint::new(-4, sentence, true)
         }
-        _ => None,
-    }
+        _ => InputHint::new(0, HINT_SENDS, false),
+    })
 }
 
+/// The status chip of a hint, "$a1 → -4" (mono: ASCII minus, painted arrow).
+pub fn status_chip(ctx: &egui::Context, status: i32) -> String {
+    format!("$a1 {} {status}", text::glyph_or(ctx, '→', "->"))
+}
+
+/// The accessible name of a message dialog's icon.
 fn message_kind_label(kind: MessageKind) -> &'static str {
     match kind {
         MessageKind::Error => "Error",
@@ -89,12 +232,42 @@ fn message_kind_label(kind: MessageKind) -> &'static str {
     }
 }
 
-/// State of the syscall dialog (the text typed so far).
+/// The icon disc of a request: its tone, painted mark and accessible name
+/// (WN §8: a plain message has none).
+pub fn dialog_icon(req: &IoRequest) -> Option<(Tone, Icon, &'static str)> {
+    match req {
+        IoRequest::Confirm { .. } => Some((Tone::Accent, Icon::Question, "Question")),
+        IoRequest::InputInt { .. }
+        | IoRequest::InputFloat { .. }
+        | IoRequest::InputDouble { .. }
+        | IoRequest::InputString { .. } => Some((Tone::Accent, Icon::Pencil, "Input")),
+        IoRequest::Message { kind, .. } => {
+            let label = message_kind_label(*kind);
+            match kind {
+                MessageKind::Error => Some((Tone::Error, Icon::Cross, label)),
+                MessageKind::Information => Some((Tone::Ok, Icon::Info, label)),
+                MessageKind::Warning => Some((Tone::Warn, Icon::Warn, label)),
+                MessageKind::Question => Some((Tone::Accent, Icon::Question, label)),
+                MessageKind::Plain => None,
+            }
+        }
+        IoRequest::MessageValue { .. } => Some((Tone::Ok, Icon::Info, "Information")),
+        _ => None,
+    }
+}
+
+/// State of the syscall dialog: the request shown, its service number and
+/// the text typed so far.
 #[derive(Debug, Default)]
 pub struct SyscallDialog {
     request: Option<IoRequest>,
+    /// `$v0` when the request first appeared (None when unknown).
+    v0: Option<u32>,
     input: String,
-    focus_input: bool,
+    /// Something was typed since the request appeared.
+    typed: bool,
+    /// Move the keyboard focus to the field (or the primary button) this frame.
+    focus_pending: bool,
 }
 
 impl SyscallDialog {
@@ -107,238 +280,206 @@ impl SyscallDialog {
     /// 50–59), if any; returns the user's answer once they give one.
     pub fn show(&mut self, ctx: &egui::Context, wcx: &mut super::WindowCtx) -> Option<DialogResponse> {
         let req = wcx.machine.pending_request().filter(|r| !r.is_console()).cloned()?;
-        self.show_request(ctx, &req)
+        let v0 = wcx.machine.cpu.reg(2);
+        self.show_with(ctx, &req, Some(v0))
     }
 
-    /// Show the modal for a dialog request; returns the user's answer once they give one.
+    /// Show the modal for a dialog request (service from the request alone);
+    /// returns the user's answer once they give one.
     pub fn show_request(&mut self, ctx: &egui::Context, req: &IoRequest) -> Option<DialogResponse> {
+        self.show_with(ctx, req, None)
+    }
+
+    /// Show the modal for a request; `v0` is read only when the request first
+    /// appears (WN §8).
+    fn show_with(&mut self, ctx: &egui::Context, req: &IoRequest, v0: Option<u32>) -> Option<DialogResponse> {
         if req.is_console() {
             return None;
         }
         if self.request.as_ref() != Some(req) {
-            self.request = Some(req.clone());
-            self.input.clear();
-            self.focus_input = true;
+            *self = Self { request: Some(req.clone()), v0, focus_pending: true, ..Self::default() };
         }
-        let modal = egui::Modal::new(Id::new("mips-syscall-dialog")).show(ctx, |ui| {
-            ui.set_min_width(DIALOG_WIDTH * 0.75);
-            ui.set_max_width(DIALOG_WIDTH);
-            let p = palette(ui);
-            ui.heading(dialog_title(req));
-            ui.add_space(4.0);
-            let mut answer = None;
+        let tag = dialog_tag(req, self.v0);
+        let spec = DialogSpec {
+            id: Id::new("mips-syscall-dialog"),
+            width: SYSCALL_DIALOG_W,
+            scrim: Scrim::Strong,
+            caption: Some(CAPTION),
+            title: dialog_title(req),
+            title_role: TypeRole::DialogTitle,
+            tag: Some(&tag),
+            title_pad: vec2(16.0, 10.0),
+        };
+        let shown = shell::show(ctx, spec, |ui, _| self.body(ui, req));
+        let mut answer = shown.inner;
+        if answer.is_none() && shown.top && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            answer = escape_response(req);
+        }
+        if answer.is_some() {
+            self.request = None;
+            self.input.clear();
+            self.typed = false;
+        }
+        answer
+    }
+
+    /// Everything below the title bar: icon, message, field and hint, footer, legend.
+    fn body(&mut self, ui: &mut Ui, req: &IoRequest) -> Option<DialogResponse> {
+        let p = palette(ui);
+        let s = metrics(ui).s;
+        let mut answer = None;
+        let mut submitted = false;
+        shell::padded(ui, vec2(16.0, 18.0), |ui| {
+            let width = ui.available_width();
+            let disc = 34.0 * s;
+            let gap = 14.0 * s;
+            let icon = dialog_icon(req);
+            let column = if icon.is_some() { width - disc - gap } else { width };
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                if let Some((tone, mark, label)) = icon {
+                    let (rect, response) = ui.allocate_exact_size(vec2(disc, disc), Sense::hover());
+                    icons::disc(ui.painter(), rect.center(), disc / 2.0, tone.color(&p), mark, p.on_accent);
+                    response.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, label));
+                }
+                ui.vertical(|ui| {
+                    ui.set_width(column.max(1.0));
+                    ui.spacing_mut().item_spacing.y = 10.0 * s;
+                    message(ui, req, column);
+                    if dialog_service(req, None).is_some_and(|n| (51..=54).contains(&n)) {
+                        submitted = self.field(ui, req, column);
+                    }
+                });
+            });
+        });
+        shell::footer(ui, vec2(16.0, 10.0), |ui| {
+            let focus = std::mem::take(&mut self.focus_pending);
+            let button = |label| WbButton::new(label).size(ButtonSize::Footer);
             match req {
-                IoRequest::Confirm { message } => {
-                    ui.label(message);
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Yes").on_hover_text("The program receives 0 in $a0.").clicked() {
-                            answer = Some(DialogResponse::Confirm(ConfirmChoice::Yes));
-                        }
-                        if ui.button("No").on_hover_text("The program receives 1 in $a0.").clicked() {
-                            answer = Some(DialogResponse::Confirm(ConfirmChoice::No));
-                        }
-                        if ui.button("Cancel").on_hover_text("The program receives 2 in $a0.").clicked() {
-                            answer = Some(DialogResponse::Confirm(ConfirmChoice::Cancel));
-                        }
-                    });
-                }
-                IoRequest::InputInt { message }
-                | IoRequest::InputFloat { message }
-                | IoRequest::InputDouble { message }
-                | IoRequest::InputString { message, .. } => {
-                    ui.label(message);
-                    ui.add_space(4.0);
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(&mut self.input)
-                            .desired_width(DIALOG_WIDTH)
-                            .font(egui::TextStyle::Monospace),
-                    );
-                    if self.focus_input {
-                        edit.request_focus();
-                        self.focus_input = false;
+                IoRequest::Confirm { .. } => {
+                    let yes = button("Yes").kind(ButtonKind::Accent).tooltip("The program receives 0 in $a0.").show(ui);
+                    if focus {
+                        yes.request_focus();
                     }
-                    let submitted = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    match input_hint(req, &self.input) {
-                        // Before anything is typed the hint is advice, not a warning.
-                        Some(hint) if self.input.is_empty() => ui.label(RichText::new(hint).small().weak()),
-                        Some(hint) => ui.label(RichText::new(hint).small().color(p.warning)),
-                        None => ui.label(RichText::new("Press Enter or OK to send it to the program.").small().weak()),
-                    };
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("OK").clicked() || submitted {
-                            answer = Some(DialogResponse::Input(Some(self.input.clone())));
-                        }
-                        if ui.button("Cancel").on_hover_text("The program receives status -2 in $a1.").clicked() {
-                            answer = Some(DialogResponse::Input(None));
-                        }
-                    });
-                }
-                IoRequest::Message { message, kind } => {
-                    let color = match kind {
-                        MessageKind::Error => p.error,
-                        MessageKind::Warning => p.warning,
-                        MessageKind::Information => p.info,
-                        MessageKind::Question => p.info,
-                        MessageKind::Plain => ui.visuals().text_color(),
-                    };
-                    ui.label(RichText::new(message_kind_label(*kind)).strong().color(color));
-                    ui.label(message);
-                    ui.add_space(8.0);
-                    if ui.button("OK").clicked() {
-                        answer = Some(DialogResponse::Ack);
+                    let no =
+                        button("No").kind(ButtonKind::Secondary).tooltip("The program receives 1 in $a0.").show(ui);
+                    let cancel =
+                        button("Cancel").kind(ButtonKind::Secondary).tooltip("The program receives 2 in $a0.").show(ui);
+                    if yes.clicked() {
+                        answer = Some(DialogResponse::Confirm(ConfirmChoice::Yes));
+                    } else if no.clicked() {
+                        answer = Some(DialogResponse::Confirm(ConfirmChoice::No));
+                    } else if cancel.clicked() {
+                        answer = Some(DialogResponse::Confirm(ConfirmChoice::Cancel));
                     }
                 }
-                IoRequest::MessageValue { message, value } => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(message);
-                        ui.label(RichText::new(value).monospace().strong());
-                    });
-                    ui.add_space(8.0);
-                    if ui.button("OK").clicked() {
+                IoRequest::InputInt { .. }
+                | IoRequest::InputFloat { .. }
+                | IoRequest::InputDouble { .. }
+                | IoRequest::InputString { .. } => {
+                    // The field took the first-frame focus.
+                    let ok = button("OK").kind(ButtonKind::Accent).show(ui);
+                    let cancel = button("Cancel")
+                        .kind(ButtonKind::Secondary)
+                        .tooltip("The program receives status -2 in $a1.")
+                        .show(ui);
+                    if ok.clicked() || submitted {
+                        answer = Some(DialogResponse::Input(Some(self.input.clone())));
+                    } else if cancel.clicked() {
+                        answer = Some(DialogResponse::Input(None));
+                    }
+                }
+                IoRequest::Message { .. } | IoRequest::MessageValue { .. } => {
+                    let ok = button("OK").kind(ButtonKind::Accent).show(ui);
+                    if focus {
+                        ok.request_focus();
+                    }
+                    if ok.clicked() {
                         answer = Some(DialogResponse::Ack);
                     }
                 }
                 _ => {}
             }
-            if answer.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-                answer = escape_response(req);
-            }
-            answer
         });
-        let answer = modal.inner;
-        if answer.is_some() {
-            self.request = None;
-            self.input.clear();
-        }
+        let legend =
+            dialog_legend(req, dialog_service(req, self.v0)).replace('←', &text::glyph_or(ui.ctx(), '←', "<-"));
+        shell::legend(ui, &legend);
         answer
+    }
+
+    /// The input field and the hint row under it; returns whether Enter was
+    /// pressed in the field.
+    fn field(&mut self, ui: &mut Ui, req: &IoRequest, width: f32) -> bool {
+        let p = palette(ui);
+        let s = metrics(ui).s;
+        ui.spacing_mut().item_spacing.y = 6.0 * s;
+        let before = input_hint_after(req, &self.input, self.typed);
+        let state = if before.as_ref().is_some_and(|h| h.problem) { FieldState::Warn } else { FieldState::Normal };
+        let field = Field {
+            text: &mut self.input,
+            id_salt: Id::new("mips-syscall-input"),
+            width: Some(width),
+            hint: "",
+            state,
+            role: TypeRole::Input,
+        };
+        let response = text_field_h(ui, field, DIALOG_FIELD_H);
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, "Your answer"));
+        if self.focus_pending {
+            response.request_focus();
+            self.focus_pending = false;
+        }
+        self.typed |= !self.input.is_empty();
+        let submitted = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        if let Some(hint) = input_hint_after(req, &self.input, self.typed) {
+            hint_row(ui, &hint, width, if hint.problem { p.warn } else { p.muted });
+        }
+        submitted
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::dialogs::welcome::WELCOME_TIPS;
-
-    fn msg(s: &str) -> String {
-        s.to_string()
-    }
-
-    #[test]
-    fn titles_and_escape() {
-        let confirm = IoRequest::Confirm { message: msg("Sure?") };
-        assert_eq!(dialog_title(&confirm), "Confirm (syscall 50)");
-        assert_eq!(escape_response(&confirm), Some(DialogResponse::Confirm(ConfirmChoice::Cancel)));
-        let input = IoRequest::InputString { message: msg("Name"), max_len: 10 };
-        assert_eq!(escape_response(&input), Some(DialogResponse::Input(None)));
-        let m = IoRequest::Message { message: msg("Hi"), kind: MessageKind::Information };
-        assert_eq!(escape_response(&m), Some(DialogResponse::Ack));
-        assert_eq!(escape_response(&IoRequest::ReadInt), None);
-        assert_eq!(
-            dialog_title(&IoRequest::MessageValue { message: msg("x"), value: msg("1") }),
-            "Message (syscalls 56-59)"
-        );
-    }
-
-    /// The `$a1` status the input-dialog syscall `service` (51-54, with a
-    /// 4-byte buffer for 54) really returns when the user types `text`.
-    fn syscall_status(service: u32, text: &str) -> i32 {
-        use mips_core::{AsmOptions, Machine, MachineConfig, RunOutcome};
-        let src = format!(
-            ".data\nbuf: .space 8\nmsg: .asciiz \"?\"\n.text\nmain: la $a0, msg\n la $a1, buf\n li $a2, 4\n \
-             li $v0, {service}\n syscall\n li $v0, 10\n syscall\n"
-        );
-        let program = mips_core::assemble(&src, &AsmOptions::default()).expect("test program assembles");
-        let mut m = Machine::new(MachineConfig::default());
-        m.load(std::sync::Arc::new(program));
-        assert_eq!(m.run(100), RunOutcome::NeedsInput);
-        m.respond_dialog(DialogResponse::Input(Some(text.to_string())));
-        m.step();
-        m.cpu.reg(5) as i32
-    }
-
-    /// The status a hint announces (`None`: no problem, status 0).
-    fn hinted_status(req: &IoRequest, text: &str) -> i32 {
-        match input_hint(req, text) {
-            None => 0,
-            Some(h) => ["-1", "-3", "-4"]
-                .iter()
-                .find(|s| h.contains(*s))
-                .map(|s| s.parse().unwrap())
-                .unwrap_or_else(|| panic!("hint without a status: {h}")),
+/// The message in BodyLarge; a value message adds its value in mono 600.
+fn message(ui: &mut Ui, req: &IoRequest, width: f32) {
+    let p = palette(ui);
+    let body = text::format(ui, TypeRole::BodyLarge, p.ink);
+    let laid = match req {
+        IoRequest::MessageValue { message, value } => {
+            let font = FontId::new(body.font_id.size, text::family(ui.ctx(), true, Weight::SemiBold));
+            let mono = text::format_with(font, TypeRole::BodyLarge, p.ink);
+            text::layout_glyphs(ui.ctx(), &[(message, body), (value, mono)], TextWrapping::wrap_at_width(width))
         }
-    }
-
-    #[test]
-    fn hints_predict_the_status_the_syscall_returns() {
-        let samples = [
-            "",
-            " ",
-            "42",
-            " -7 ",
-            "+7",
-            "0x1F",
-            "-0x10",
-            "0x+5",
-            "0xffffffff",
-            "2147483648",
-            "12a",
-            "1.5",
-            "1.5f",
-            "2d",
-            "-2.5e-3",
-            "NaN",
-            "Infinity",
-            "one",
-            "abc",
-            "abcd",
-            "héllo",
-            "€",
-        ];
-        let requests = [
-            (51, IoRequest::InputInt { message: msg("n") }),
-            (52, IoRequest::InputFloat { message: msg("x") }),
-            (53, IoRequest::InputDouble { message: msg("x") }),
-            (54, IoRequest::InputString { message: msg("s"), max_len: 4 }),
-        ];
-        for (service, req) in &requests {
-            for text in samples {
-                assert_eq!(hinted_status(req, text), syscall_status(*service, text), "syscall {service}, {text:?}");
-            }
+        IoRequest::Confirm { message }
+        | IoRequest::InputInt { message }
+        | IoRequest::InputFloat { message }
+        | IoRequest::InputDouble { message }
+        | IoRequest::InputString { message, .. }
+        | IoRequest::Message { message, .. } => {
+            text::layout_glyphs(ui.ctx(), &[(message, body)], TextWrapping::wrap_at_width(width))
         }
-    }
+        _ => return,
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, laid.size().y), Sense::hover());
+    laid.paint(ui.painter(), rect.min, p.ink);
+    let text_ = laid.galley.text().to_owned();
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &text_));
+}
 
-    #[test]
-    fn hints_explain_status_codes() {
-        let int = IoRequest::InputInt { message: msg("n") };
-        assert!(input_hint(&int, "").unwrap().contains("-3"));
-        assert!(input_hint(&int, "abc").unwrap().contains("-1"));
-        assert_eq!(input_hint(&int, "12"), None);
-        let f = IoRequest::InputFloat { message: msg("x") };
-        assert_eq!(input_hint(&f, "1.5"), None);
-        assert!(input_hint(&f, "one").unwrap().contains("-1"));
-        let s = IoRequest::InputString { message: msg("name"), max_len: 4 };
-        assert_eq!(input_hint(&s, "abc"), None);
-        assert!(input_hint(&s, "abcd").unwrap().contains("first 3 characters"));
-        // Each character is one Latin-1 byte: "héé" fits in 3 bytes.
-        assert_eq!(input_hint(&s, "héé"), None);
-        assert!(input_hint(&s, "héél").unwrap().contains("first 3 characters are stored (status -4)"));
-        assert!(input_hint(&s, "€€€€").unwrap().contains("is stored as ?"));
-        assert!(input_hint(&s, "").unwrap().contains("-3"));
-        // The dialog takes decimal only, as MARS (Java's Integer.parseInt) does.
-        assert!(input_hint(&int, "-0x10").unwrap().contains("-1"));
-        assert!(input_hint(&int, " 42 ").unwrap().contains("no spaces or 0x"));
-        assert_eq!(input_hint(&int, "-7"), None);
-        assert!(input_hint(&int, "0x+5").unwrap().contains("-1"));
-        assert_eq!(input_hint(&f, "1.5f"), None);
-        assert_eq!(input_hint(&IoRequest::Confirm { message: msg("?") }, ""), None);
-    }
-
-    #[test]
-    fn message_kinds_have_labels() {
-        assert_eq!(message_kind_label(MessageKind::Warning), "Warning");
-        assert_eq!(message_kind_label(MessageKind::Plain), "Message");
-        assert_eq!(WELCOME_TIPS.len(), 6);
-    }
+/// "$a1 → {status}" (mono 600) and the sentence, wrapped beside it, in `color`.
+fn hint_row(ui: &mut Ui, hint: &InputHint, width: f32, color: Color32) {
+    let s = metrics(ui).s;
+    let body = text::format(ui, TypeRole::Body, color);
+    let font = FontId::new(body.font_id.size, text::family(ui.ctx(), true, Weight::SemiBold));
+    let chip_format =
+        egui::TextFormat { line_height: body.line_height, ..text::format_with(font, TypeRole::Body, color) };
+    let chip = status_chip(ui.ctx(), hint.status);
+    let chip = text::layout_glyphs(ui.ctx(), &[(&chip, chip_format)], TextWrapping::no_max_width());
+    let gap = 8.0 * s;
+    let room = (width - chip.size().x - gap).max(40.0);
+    let sentence = text::layout_glyphs(ui.ctx(), &[(&hint.sentence, body)], TextWrapping::wrap_at_width(room));
+    let height = chip.size().y.max(sentence.size().y);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    chip.paint(ui.painter(), rect.min, color);
+    sentence.paint(ui.painter(), pos2(rect.left() + chip.size().x + gap, rect.top()), color);
+    let label = format!("{} {}", chip.galley.text(), hint.sentence);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &label));
 }
