@@ -2918,6 +2918,17 @@ here with the final state.
 | R84 | **DOCS** (wave 11) may edit `crates/mips-core/src/docs/topics/*.rs` texts: `system.rs` (~line 347) still names the toolbar Delay slots checkbox and "Settings > Delay slots"; the path is now Settings > Machine > Branch delay slots (or RUN > Branch delay slots in the app menu). |
 | R85 | **POLISH-RUN**: recheck the Step Over crumb (now from `GoalInfo.call_depth`, R41) on the WbRunStepOver board with a recursive call. |
 
+### 9.10 Orchestrator rulings after wave 10
+
+| # | Ruling |
+|---|---|
+| R86 | **960 px layout** (POLISH-KIT, accepted; SS §5.3 amended): at 960 × 600 the side docks keep `SIDE_MIN` 380 and the main view gives way (536 px editor). |
+| R87 | **Machine segment strip**: the boards win over R67's reading — the strip sits at the bottom of the Machine tab (`margin-top: auto`, RC §7.1 item 5), and the free space is between the path and the strip. FINISH does it. |
+| R88 | Accepted: R73 is `wb::window::tool_window_resizing(..., Vec2b, ...)`; R49's ↺ is the new `Icon::UndoRound` (`Icon::Undo` stays ↶ for the Write header). |
+| R89 | **FINISH** (wave 10b, one package, runs alone after wave 10 and before SWEEP/DOCS). It may edit any file in `crates/mips-gui` and other owners' tests where an item needs it. Acceptance list: (1) **one warning count**: the listing strip, header hint, Report, status bar and Problems all show the same number; `BuildState::Ok{warnings}` counts what the Report counts (assembler warnings plus lint warnings), and the status bar never shows two counts; add a test over the `assemble_warnings` scenario; (2) the toast Undo disc uses `Icon::UndoRound`; (3) the Breakpoints window resizes vertically only (`tool_window_resizing(Vec2b::new(false, true))`); (4) shortcuts render `Ctrl+⇧+S` with the painted `Icon::Shift` in the app menu and the Shortcuts window (R60; `shortcuts.rs` may change); (5) R87; (6) at 960 × 600 and 24 pt the Run CODE annotation column never overlaps the operands (elide or drop annotations when there is no room) and the logo keeps its gap from the stage tabs; (7) the Report's Messages list shows its last card fully above the CTA footer; (8) prose tooltips and docs comments say "Step over (F10)" / "Step out (F11)" as the labels do (R59); (9) at 1024 px and 24 pt the Assemble listing keeps SOURCE readable (other columns and the Hex ▾ chip give way first). Shots: `shots_finish_*`. |
+| R90 | **SWEEP**, besides R53/R62/R68/R83: `app::paint_scanlines` becomes a plain `wb::canvas::scanlines` call (remove `KIT_SCANLINE_LAYER` and the stale doc); remove the Run-stage branches and the "transitional Code view" doc in `text_segment.rs`; `panels/reference/pages.rs` uses `wb::text` roles; remove dead `BRANCH_ID_TIP` / `BRANCH_EX_TIP` and `reference::widgets::copy_button` if unused; drop the redundant `#[cfg(test)] mod shots;` in `theme_audit/windows.rs`. |
+| R91 | **DOCS**: the RB spec's ⮫ for "stepping out of" becomes ⮪, as the code uses. |
+
 ---
 
 ## 10. Review resolution (PLAN-critique.md → revision 2)
