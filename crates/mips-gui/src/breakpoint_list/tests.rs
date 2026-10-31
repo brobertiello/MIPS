@@ -156,6 +156,12 @@ fn disable_enable_round_trip() {
     assert!(book.remove_disabled(Some(&p), nop));
     assert!(!book.remove_disabled(Some(&p), nop));
     assert_eq!((book.total(), enabled.len()), (1, 1));
+    // A breakpoint that is not on an instruction has no line; disabled, it still counts.
+    let data = 0x1001_0000;
+    enabled.insert(data);
+    assert!(book.set_enabled(&mut enabled, &p, data, false));
+    assert_eq!((book.total(), book.disabled_count()), (2, 1), "listed and counted by its address");
+    assert!(book.remove_disabled(Some(&p), data));
     // Clear all forgets both kinds.
     book.set_enabled(&mut enabled, &p, addi, false);
     book.clear();

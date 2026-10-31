@@ -121,14 +121,21 @@ struct Columns {
 }
 
 impl Columns {
-    /// Board widths 34 · 86 · 104 · 160 · rest · 48 · 30 (text columns through `text_w`).
+    /// Board widths 34 · 86 · 104 · 160 · rest · 48 · 30 (text columns through `text_w`),
+    /// each at least as wide as its column title (the titles grow with the UI text size,
+    /// the mono values with the code font size).
     fn of(ui: &Ui, left: f32, right: f32) -> Self {
         let s = metrics(ui).s;
+        let format = header_format(ui);
+        let title_w = |i: usize| {
+            let g = text::layout_glyphs(ui.ctx(), &[(COLUMNS[i], format.clone())], TextWrapping::no_max_width());
+            g.size().x + 8.0 * s
+        };
         let on = 34.0 * s;
-        let addr = crate::wb::metrics::text_w(ui, 86.0, true);
-        let place = crate::wb::metrics::text_w(ui, 104.0, true);
-        let file = crate::wb::metrics::text_w(ui, 160.0, false);
-        let hits = crate::wb::metrics::text_w(ui, 48.0, true);
+        let addr = crate::wb::metrics::text_w(ui, 86.0, true).max(title_w(1));
+        let place = crate::wb::metrics::text_w(ui, 104.0, true).max(title_w(2));
+        let file = crate::wb::metrics::text_w(ui, 160.0, false).max(title_w(3));
+        let hits = crate::wb::metrics::text_w(ui, 48.0, true).max(title_w(5));
         let remove = 30.0 * s;
         let fixed = on + addr + place + file + hits + remove;
         let stmt = (right - left - fixed).max(40.0 * s);
@@ -233,12 +240,18 @@ fn body(ui: &mut Ui, view: &View, events: &mut Vec<BreakpointEvent>) {
     footer_hint(ui);
 }
 
+/// The column titles' format: the `MenuGroup` role (Sans 700 11, caps) at +0.06 em, `muted`.
+fn header_format(ui: &Ui) -> egui::TextFormat {
+    let mut format = text::format(ui, TypeRole::MenuGroup, palette(ui).muted);
+    format.extra_letter_spacing = 0.06 * format.font_id.size;
+    format
+}
+
 /// The column titles: Sans 700 11, caps, +0.06 em, `muted`, over a dashed `dashed` rule.
 fn header_row(ui: &mut Ui, cols: &Columns, width: f32) {
     let p = palette(ui);
     let s = metrics(ui).s;
-    let mut format = text::format(ui, TypeRole::MenuGroup, p.muted);
-    format.extra_letter_spacing = 0.06 * format.font_id.size;
+    let format = header_format(ui);
     let one = |t: &str, w: f32| {
         text::layout_glyphs(ui.ctx(), &[(t, format.clone())], TextWrapping::truncate_at_width(w.max(1.0)))
     };
@@ -426,4 +439,36 @@ fn empty_state(ui: &mut Ui, pending: usize) {
     let boxed = Rect::from_min_size(pos2(rect.left() + margin, rect.top()), vec2(inner_w, laid.size().y + 2.0 * pad.y));
     table::dashed_rect(ui.painter(), boxed, Stroke::new(1.0, p.border));
     laid.paint(ui.painter(), boxed.min + pad, p.muted);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appearance::{self, StyleKey};
+    use crate::panels::testing;
+    use crate::settings::{Settings, ThemeChoice};
+    use eframe::egui::{Context, RawInput};
+
+    /// With large UI text the column titles grow while the mono values do
+    /// not: every text column stays wide enough for its whole title (no "HI…").
+    #[test]
+    fn columns_fit_their_titles_at_every_text_size() {
+        for body in [Settings::default().font_size, 20.0, 24.0] {
+            let ctx = Context::default();
+            testing::install(&ctx);
+            let mono = Settings::default().code_font_size;
+            appearance::apply(&ctx, StyleKey { theme: ThemeChoice::Light, body, mono });
+            ctx.run_ui(RawInput::default(), |_| {}).textures_delta.clear();
+            let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                let cols = Columns::of(ui, 0.0, WIDTH_PX);
+                let format = header_format(ui);
+                let spans = [cols.addr, cols.place, cols.file, cols.hits];
+                for (&(a, b), title) in spans.iter().zip([COLUMNS[1], COLUMNS[2], COLUMNS[3], COLUMNS[5]]) {
+                    let g = text::layout_glyphs(ui.ctx(), &[(title, format.clone())], TextWrapping::no_max_width());
+                    assert!(b - a - 6.0 >= g.size().x, "{title} at {body} pt: {} < {}", b - a - 6.0, g.size().x);
+                }
+            });
+            out.textures_delta.clear();
+        }
+    }
 }

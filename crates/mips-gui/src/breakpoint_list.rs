@@ -155,7 +155,7 @@ pub struct BreakpointBook {
 impl BreakpointBook {
     /// Every breakpoint, enabled and disabled.
     pub fn total(&self) -> usize {
-        self.lines.len().max(self.addrs.len()) + self.disabled.len()
+        self.lines.len().max(self.addrs.len()) + self.disabled_count()
     }
 
     pub fn is_disabled(&self, addr: u32) -> bool {
@@ -167,8 +167,10 @@ impl BreakpointBook {
         self.hits.get(&addr).copied().unwrap_or(0)
     }
 
+    /// The disabled breakpoints: by line, or by address for one that is not
+    /// on an instruction (it has no line).
     pub fn disabled_count(&self) -> usize {
-        self.disabled.len()
+        self.disabled.len().max(self.disabled_addrs.len())
     }
 
     /// The first disabled breakpoint of the main file.
