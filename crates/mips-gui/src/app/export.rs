@@ -1,7 +1,14 @@
-//! File › Export: the export flow, the export sheet's events and saving an export.
+//! File › Export: the export sheet's events, the export flow and saving an
+//! export (WN §14.2).
+//!
+//! Every export opens the preview sheet first (`Command::Export`, the Export
+//! menu and `Action::OpenExportSheet` route to `ExportSheet::open`). The
+//! sheet previews through `export::export_machine`, the same path
+//! [`MipsApp::export_data`] takes, so the saved file is the previewed one;
+//! its Save… runs today's Save dialog with the name chosen in the sheet.
 
 use super::MipsApp;
-use crate::export::{self, ExportData, ExportKind, ListingOptions, MachineView};
+use crate::export::{self, ExportData, ExportKind, ListingOptions};
 use crate::export_sheet::ExportSheetEvent;
 use crate::files;
 use crate::panels::{Action, LogKind};
@@ -11,10 +18,11 @@ use crate::status_bar::NoteKind;
 use eframe::egui;
 use mips_core::Program;
 use mips_core::assembler::assemble_report;
-use mips_core::layout::SP_INIT;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Where and how an export is saved.
+#[derive(Clone, Debug)]
 pub struct ExportTarget {
     /// For the log: "Data segment dump (as it is now)".
     what: String,
@@ -24,8 +32,24 @@ pub struct ExportTarget {
     file_name: String,
 }
 
+impl ExportTarget {
+    /// The target of the export `kind`, suggesting `file_name`.
+    pub fn for_kind(kind: ExportKind, file_name: String) -> Self {
+        let what = kind.menu_label().trim_end_matches('…').to_string();
+        Self {
+            what: if kind.uses_machine_state() { format!("{what} (as it is now)") } else { what },
+            filter: kind.filter_name(),
+            extension: kind.extension(),
+            file_name,
+        }
+    }
+}
+
 impl MipsApp {
-    /// What the user did in the export sheet (`app/windows.rs` forwards it here).
+    /// What the user did in the export sheet (`app/windows.rs` forwards it
+    /// here): Save… runs the Save dialog with the sheet's file name, Choose
+    /// range… opens the Memory range window, Assemble F3 assembles (the sheet
+    /// stays open and previews the new program), Cancel does nothing.
     pub(in crate::app) fn handle_export_event(
         &mut self,
         ctx: &egui::Context,
@@ -59,13 +83,8 @@ impl MipsApp {
             return;
         }
         let Some(data) = self.export_data(ctx, kind) else { return };
-        let what = kind.menu_label().trim_end_matches('…').to_string();
-        let target = ExportTarget {
-            what: if kind.uses_machine_state() { format!("{what} (as it is now)") } else { what },
-            filter: kind.filter_name(),
-            extension: kind.extension(),
-            file_name: file_name.unwrap_or_else(|| kind.default_file_name(&files::stem(&self.display_name()))),
-        };
+        let file_name = file_name.unwrap_or_else(|| kind.default_file_name(&files::stem(&self.display_name())));
+        let target = ExportTarget::for_kind(kind, file_name);
         self.save_export(ctx, frame, target, data);
     }
 
@@ -108,11 +127,23 @@ impl MipsApp {
         let Some(path) = self
             .file_dialog(frame, (target.filter, &[target.extension]))
             .set_title("Export")
-            .set_file_name(target.file_name)
+            .set_file_name(&target.file_name)
             .save_file()
         else {
             return;
         };
+        self.write_export(ctx, path, &target, data);
+    }
+
+    /// Write an export to `path` (its extension appended when missing), with
+    /// the Messages entry and the note of success or failure.
+    pub(in crate::app) fn write_export(
+        &mut self,
+        ctx: &egui::Context,
+        path: PathBuf,
+        target: &ExportTarget,
+        data: ExportData,
+    ) {
         let path = files::with_default_extension(path, target.extension);
         let size = data.len();
         match files::write_atomic(&path, &data.into_bytes()) {
@@ -163,18 +194,8 @@ impl MipsApp {
                 }
             },
         };
-        let m = &self.machine;
-        let read = |addr: u32| m.mem.peek_u8(addr);
-        // Program arguments may sit in the page above the initial stack pointer.
-        let stack_top = if m.mem.is_mapped(SP_INIT + 4) { 0x8000_0000 } else { SP_INIT + 4 };
-        let view = MachineView {
-            read: &read,
-            cpu: &m.cpu,
-            heap_end: m.sys.heap_ptr,
-            stack_top,
-            executed: m.stats.instructions,
-        };
-        let result = export::export(kind, &program, &view, ListingOptions { reg_names: self.settings.reg_names });
+        let opts = ListingOptions { reg_names: self.settings.reg_names };
+        let result = export::export_machine(kind, &program, &self.machine, opts);
         match result {
             Ok(data) if data.is_empty() => {
                 self.note(ctx, NoteKind::Warning, "There was nothing to export.");
