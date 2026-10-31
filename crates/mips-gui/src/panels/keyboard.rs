@@ -69,11 +69,11 @@ pub struct KeyboardPanel {
     lines: LineIndex,
     /// The most recently typed keys (newest last).
     recent: VecDeque<u8>,
-    /// `cumulative_frame_nr` of the last frame the Devices tab drew its
-    /// capture area with [`KeyboardPanel::capture_id`] (it has priority).
-    devices_frame: Option<u64>,
+    /// `cumulative_pass_nr` of the last pass the Devices tab drew its
+    /// capture area in (it has priority for [`KeyboardPanel::capture_id`]).
+    devices_pass: Option<u64>,
     /// The same for the standalone tab.
-    standalone_frame: Option<u64>,
+    standalone_pass: Option<u64>,
     /// Where the Devices tab's capture area was drawn last (for shots).
     #[cfg(test)]
     pub capture_rect: Option<Rect>,
@@ -91,8 +91,8 @@ impl KeyboardPanel {
         Self {
             lines: LineIndex::default(),
             recent: VecDeque::new(),
-            devices_frame: None,
-            standalone_frame: None,
+            devices_pass: None,
+            standalone_pass: None,
             #[cfg(test)]
             capture_rect: None,
         }
@@ -107,6 +107,11 @@ impl KeyboardPanel {
 
     /// Draw the display output, the key-capture area, the registers and help.
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut PanelCtx) {
+        // Salted by the host, so these ids never meet the Devices tab's.
+        ui.push_id(Host::Standalone, |ui| self.standalone(ui, cx));
+    }
+
+    fn standalone(&mut self, ui: &mut Ui, cx: &mut PanelCtx) {
         let pal = palette(ui);
         self.lines.update(cx.machine.mem.devices.display_text());
         self.toolbar(ui, cx, &pal);
@@ -231,28 +236,32 @@ impl KeyboardPanel {
         format!("Sent: {}", recent.join(" "))
     }
 
-    /// The id `host` gives its capture area this frame: [`Self::capture_id`]
+    /// The id `host` gives its capture area in this pass: [`Self::capture_id`]
     /// for the host that owns the keyboard (Devices first), a salted id for
     /// the other one, so both can be drawn in one frame without a clash.
     fn capture_id_for(&self, ctx: &egui::Context, host: Host) -> egui::Id {
-        let frame = ctx.cumulative_frame_nr();
+        // Passes, not frames: egui may run a frame twice (a discarded pass),
+        // and each pass must draw the shared id once.
+        let pass = ctx.cumulative_pass_nr();
         let owns = match host {
-            Host::Devices => self.standalone_frame != Some(frame),
-            // Devices drawn this frame or the last one keeps the shared id.
-            Host::Standalone => !self.devices_frame.is_some_and(|f| f.saturating_add(1) >= frame),
+            Host::Devices => self.standalone_pass != Some(pass),
+            // Devices drawn in this pass or the last one keeps the shared id.
+            Host::Standalone => !self.devices_pass.is_some_and(|f| f.saturating_add(1) >= pass),
         };
         if owns { Self::capture_id() } else { Self::capture_id().with(host) }
     }
 
-    /// [`Self::capture_id_for`], recording that `host` drew with the shared id.
+    /// [`Self::capture_id_for`], recording that `host` drew its capture area:
+    /// a drawn Devices tab takes the shared id back from the standalone tab
+    /// from the next pass on (Devices first); the standalone tab is recorded
+    /// only while it holds the shared id.
     fn claim_capture_id(&mut self, ctx: &egui::Context, host: Host) -> egui::Id {
         let id = self.capture_id_for(ctx, host);
-        if id == Self::capture_id() {
-            let frame = Some(ctx.cumulative_frame_nr());
-            match host {
-                Host::Devices => self.devices_frame = frame,
-                Host::Standalone => self.standalone_frame = frame,
-            }
+        let pass = Some(ctx.cumulative_pass_nr());
+        match host {
+            Host::Devices => self.devices_pass = pass,
+            Host::Standalone if id == Self::capture_id() => self.standalone_pass = pass,
+            Host::Standalone => {}
         }
         id
     }
@@ -445,14 +454,21 @@ impl KeyboardPanel {
             clear = chip_with(ui, "Clear display", ChipKind::Outline, !empty)
                 .on_hover_text("Erase the display output")
                 .clicked();
-            text::label_with_glyphs(ui, TypeRole::SmallButton, "|", p.disabled);
             let (weight, color) = if pending > 0 { (Weight::Bold, p.accent) } else { (Weight::Regular, p.muted) };
             let font = text::font_weighted(ui, TypeRole::SmallButton, weight);
-            ui.add(
-                egui::Label::new(RichText::new(format!("Pending keys: {pending}")).font(font).color(color))
-                    .wrap_mode(TextWrapMode::Extend),
-            )
-            .on_hover_text("Keys typed but not yet read by the program (including the one waiting in the receiver).");
+            let label = format!("Pending keys: {pending}");
+            let bar = text::glyph_text(ui, TypeRole::SmallButton, "|", p.disabled, TextWrapping::no_max_width());
+            let label_w = ui.ctx().fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), color)).size().x;
+            let spacing = ui.spacing().item_spacing.x;
+            // The `|` only separates items on one row: when the count wraps
+            // onto its own row, it is left out rather than dangling at the end.
+            if ui.available_size_before_wrap().x >= bar.size().x + 2.0 * spacing + label_w {
+                text::label_with_glyphs(ui, TypeRole::SmallButton, "|", p.disabled);
+            }
+            ui.add(egui::Label::new(RichText::new(label).font(font).color(color)).wrap_mode(TextWrapMode::Extend))
+                .on_hover_text(
+                    "Keys typed but not yet read by the program (including the one waiting in the receiver).",
+                );
         });
         if copy {
             ui.ctx().copy_text(cx.machine.mem.devices.display_text().to_owned());
@@ -513,8 +529,6 @@ pub fn chip_labels(devices: &Devices, setting: Option<usize>) -> ChipLabels {
     ChipLabels { status: vec![rx, (ie.to_owned(), ChipKind::Neutral), (tx.to_owned(), ChipKind::Neutral)], queued }
 }
 
-/// The last `rows` display rows of `text` (at most about `max_chars`
-/// characters from the end), joined with newlines, control characters removed.
 /// The `Clear display` link chip: `accent`, regular weight and no border
 /// (RC §7.3, board DockRunTopDevices), the height of the other chips.
 fn link_chip(ui: &mut Ui, label: &str, enabled: bool) -> Response {
@@ -538,6 +552,8 @@ fn link_chip(ui: &mut Ui, label: &str, enabled: bool) -> Response {
     if enabled { response.on_hover_cursor(CursorIcon::PointingHand) } else { response }
 }
 
+/// The last `rows` display rows of `text` (at most about `max_chars`
+/// characters from the end), joined with newlines, control characters removed.
 fn tail_rows(lines: &LineIndex, text: &str, rows: usize, max_chars: usize) -> String {
     let count = lines.row_count();
     let mut picked: Vec<String> = Vec::new();

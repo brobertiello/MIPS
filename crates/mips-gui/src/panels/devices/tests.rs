@@ -432,6 +432,29 @@ fn the_standalone_tabs_keep_the_shared_capture_id_alone() {
     assert_eq!(h.machine.mem.devices.queued_keys(), b"q");
 }
 
+/// The standalone Keyboard tab holds the shared capture id while it is alone;
+/// once the Devices tab is shown too (drawn after it), Devices takes it back.
+#[test]
+fn a_shown_devices_tab_takes_the_capture_id_back() {
+    let mut h = PaintHarness::new(machine(SPACE)).with_screen_size(1000.0, 600.0);
+    let mut panels = Panels::new();
+    h.frames(2, |ui, cx| panels.tab_ui(Tab::Keyboard, ui, cx));
+    h.ctx.memory_mut(|m| m.request_focus(KeyboardPanel::capture_id()));
+    h.frames(1, |ui, cx| panels.tab_ui(Tab::Keyboard, ui, cx));
+    assert!(panels.keyboard.has_capture_focus(&h.ctx, Host::Standalone), "alone, the standalone tab owns it");
+    let mut both = |ui: &mut Ui, cx: &mut PanelCtx| {
+        ui.columns(2, |cols| {
+            panels.tab_ui(Tab::Keyboard, &mut cols[0], cx);
+            panels.tab_ui(Tab::Devices, &mut cols[1], cx);
+        });
+    };
+    h.frames(3, &mut both);
+    let painted = h.frames(1, &mut both);
+    assert!(!painted.contains('🔥'), "id clash: {painted}");
+    assert!(panels.keyboard.has_capture_focus(&h.ctx, Host::Devices), "Devices first");
+    assert!(!panels.keyboard.has_capture_focus(&h.ctx, Host::Standalone));
+}
+
 #[test]
 fn pop_out_is_the_accessory() {
     let mut h = dock(machine(SPACE));

@@ -417,7 +417,9 @@ impl BitmapPanel {
         }
         let unit_px = egui::vec2(rect.width() / geo.cols as f32, rect.height() / geo.rows as f32);
         if self.show_grid && unit_px.x >= 4.0 && unit_px.y >= 4.0 {
-            let stroke = egui::Stroke::new(1.0, p.cell_border);
+            // `inset -1 -1 0 rgba(ink, .18)` (board DockRunTopDevicesConfig): a
+            // see-through ink line shows on light and dark pixels alike.
+            let stroke = egui::Stroke::new(1.0, p.ink.gamma_multiply(0.18));
             for c in 1..geo.cols {
                 painter.vline(rect.left() + c as f32 * unit_px.x, rect.y_range(), stroke);
             }
