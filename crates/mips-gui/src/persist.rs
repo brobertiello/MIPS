@@ -64,6 +64,9 @@ pub struct Session {
     pub line_ending: LineEnding,
     /// The document's breakpoints, by source line (restored after the next assemble).
     pub breakpoints: Vec<SavedBreakpoint>,
+    /// The document's disabled breakpoints, by source line (WN §15; sessions
+    /// stored before this field load with nothing disabled).
+    pub disabled_breakpoints: Vec<SavedBreakpoint>,
 }
 
 impl Session {
@@ -79,6 +82,7 @@ impl Session {
             example_name: if doc.path.is_none() { example_name.map(str::to_string) } else { None },
             line_ending,
             breakpoints: Vec::new(),
+            disabled_breakpoints: Vec::new(),
         }
     }
 }
@@ -441,6 +445,40 @@ mod tests {
         let s = load::<Session>(st, KEY_SESSION).expect("decodes");
         assert_eq!(s.file, Some(PathBuf::from("a.asm")));
         assert!(s.breakpoints.is_empty());
+        assert!(s.disabled_breakpoints.is_empty());
+    }
+
+    /// Disabled breakpoints round-trip through the session and the per-file
+    /// store, and data stored before they existed loads with none (WN §15).
+    #[test]
+    fn disabled_breakpoints_persist() {
+        let bp = |file: Option<&str>, line| SavedBreakpoint { file: file.map(str::to_string), line, word: 0 };
+        let session = Session {
+            file: Some(PathBuf::from("fact.asm")),
+            breakpoints: vec![bp(None, 34)],
+            disabled_breakpoints: vec![bp(None, 42), bp(Some("lib.asm"), 3)],
+            ..Session::default()
+        };
+        let mut store = BreakpointStore::default();
+        store.set(std::path::Path::new("fact.asm"), vec![bp(None, 34)]);
+        store.set_disabled(std::path::Path::new("fact.asm"), vec![bp(None, 42)]);
+        let mut storage = MemStorage::default();
+        save(&mut storage, &Settings::default(), &session, &store);
+        assert_eq!(load::<Session>(st(&storage), KEY_SESSION), Some(session));
+        assert_eq!(load::<BreakpointStore>(st(&storage), KEY_BREAKPOINTS), Some(store));
+
+        // Today's formats before the field: nothing disabled.
+        let mut old = MemStorage::default();
+        old.0.insert(
+            KEY_SESSION.into(),
+            "(file: Some(\"fact.asm\"), dirty: false, breakpoints: [(file: None, line: 34, word: 0)])".into(),
+        );
+        old.0.insert(KEY_BREAKPOINTS.into(), "(files: [(\"fact.asm\", [(line: 34)])])".into());
+        let s = load::<Session>(st(&old), KEY_SESSION).expect("an old session decodes");
+        assert_eq!((s.breakpoints, s.disabled_breakpoints), (vec![bp(None, 34)], Vec::new()));
+        let store = load::<BreakpointStore>(st(&old), KEY_BREAKPOINTS).expect("an old store decodes");
+        assert_eq!(store.get(std::path::Path::new("fact.asm")), vec![bp(None, 34)]);
+        assert!(store.get_disabled(std::path::Path::new("fact.asm")).is_empty() && store.disabled.is_empty());
     }
 
     #[test]

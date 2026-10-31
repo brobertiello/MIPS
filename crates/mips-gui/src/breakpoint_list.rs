@@ -1,19 +1,23 @@
 //! Breakpoints by source line, so they survive what addresses do not:
 //! reassembling after an edit (or after a failed assembly), reopening the
 //! file and restarting the app. Plus the Run › Breakpoints… window that
-//! lists them.
+//! lists them ([`window`]).
 //!
 //! The machine keeps breakpoints as instruction addresses. The shell keeps a
 //! source-line image of them ([`SavedBreakpoint`]s) in step with the loaded
 //! program, maps it back to addresses after each successful assembly, and
-//! stores it per file ([`BreakpointStore`]) and in the session.
+//! stores it per file ([`BreakpointStore`]) and in the session. Disabled
+//! breakpoints (WN §9) are kept apart in the [`BreakpointBook`]: the machine
+//! never sees them, so execution does not stop there.
 
-use crate::theme::palette;
-use eframe::egui::{self, Id, RichText};
+use eframe::egui;
 use mips_core::program::{Program, SourceLoc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
+
+pub mod window;
 
 /// A breakpoint on a source line: word `word` of the statement on line
 /// `line` of the main file (`file: None`) or of the `.include`d file named `file`.
@@ -74,38 +78,66 @@ pub fn to_addresses(program: &Program, lines: &[SavedBreakpoint]) -> BTreeSet<u3
 /// Most files whose breakpoints are remembered.
 pub const MAX_REMEMBERED_FILES: usize = 50;
 
-/// Breakpoint lines remembered per source file (most recently used first).
+/// Breakpoint lines remembered per source file (most recently used first),
+/// with the disabled ones apart. `disabled` is additive (WN §15): a store
+/// written before it existed loads with nothing disabled.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BreakpointStore {
     pub files: Vec<(PathBuf, Vec<SavedBreakpoint>)>,
+    /// The disabled breakpoints of each file (most recently used first).
+    pub disabled: Vec<(PathBuf, Vec<SavedBreakpoint>)>,
+}
+
+/// The lines remembered for `path` in one of the store's lists.
+fn get_in(list: &[(PathBuf, Vec<SavedBreakpoint>)], path: &Path) -> Vec<SavedBreakpoint> {
+    list.iter().find(|(p, _)| p == path).map(|(_, b)| b.clone()).unwrap_or_default()
+}
+
+/// Remember `lines` for `path` in one of the store's lists (forgetting the
+/// file when there are none).
+fn set_in(list: &mut Vec<(PathBuf, Vec<SavedBreakpoint>)>, path: &Path, lines: Vec<SavedBreakpoint>) {
+    list.retain(|(p, _)| p != path);
+    if !lines.is_empty() {
+        list.insert(0, (path.to_path_buf(), lines));
+        list.truncate(MAX_REMEMBERED_FILES);
+    }
 }
 
 impl BreakpointStore {
     /// The breakpoints remembered for `path`.
     pub fn get(&self, path: &Path) -> Vec<SavedBreakpoint> {
-        self.files.iter().find(|(p, _)| p == path).map(|(_, b)| b.clone()).unwrap_or_default()
+        get_in(&self.files, path)
     }
 
     /// Remember `lines` for `path` (forgetting the file when there are none).
     pub fn set(&mut self, path: &Path, lines: Vec<SavedBreakpoint>) {
-        self.files.retain(|(p, _)| p != path);
-        if !lines.is_empty() {
-            self.files.insert(0, (path.to_path_buf(), lines));
-            self.files.truncate(MAX_REMEMBERED_FILES);
-        }
+        set_in(&mut self.files, path, lines);
+    }
+
+    /// The disabled breakpoints remembered for `path`.
+    pub fn get_disabled(&self, path: &Path) -> Vec<SavedBreakpoint> {
+        get_in(&self.disabled, path)
+    }
+
+    /// Remember the disabled breakpoints of `path` (forgetting the file when there are none).
+    pub fn set_disabled(&mut self, path: &Path, lines: Vec<SavedBreakpoint>) {
+        set_in(&mut self.disabled, path, lines);
     }
 }
 
 /// Every breakpoint of the document: the single source the shell, the
 /// panels and the Breakpoints window read (WN §9, PLAN D12).
 ///
-/// `lines` is the source-line image of `machine.breakpoints`, kept in step
-/// while a program is loaded (and kept while none is, so the breakpoints come
-/// back on the same lines); `addrs` is `machine.breakpoints` when `lines` was
-/// last brought up to date. Disabled breakpoints (BREAKPOINTS, wave 8) are
-/// listed apart. `hits` counts the stops at each address since the last load,
-/// assembly or Reset; Back does not rewind it.
+/// `lines` is the source-line image of `machine.breakpoints` (the enabled
+/// breakpoints), kept in step while a program is loaded (and kept while none
+/// is, so the breakpoints come back on the same lines); `addrs` is
+/// `machine.breakpoints` when `lines` was last brought up to date.
+/// `disabled` are the breakpoints turned off without being removed, by line,
+/// and `disabled_addrs` their addresses in the loaded program, resolved again
+/// whenever a new program is loaded ([`BreakpointBook::resolve_disabled`]).
+/// `hits` counts the stops at each address since the last load, assembly or
+/// Reset; Back does not rewind it.
 #[derive(Clone, Debug, Default)]
 pub struct BreakpointBook {
     pub lines: Vec<SavedBreakpoint>,
@@ -113,6 +145,11 @@ pub struct BreakpointBook {
     pub disabled: Vec<SavedBreakpoint>,
     pub disabled_addrs: BTreeSet<u32>,
     pub hits: HashMap<u32, u32>,
+    /// `Document::id` of the document these breakpoints belong to.
+    doc: Option<u64>,
+    /// The program `disabled_addrs` was resolved in (a `Weak`, so that its
+    /// allocation is not reused by another program while it is held).
+    resolved: Option<Weak<Program>>,
 }
 
 impl BreakpointBook {
@@ -149,6 +186,104 @@ impl BreakpointBook {
     pub fn clear_hits(&mut self) {
         self.hits.clear();
     }
+
+    /// `Document::id` of the document these breakpoints belong to (`None`
+    /// until the shell first files them under one).
+    pub fn document(&self) -> Option<u64> {
+        self.doc
+    }
+
+    /// File the breakpoints under the document `doc`, with `disabled` as its
+    /// disabled breakpoints (by line; their addresses are resolved once a
+    /// program is loaded).
+    pub fn adopt(&mut self, doc: u64, disabled: Vec<SavedBreakpoint>) {
+        self.doc = Some(doc);
+        self.disabled = disabled;
+        self.disabled_addrs.clear();
+        self.resolved = None;
+    }
+
+    /// Resolve the disabled lines in `program` when it is not the program
+    /// they were last resolved in: the same word of the same statement (as
+    /// [`to_addresses`]), never an address that has an enabled breakpoint
+    /// (`enabled`). Lines that no longer generate code are dropped, as enabled
+    /// ones are after an assembly.
+    pub fn resolve_disabled(&mut self, program: &Arc<Program>, enabled: &BTreeSet<u32>) {
+        if self.resolved.as_ref().is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(program))) {
+            return;
+        }
+        self.resolved = Some(Arc::downgrade(program));
+        if self.disabled.is_empty() && self.disabled_addrs.is_empty() {
+            return;
+        }
+        let addrs: BTreeSet<u32> = to_addresses(program, &self.disabled).difference(enabled).copied().collect();
+        self.disabled = to_lines(program, &addrs);
+        self.disabled_addrs = addrs;
+    }
+
+    /// Forget which program the disabled lines were resolved in, so that the
+    /// next [`BreakpointBook::resolve_disabled`] resolves them again.
+    pub fn unresolve(&mut self) {
+        self.resolved = None;
+    }
+
+    /// Turn the breakpoint at `addr` off (`on == false`: out of `enabled`,
+    /// which is `machine.breakpoints`, into the disabled set) or back on.
+    /// Returns whether anything changed; `lines` and `addrs` follow `enabled`.
+    pub fn set_enabled(&mut self, enabled: &mut BTreeSet<u32>, program: &Program, addr: u32, on: bool) -> bool {
+        let one: BTreeSet<u32> = [addr].into();
+        let changed = if on {
+            let found = self.disabled_addrs.remove(&addr);
+            if found {
+                let line = to_lines(program, &one);
+                self.disabled.retain(|b| !line.contains(b));
+                enabled.insert(addr);
+            }
+            found
+        } else {
+            let found = enabled.remove(&addr);
+            if found {
+                self.disabled_addrs.insert(addr);
+                self.disabled.extend(to_lines(program, &one));
+                self.disabled.sort();
+                self.disabled.dedup();
+            }
+            found
+        };
+        if changed {
+            self.addrs = enabled.clone();
+            self.lines = to_lines(program, enabled);
+        }
+        changed
+    }
+
+    /// Remove the disabled breakpoint at `addr` (F9 or the gutter on its
+    /// line, its ✕ in the window). Returns whether there was one.
+    pub fn remove_disabled(&mut self, program: Option<&Program>, addr: u32) -> bool {
+        if !self.disabled_addrs.remove(&addr) {
+            return false;
+        }
+        if let Some(program) = program {
+            let line = to_lines(program, &[addr].into());
+            self.disabled.retain(|b| !line.contains(b));
+        }
+        true
+    }
+
+    /// The disabled breakpoints on the source line `loc` of `program`.
+    pub fn disabled_on_line(&self, program: &Program, loc: SourceLoc) -> Vec<u32> {
+        self.disabled_addrs.iter().copied().filter(|&a| program.text_at(a).is_some_and(|e| e.loc == loc)).collect()
+    }
+
+    /// Forget every breakpoint, enabled and disabled (Clear all). The hit
+    /// counts stay: they count stops at addresses, and Undo brings the
+    /// breakpoints back.
+    pub fn clear(&mut self) {
+        self.lines.clear();
+        self.addrs.clear();
+        self.disabled.clear();
+        self.disabled_addrs.clear();
+    }
 }
 
 /// One row of the Breakpoints window.
@@ -157,11 +292,17 @@ pub struct BreakpointRow {
     pub addr: u32,
     /// `loop+8`: the nearest label at or before the address, plus the offset.
     pub label: String,
-    /// `line 12` or `lib.asm line 4`; empty when the address is not an instruction.
-    pub line: String,
+    /// `fact.asm : 34` (the main file by the document's name) or
+    /// `lib.asm : 4`; empty when the address is not an instruction.
+    pub file_line: String,
     /// The statement, e.g. `addi $t0, $t0, 1`.
     pub source: String,
     pub loc: Option<SourceLoc>,
+    /// The breakpoint is on (not disabled).
+    pub enabled: bool,
+    /// Stops here since the last load, assembly or Reset; `None` while no
+    /// program is loaded (shown as "—").
+    pub hits: Option<u32>,
 }
 
 /// `name+offset` for `addr`, from the nearest label at or before it in the same segment.
@@ -176,20 +317,28 @@ pub fn label_offset(program: &Program, addr: u32) -> String {
     }
 }
 
-/// The rows of the Breakpoints window, in address order.
-pub fn rows(program: Option<&Program>, addrs: &BTreeSet<u32>) -> Vec<BreakpointRow> {
-    addrs
-        .iter()
-        .map(|&addr| {
-            let entry = program.and_then(|p| p.text_at(addr).map(|e| (p, e)));
-            match entry {
+/// The rows of the Breakpoints window, in address order: the enabled
+/// breakpoints (`enabled`, which is `machine.breakpoints`) and the book's
+/// disabled ones. `main_name` names the main file (the document's display name).
+pub fn rows(
+    program: Option<&Program>,
+    enabled: &BTreeSet<u32>,
+    book: &BreakpointBook,
+    main_name: &str,
+) -> Vec<BreakpointRow> {
+    let all: BTreeSet<u32> = enabled.union(&book.disabled_addrs).copied().collect();
+    all.into_iter()
+        .map(|addr| {
+            let on = enabled.contains(&addr);
+            let hits = program.map(|_| book.hits(addr));
+            match program.and_then(|p| p.text_at(addr).map(|e| (p, e))) {
                 Some((p, e)) => BreakpointRow {
                     addr,
                     label: label_offset(p, addr),
-                    line: if e.loc.file == 0 {
-                        format!("line {}", e.loc.line)
+                    file_line: if e.loc.file == 0 {
+                        format!("{main_name} : {}", e.loc.line)
                     } else {
-                        format!("{} line {}", file_name(p, e.loc.file), e.loc.line)
+                        format!("{} : {}", file_name(p, e.loc.file), e.loc.line)
                     },
                     source: if e.expansion_index == 0 {
                         e.source.clone()
@@ -197,13 +346,17 @@ pub fn rows(program: Option<&Program>, addrs: &BTreeSet<u32>) -> Vec<BreakpointR
                         format!("{} (word {} of {})", e.source, e.expansion_index + 1, e.expansion_len)
                     },
                     loc: Some(e.loc),
+                    enabled: on,
+                    hits,
                 },
                 None => BreakpointRow {
                     addr,
                     label: program.map(|p| label_offset(p, addr)).unwrap_or_default(),
-                    line: String::new(),
+                    file_line: String::new(),
                     source: String::new(),
                     loc: None,
+                    enabled: on,
+                    hits,
                 },
             }
         })
@@ -234,230 +387,24 @@ pub struct BreakpointsWindow {
 }
 
 impl BreakpointsWindow {
-    /// Draw the window while open; returns what the user did. Stub →
-    /// BREAKPOINTS: today's window over the machine's breakpoints.
+    /// Draw the window while open (WN §9); returns what the user did.
     pub fn show(&mut self, ctx: &egui::Context, wcx: &mut crate::dialogs::WindowCtx) -> Vec<BreakpointEvent> {
-        // stub → BREAKPOINTS
         if !self.open {
             return Vec::new();
         }
         let program = wcx.machine.program.as_deref();
-        let pending = if program.is_none() { wcx.breakpoints.lines.len() } else { 0 };
-        breakpoints_window(ctx, &mut self.open, program, &wcx.machine.breakpoints, pending)
+        let list = rows(program, &wcx.machine.breakpoints, wcx.breakpoints, wcx.file_label);
+        let pending = if program.is_none() { wcx.breakpoints.total() } else { 0 };
+        let view = window::View {
+            rows: &list,
+            total: wcx.breakpoints.total().max(list.len()),
+            pending,
+            hot: window::hot_addr(wcx.run_view, wcx.ui.running, wcx.machine.cpu.pc),
+        };
+        let anchor = window::anchor(ctx, wcx.workspace);
+        window::show(ctx, &mut self.open, &view, anchor)
     }
-}
-
-/// The Run › Breakpoints… window. `pending` is the number of breakpoints
-/// remembered by line that come back when the program is assembled.
-pub fn breakpoints_window(
-    ctx: &egui::Context,
-    open: &mut bool,
-    program: Option<&Program>,
-    addrs: &BTreeSet<u32>,
-    pending: usize,
-) -> Vec<BreakpointEvent> {
-    let mut events = Vec::new();
-    egui::Window::new("Breakpoints")
-        .id(Id::new("mips-breakpoints"))
-        .open(open)
-        .resizable(true)
-        .default_width(520.0)
-        .show(ctx, |ui| {
-            let p = palette(ui);
-            let list = rows(program, addrs);
-            if list.is_empty() {
-                if pending > 0 && program.is_none() {
-                    ui.label(format!(
-                        "{pending} breakpoint{} from last time will be set again when you assemble the program (F3).",
-                        if pending == 1 { "" } else { "s" }
-                    ));
-                } else {
-                    ui.label(RichText::new("No breakpoints.").weak());
-                }
-                ui.label(
-                    RichText::new(
-                        "Set one by clicking next to a line number in the editor, pressing F9, or using the \
-                         Text Segment's breakpoint column. Execution stops before an instruction with a \
-                         breakpoint; breakpoints stay on their source lines when you edit and reassemble.",
-                    )
-                    .weak(),
-                );
-                return;
-            }
-            egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
-                egui::Grid::new("mips-breakpoint-rows").num_columns(5).striped(true).spacing([12.0, 4.0]).show(
-                    ui,
-                    |ui| {
-                        for title in ["Address", "Label", "Line", "Source", ""] {
-                            ui.label(RichText::new(title).strong());
-                        }
-                        ui.end_row();
-                        for row in &list {
-                            let addr = ui
-                                .add(
-                                    egui::Label::new(
-                                        RichText::new(format!(
-                                            "{} 0x{:08x}",
-                                            crate::toolbar::icons::BREAKPOINT,
-                                            row.addr
-                                        ))
-                                        .monospace()
-                                        .color(p.breakpoint),
-                                    )
-                                    .sense(egui::Sense::click()),
-                                )
-                                .on_hover_text(
-                                    "Click to show this instruction in the Text Segment and its source line.",
-                                );
-                            if addr.clicked() {
-                                events.push(BreakpointEvent::Show { addr: row.addr, loc: row.loc });
-                            }
-                            ui.label(RichText::new(&row.label).monospace());
-                            if row.line.is_empty() {
-                                ui.label(RichText::new("(no instruction)").weak());
-                            } else {
-                                ui.label(&row.line);
-                            }
-                            ui.label(RichText::new(&row.source).monospace());
-                            if ui
-                                .small_button(crate::toolbar::icons::REMOVE)
-                                .on_hover_text("Remove this breakpoint.")
-                                .clicked()
-                            {
-                                events.push(BreakpointEvent::Remove(row.addr));
-                            }
-                            ui.end_row();
-                        }
-                    },
-                );
-            });
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.label(format!("{} breakpoint{}", list.len(), if list.len() == 1 { "" } else { "s" }));
-                if ui.button("Clear all").on_hover_text("Remove every breakpoint.").clicked() {
-                    events.push(BreakpointEvent::ClearAll);
-                }
-            });
-        });
-    events
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use mips_core::AsmOptions;
-
-    const SRC: &str = "main:   li $t0, 0x12345678\n        addi $t0, $t0, 1\nloop:   nop\n        j loop\n";
-
-    fn program(src: &str) -> Program {
-        mips_core::assemble(src, &AsmOptions::default()).expect("assembles")
-    }
-
-    #[test]
-    fn the_book_counts_hits_and_breakpoints() {
-        let mut book = BreakpointBook::default();
-        assert_eq!((book.total(), book.hits(0x0040_0000)), (0, 0));
-        book.lines.push(SavedBreakpoint { file: None, line: 3, word: 0 });
-        book.addrs.insert(0x0040_0008);
-        book.disabled.push(SavedBreakpoint { file: None, line: 9, word: 0 });
-        book.disabled.push(SavedBreakpoint { file: Some("lib.asm".into()), line: 2, word: 0 });
-        book.disabled_addrs.insert(0x0040_0020);
-        assert_eq!(book.total(), 3);
-        assert_eq!(book.disabled_count(), 2);
-        assert!(book.is_disabled(0x0040_0020) && !book.is_disabled(0x0040_0008));
-        assert_eq!(book.first_disabled_line(), Some(SourceLoc::new(0, 9)));
-        book.record_hit(0x0040_0008);
-        book.record_hit(0x0040_0008);
-        assert_eq!(book.hits(0x0040_0008), 2);
-        book.clear_hits();
-        assert_eq!(book.hits(0x0040_0008), 0);
-    }
-
-    #[test]
-    fn lines_follow_edits_and_words_of_expansions() {
-        let old = program(SRC);
-        // The second word of the li expansion, and the addi.
-        let li2 = old.text[1].addr;
-        let addi = old.first_address_for_line(SourceLoc::new(0, 2)).unwrap();
-        let lines = to_lines(&old, &[li2, addi, 0x1001_0000].into());
-        assert_eq!(
-            lines,
-            vec![SavedBreakpoint { file: None, line: 1, word: 1 }, SavedBreakpoint { file: None, line: 2, word: 0 }]
-        );
-        // Two lines inserted at the top: the same statements are found again.
-        let new = program(&format!("# header\n# more\n{SRC}"));
-        let moved: Vec<SavedBreakpoint> =
-            lines.iter().map(|b| SavedBreakpoint { line: b.line + 2, ..b.clone() }).collect();
-        let addrs = to_addresses(&new, &moved);
-        assert_eq!(addrs, [li2, addi].into(), "same code, same addresses");
-        // A line that lost its code is dropped; a word past the expansion falls back to the first.
-        let shrunk = program("main:   li $t0, 5\n        nop\n");
-        let addrs = to_addresses(&shrunk, &lines);
-        assert_eq!(addrs, [shrunk.text[0].addr, shrunk.text[1].addr].into());
-    }
-
-    #[test]
-    fn included_files_are_found_by_name() {
-        let dir = std::env::temp_dir().join(format!("mips-gui-bp-include-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("lib.asm"), "helper: addi $v0, $zero, 7\n        jr $ra\n").unwrap();
-        let opts = AsmOptions { base_dir: Some(dir.clone()), ..Default::default() };
-        let p = mips_core::assemble("main: jal helper\n.include \"lib.asm\"\n", &opts).unwrap();
-        let jr = p.text.iter().find(|e| e.loc.file == 1 && e.loc.line == 2).unwrap().addr;
-        let lines = to_lines(&p, &[jr].into());
-        assert_eq!(lines, vec![SavedBreakpoint { file: Some("lib.asm".into()), line: 2, word: 0 }]);
-        assert_eq!(to_addresses(&p, &lines), [jr].into());
-        let rows = rows(Some(&p), &[jr].into());
-        assert_eq!(rows[0].line, "lib.asm line 2");
-        assert_eq!(rows[0].label, "helper+4");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn the_store_remembers_files_most_recent_first() {
-        let mut store = BreakpointStore::default();
-        let b = |line| vec![SavedBreakpoint { file: None, line, word: 0 }];
-        store.set(Path::new("a.asm"), b(1));
-        store.set(Path::new("b.asm"), b(2));
-        store.set(Path::new("a.asm"), b(3));
-        assert_eq!(store.get(Path::new("a.asm")), b(3));
-        assert_eq!(store.files[0].0, PathBuf::from("a.asm"));
-        store.set(Path::new("a.asm"), Vec::new());
-        assert!(store.get(Path::new("a.asm")).is_empty());
-        assert_eq!(store.files.len(), 1);
-        for i in 0..100 {
-            store.set(Path::new(&format!("f{i}.asm")), b(i));
-        }
-        assert_eq!(store.files.len(), MAX_REMEMBERED_FILES);
-    }
-
-    #[test]
-    fn rows_describe_each_breakpoint() {
-        let p = program(SRC);
-        let li2 = p.text[1].addr;
-        let nop = p.first_address_for_line(SourceLoc::new(0, 3)).unwrap();
-        let rows = rows(Some(&p), &[li2, nop, 0x0040_1000].into());
-        assert_eq!(rows[0].label, "main+4");
-        assert_eq!(rows[0].line, "line 1");
-        assert_eq!(rows[0].source, "li $t0, 0x12345678 (word 2 of 2)");
-        assert_eq!(rows[1].label, "loop");
-        assert_eq!(rows[1].source, "nop");
-        assert_eq!(rows[2].line, "", "not an instruction");
-        assert_eq!(label_offset(&p, 0x1001_0000), "", "no label in that segment");
-    }
-
-    #[test]
-    fn the_window_renders_and_reports_clicks_as_events() {
-        let p = program(SRC);
-        let ctx = egui::Context::default();
-        let addrs: BTreeSet<u32> = [p.text[0].addr].into();
-        for (program, addrs, pending) in [(Some(&p), addrs.clone(), 0), (None, BTreeSet::new(), 2)] {
-            let mut open = true;
-            let mut out = ctx.run_ui(egui::RawInput::default(), |_| {
-                let events = breakpoints_window(&ctx, &mut open, program, &addrs, pending);
-                assert!(events.is_empty(), "nothing clicked");
-            });
-            out.textures_delta.clear();
-        }
-    }
-}
+mod tests;
