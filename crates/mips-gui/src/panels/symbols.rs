@@ -839,7 +839,7 @@ fn row_menu(response: &Response, cx: &RowCtx, sec: Sec, i: usize, sym: &Symbol, 
     let model = cx.model;
     menu::context_menu(response, super::text_segment::menu_w(&response.ctx, 292.0), |ui| {
         menu::title(ui, &format!("{}  0x{:08x}", sym.name, sym.addr));
-        if sec == Sec::Code && menu::item(ui, MenuItem::new("Show in Text Segment")).clicked() {
+        if sec == Sec::Code && menu::item(ui, MenuItem::new("Show in listing")).clicked() {
             events.push(RowEvent::ShowInText(sym.addr));
             ui.close();
         }
@@ -1239,7 +1239,7 @@ done:
         let mut panel = SymbolsPanel::new();
         h.frames(3, |ui, cx| panel.ui(ui, cx));
 
-        // A data label: no Show in Text Segment; Copy value since it has an initial value.
+        // A data label: no Show in listing; Copy value since it has an initial value.
         right_click(&mut h, "msg", |ui, cx| panel.ui(ui, cx));
         let text = h.frames(1, |ui, cx| panel.ui(ui, cx));
         for expected in [
@@ -1252,18 +1252,18 @@ done:
         ] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }
-        assert!(!text.contains("Show in Text Segment"), "{text}");
+        assert!(!text.contains("Show in listing"), "{text}");
         h.click_text("Go to definition", false, |ui, cx| panel.ui(ui, cx));
         assert_eq!(h.actions, vec![Action::GotoSource(SourceLoc::new(0, 2))]);
         h.actions.clear();
 
-        // A code label: Show in Text Segment, no Copy value.
+        // A code label: Show in listing, no Copy value.
         h.frames(2, |ui, cx| panel.ui(ui, cx));
         right_click(&mut h, "handler", |ui, cx| panel.ui(ui, cx));
         let text = h.frames(1, |ui, cx| panel.ui(ui, cx));
-        assert!(text.contains("handler  0x80000180") && text.contains("Show in Text Segment"), "{text}");
+        assert!(text.contains("handler  0x80000180") && text.contains("Show in listing"), "{text}");
         assert!(!text.contains("Copy value"), "{text}");
-        h.click_text("Show in Text Segment", false, |ui, cx| panel.ui(ui, cx));
+        h.click_text("Show in listing", false, |ui, cx| panel.ui(ui, cx));
         assert_eq!(h.actions, vec![Action::ShowInText(0x8000_0180)]);
         h.actions.clear();
 

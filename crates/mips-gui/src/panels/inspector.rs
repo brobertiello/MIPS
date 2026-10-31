@@ -187,13 +187,13 @@ impl InspectorPanel {
         let Some(program) = program else {
             empty_state(
                 ui,
-                "Assemble the program (F3), then click an instruction in the Text Segment to inspect it.\n\
+                "Assemble the program (F3), then click an instruction in the Code view to inspect it.\n\
                  The Decoder playground and the Number converter work at any time.",
             );
             return;
         };
         let Some(addr) = target else {
-            empty_state(ui, "Click an instruction in the Text Segment to inspect it, or turn on Follow PC.");
+            empty_state(ui, "Click an instruction in the Code view to inspect it, or turn on Follow PC.");
             return;
         };
         let live = cx.run_view.live;

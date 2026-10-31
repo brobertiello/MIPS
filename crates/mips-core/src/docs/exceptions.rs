@@ -12,7 +12,7 @@ pub(super) static EXCEPTION_DOCS: &[ExceptionDoc] = &[
     ExceptionDoc {
         cause: ExceptionCause::AddressLoad,
         description: "A load or an instruction fetch used a bad address: not a multiple of the access size (4 for lw, 2 for lh, 8 for ldc1), or below 0x00400000, which is reserved. BadVAddr holds the faulting address.",
-        advice: "Look at BadVAddr in the Coprocessor 0 tab. Typical causes: an array index not multiplied by 4 before lw; lw from a label defined with .byte or .asciiz (use .align 2 or .word); an uninitialised pointer (address 0 or a small number); jr to a corrupted $ra, often because $ra was not saved on the stack around a nested jal. For a bad instruction fetch the message names the jump that led there (\"jumped here from 'jr $ra' at ...\"); a jr $ra to address 0 adds \"did main return with jr $ra instead of calling exit (syscall 10)?\": end main with li $v0, 10 and syscall.",
+        advice: "Look at BadVAddr in the CP0 tab. Typical causes: an array index not multiplied by 4 before lw; lw from a label defined with .byte or .asciiz (use .align 2 or .word); an uninitialised pointer (address 0 or a small number); jr to a corrupted $ra, often because $ra was not saved on the stack around a nested jal. For a bad instruction fetch the message names the jump that led there (\"jumped here from 'jr $ra' at ...\"); a jr $ra to address 0 adds \"did main return with jr $ra instead of calling exit (syscall 10)?\": end main with li $v0, 10 and syscall.",
     },
     ExceptionDoc {
         cause: ExceptionCause::AddressStore,
@@ -42,7 +42,7 @@ pub(super) static EXCEPTION_DOCS: &[ExceptionDoc] = &[
     ExceptionDoc {
         cause: ExceptionCause::ReservedInstruction,
         description: "The CPU fetched a word that is not a valid instruction, for example a data value placed in .text with .word, or a double-precision operation encoded with an odd register number.",
-        advice: "Check the machine code column of the Text Segment for the faulting address. Make sure data lives in .data, not .text.",
+        advice: "Check the Code column of the listing for the faulting address. Make sure data lives in .data, not .text.",
     },
     ExceptionDoc {
         cause: ExceptionCause::CoprocessorUnusable,

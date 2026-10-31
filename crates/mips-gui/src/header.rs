@@ -148,7 +148,7 @@ pub const GREYED_FAILED: &str = "the last assembly failed";
 /// The logo's tooltip (SS §6.1).
 pub const LOGO_TIP: &str = "All commands and shortcuts";
 /// The Speed button's tooltip at full width (the old toolbar's text).
-pub const SPEED_TIP: &str = "How fast Run executes. Slow speeds let you watch each instruction in the Text Segment, \
+pub const SPEED_TIP: &str = "How fast Run executes. Slow speeds let you watch each instruction in the Code view, \
                              Registers and Memory; Max runs as fast as possible.";
 /// The gear's tooltip.
 pub const SETTINGS_TIP: &str = "Settings";

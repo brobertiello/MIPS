@@ -126,7 +126,7 @@ pub(super) static DIRECTIVE_DOCS: &[DirectiveDoc] = &[
         name: ".globl",
         syntax: ".globl symbol [, symbol ...]",
         summary: "Mark symbols as global",
-        description: "Declares labels as global (visible to other files). In a single-file program it has no effect on execution, but it is conventional to write .globl main; the Labels & Variables panel shows which symbols are global. A warning is given if a declared symbol is never defined.",
+        description: "Declares labels as global (visible to other files). In a single-file program it has no effect on execution, but it is conventional to write .globl main; the Labels & Variables tab shows which symbols are global. A warning is given if a declared symbol is never defined.",
         example: "        .globl main\n        .text\nmain:   li   $v0, 10\n        syscall",
     },
     DirectiveDoc {

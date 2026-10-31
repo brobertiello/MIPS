@@ -437,7 +437,7 @@ fn run_column(ctx: &Context, cx: &MenuCtx) -> MenuColumn {
             .when(to_cursor, to_cursor_why),
         MenuRow::cmd("Toggle breakpoint", Command::ToggleBreakpointHere).key(key(shortcuts::TOGGLE_BREAKPOINT)).tip(
             "Toggle a breakpoint on the line with the editor's text cursor (when the Editor tab is showing), on \
-             the selected row (when the Text Segment tab is showing), otherwise on the current instruction (the \
+             the selected row (when the listing is showing), otherwise on the current instruction (the \
              PC).",
         ),
         MenuRow::act(BREAKPOINTS_LABEL, Action::ShowBreakpoints)

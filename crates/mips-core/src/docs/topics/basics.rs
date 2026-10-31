@@ -137,7 +137,7 @@ main:
         syscall
 ```
 
-Assemble it (F3) and run it (F5): the Console shows `x + y = 42`. Then look at the Memory panel at address 0x10010000 to find x, y and result, and at the Labels & Variables panel to see the address of every label and the current values of x, y, result and msg.
+Assemble it (F3) and run it (F5): the Console shows `x + y = 42`. Then look at the Memory panel at address 0x10010000 to find x, y and result, and at the Labels & Variables tab to see the address of every label and the current values of x, y, result and msg.
 
 ## The parts of a line
 

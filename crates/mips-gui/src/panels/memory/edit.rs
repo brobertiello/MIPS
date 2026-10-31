@@ -34,7 +34,7 @@ pub const KEYS_HINT: &str = "Enter = apply, Esc = cancel.";
 /// The Text Segment reads the live word, so its Code and Basic columns show
 /// the new instruction (highlighted as changed); only its Source column keeps
 /// the statement that was assembled there.
-pub const INSTRUCTION_EDIT_NOTE: &str = " The CPU will execute the new word; the Text Segment shows its machine code \
+pub const INSTRUCTION_EDIT_NOTE: &str = " The CPU will execute the new word; the listing shows its machine code \
                                          and disassembly highlighted as changed (the Source column still shows the \
                                          original line).";
 

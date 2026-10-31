@@ -174,7 +174,7 @@ pub const HELP: [HelpSection; 4] = [
             row(
                 &[TOGGLE_BREAKPOINT],
                 "Toggle breakpoint",
-                "Toggle a breakpoint on the editor's cursor line, the selected Text Segment row or the current \
+                "Toggle a breakpoint on the editor's cursor line, the selected listing row or the current \
                  instruction",
             ),
             row(&[STEP_OVER], "Step over", "Execute one instruction, running a call (jal, jalr, bal) to its return"),

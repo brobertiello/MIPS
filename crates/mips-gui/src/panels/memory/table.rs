@@ -682,13 +682,13 @@ pub fn word_menu(
         }
     }
     let has_text = |a: u32| program.is_some_and(|p| p.text_at(a).is_some());
-    if has_text(addr) && menu::item(ui, MenuItem::new("Show this instruction in the Text Segment")).clicked() {
+    if has_text(addr) && menu::item(ui, MenuItem::new("Show this instruction in the listing")).clicked() {
         cx.act(Action::ShowInText(addr));
         ui.close();
     }
     if value != addr
         && has_text(value)
-        && menu::item(ui, MenuItem::new("Show the code it points to in the Text Segment")).clicked()
+        && menu::item(ui, MenuItem::new("Show the code it points to in the listing")).clicked()
     {
         cx.act(Action::ShowInText(value));
         ui.close();

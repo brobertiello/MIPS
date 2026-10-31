@@ -782,7 +782,7 @@ impl SettingsUi {
             ui,
             rc,
             F::ShowTextAfterAssemble,
-            "Show the Text Segment",
+            "Show the listing",
             "After Assemble (F3) succeeds, switch to the machine-code listing (stage 2 · Assemble here), as MARS \
              does.",
             &mut s.show_text_after_assemble,
@@ -817,7 +817,7 @@ impl SettingsUi {
             ui,
             F::RegNames,
             "Register names in listings",
-            "$t0 or $8 in the Text Segment, Inspector and exported listings.",
+            "$t0 or $8 in the listing, the Code view, the Inspector and exported listings.",
             "Display ›",
             SettingsPage::Display,
         );
@@ -962,7 +962,7 @@ impl SettingsUi {
             rc,
             F::RegNames,
             "Show names ($t0) instead of numbers ($8)",
-            "Affects disassembly in the Text Segment, Inspector and listings.",
+            "Affects disassembly in the listing, the Code view, the Inspector and exports.",
             &mut s.reg_names,
         );
         let outline = if p.id != crate::theme::ThemeId::Light {

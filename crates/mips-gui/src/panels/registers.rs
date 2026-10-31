@@ -579,7 +579,7 @@ pub fn value_menu(
             ui.close();
         }
         if program.is_some_and(|p| p.text_at(value).is_some()) {
-            let item = MenuItem::new("Show in Text Segment").tooltip("The value is the address of an instruction.");
+            let item = MenuItem::new("Show in listing").tooltip("The value is the address of an instruction.");
             if menu::item(ui, item).clicked() {
                 cx.act(Action::ShowInText(value));
                 ui.close();
