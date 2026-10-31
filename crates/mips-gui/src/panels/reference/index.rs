@@ -584,7 +584,29 @@ impl RefIndex {
         if query.trim().is_empty() {
             return None;
         }
-        self.search(query).iter().enumerate().filter_map(|(i, s)| s.map(|s| (s, i))).min().map(|(_, i)| i)
+        let mut scored: Vec<(u32, usize)> =
+            self.search(query).iter().enumerate().filter_map(|(i, s)| s.map(|s| (s, i))).collect();
+        self.rank(&mut scored);
+        scored.first().map(|&(_, i)| i)
+    }
+
+    /// Sort `(score, entry)` hits best first. Equal scores keep the groups in
+    /// index order (instructions first) and sort alphabetically by title
+    /// inside a group, so the prefix matches of `l` read lb, lbu, lh, lui, lw …
+    /// (R50).
+    pub fn rank(&self, scored: &mut [(u32, usize)]) {
+        let group_at = |g: Group| self.entries.iter().position(|e| e.group == g).unwrap_or(usize::MAX);
+        let ranks: Vec<(Group, usize)> = Group::ALL.iter().map(|&g| (g, group_at(g))).collect();
+        let group_rank = |i: usize| {
+            let g = self.entries[i].group;
+            ranks.iter().find(|(r, _)| *r == g).map_or(usize::MAX, |&(_, at)| at)
+        };
+        scored.sort_by(|&(sa, a), &(sb, b)| {
+            sa.cmp(&sb)
+                .then_with(|| group_rank(a).cmp(&group_rank(b)))
+                .then_with(|| self.entries[a].title_lc.cmp(&self.entries[b].title_lc))
+                .then_with(|| a.cmp(&b))
+        });
     }
 
     /// The best entry that `query` *names* (each word is a key of it, or
@@ -848,7 +870,7 @@ impl RefIndex {
     }
 
     /// The entries matching `query` that pass `filter` (and `browse`, when
-    /// set), best first; ties keep the index order (instructions first). An
+    /// set), best first ([`RefIndex::rank`]). An
     /// empty query lists every entry that passes, in index order.
     pub fn filtered(&self, query: &str, filter: Filter, browse: Option<BrowseGroup>) -> Vec<usize> {
         let passes = |e: &Entry| filter.admits(e.group) && browse.is_none_or(|b| b.contains(e));
@@ -862,7 +884,7 @@ impl RefIndex {
             .filter(|&(i, _)| passes(&self.entries[i]))
             .filter_map(|(i, s)| s.map(|s| (s, i)))
             .collect();
-        scored.sort_unstable();
+        self.rank(&mut scored);
         scored.into_iter().map(|(_, i)| i).collect()
     }
 }

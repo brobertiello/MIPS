@@ -17,7 +17,7 @@
 //! The full two-pane browser stays in the Reference window (Help ▸ Reference).
 
 #[cfg(test)]
-mod shots;
+pub mod shots;
 #[cfg(test)]
 mod tests;
 

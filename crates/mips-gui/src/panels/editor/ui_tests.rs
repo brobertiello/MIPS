@@ -893,6 +893,41 @@ fn rows_are_tinted_and_comments_muted_on_tints() {
     readability::assert_readable(&h.ctx, &out);
 }
 
+/// R61: the caret line keeps its tint while the find or go-to field has
+/// the focus, and loses it when the focus leaves the editor altogether.
+#[test]
+fn the_caret_line_stays_tinted_while_the_find_or_goto_field_is_focused() {
+    let src = "main:   li $v0, 4
+        nop
+        nop
+";
+    for request in [EditorRequest::Find, EditorRequest::GotoLine] {
+        let mut h = Harness::new(src);
+        let mut panel = EditorPanel::new();
+        focus_at(&mut h, &mut panel, src.find("nop").unwrap()); // the caret on line 2
+        panel.request(request);
+        for _ in 0..3 {
+            draw(&mut h, &mut panel, vec![]);
+        }
+        let focused = h.ctx.memory(|m| m.focused());
+        assert!(focused.is_some() && focused != Some(text_id()), "{request:?}: the bar's field has the focus");
+        let out = painted(&mut h, &mut panel, vec![]);
+        let v = panel.code.view.unwrap();
+        let p = theme::palette_ctx(&h.ctx);
+        let y = v.galley_pos.y + 1.5 * v.row_h;
+        let tinted = fills(&out).into_iter().any(|(r, c)| c == p.hi_bg && r.contains(pos2(v.viewport.center().x, y)));
+        assert!(tinted, "{request:?}: the caret line keeps hi_bg");
+        // Focus elsewhere: no caret tint.
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::new("elsewhere")));
+        draw(&mut h, &mut panel, vec![]);
+        let out = painted(&mut h, &mut panel, vec![]);
+        let v = panel.code.view.unwrap();
+        let y = v.galley_pos.y + 1.5 * v.row_h;
+        let tinted = fills(&out).into_iter().any(|(r, c)| c == p.hi_bg && r.contains(pos2(v.viewport.center().x, y)));
+        assert!(!tinted, "{request:?}: no tint once the focus is elsewhere");
+    }
+}
+
 #[test]
 fn the_gutter_marks_one_thing_per_row() {
     let mut h = Harness::new(SRC);

@@ -626,7 +626,8 @@ fn shift_slot(ui: &Ui) -> String {
 /// the slot where ⇧ is painted.
 fn footer_layout(ui: &Ui, footer: &str, color: Color32, width: f32) -> (GlyphText, Option<Rect>) {
     let slot_text = shift_slot(ui);
-    let shown = footer.replacen('\u{21e7}', &slot_text, 1);
+    // The trailing ◆ keeps to its word: a no-break space before it (R61).
+    let shown = footer.replacen('\u{21e7}', &slot_text, 1).replace(" \u{25c6}", "\u{a0}\u{25c6}");
     let laid = text::glyph_text(ui, TypeRole::Ui, &shown, color, TextWrapping::wrap_at_width(width.max(1.0)));
     let slot = footer.find('\u{21e7}').map(|byte| {
         let index = footer[..byte].chars().count();
@@ -832,9 +833,8 @@ fn draw_row(ui: &mut Ui, cx: &RowCtx, sec: Sec, row: Row, rect: Rect, events: &m
 
 /// The row menu (WN §3 Variables row menu, kit styling).
 fn row_menu(response: &Response, cx: &RowCtx, sec: Sec, i: usize, sym: &Symbol, events: &mut Vec<RowEvent>) {
-    let s = metrics_ctx_s(&response.ctx);
     let model = cx.model;
-    menu::context_menu(response, 292.0 * s, |ui| {
+    menu::context_menu(response, super::text_segment::menu_w(&response.ctx, 292.0), |ui| {
         menu::title(ui, &format!("{}  0x{:08x}", sym.name, sym.addr));
         if sec == Sec::Code && menu::item(ui, MenuItem::new("Show in Text Segment")).clicked() {
             events.push(RowEvent::ShowInText(sym.addr));
@@ -865,10 +865,6 @@ fn row_menu(response: &Response, cx: &RowCtx, sec: Sec, i: usize, sym: &Symbol, 
             ui.close();
         }
     });
-}
-
-fn metrics_ctx_s(ctx: &egui::Context) -> f32 {
-    wb::metrics::metrics_ctx(ctx).s
 }
 
 /// The tooltip of a row: the full name, what it is, where, and how to use it.
@@ -1392,6 +1388,23 @@ ask:",
             ThemeChoice::Dark | ThemeChoice::System => ThemeId::Dark,
             ThemeChoice::Light => ThemeId::Light,
         }
+    }
+
+    /// R61: at no width does the footer's trailing ◆ wrap onto a line of its own.
+    #[test]
+    fn the_footer_diamond_never_wraps_alone() {
+        let ctx = egui::Context::default();
+        crate::panels::testing::install(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for width in (180..760).step_by(3) {
+                let (laid, _) = footer_layout(ui, FOOTER, Color32::GRAY, width as f32);
+                let (rect, _, _) = *laid.icons.last().expect("the ◆ is painted");
+                let row = laid.galley.rows.iter().find(|r| r.rect().y_range().contains(rect.center().y));
+                let words: String = row.expect("the ◆'s row").row.glyphs.iter().map(|g| g.chr).collect();
+                assert!(words.contains("marked"), "width {width}: the ◆ row is {words:?}");
+            }
+        });
+        out.textures_delta.clear();
     }
 
     #[test]

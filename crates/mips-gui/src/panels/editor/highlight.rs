@@ -436,15 +436,15 @@ pub fn collect_names(text: &str) -> DocNames {
 /// Colour of a token kind; `default` is used for plain text and punctuation.
 pub fn color_for(kind: TokenKind, pal: &Palette, default: Color32) -> Color32 {
     match kind {
-        TokenKind::Comment => pal.syn_comment,
-        TokenKind::String | TokenKind::Char => pal.syn_string,
-        TokenKind::Number => pal.syn_number,
-        TokenKind::Register => pal.syn_register,
-        TokenKind::Instruction => pal.syn_instruction,
-        TokenKind::Pseudo => pal.syn_pseudo,
-        TokenKind::Directive => pal.syn_directive,
-        TokenKind::LabelDef | TokenKind::LabelRef => pal.syn_label,
-        TokenKind::MacroName | TokenKind::MacroParam | TokenKind::EqvName => pal.syn_macro,
+        TokenKind::Comment => pal.syn.com,
+        TokenKind::String | TokenKind::Char => pal.syn.string,
+        TokenKind::Number => pal.syn.num,
+        TokenKind::Register => pal.syn.reg,
+        TokenKind::Instruction => pal.syn.ins,
+        TokenKind::Pseudo => pal.syn.pseudo,
+        TokenKind::Directive => pal.syn.dir,
+        TokenKind::LabelDef | TokenKind::LabelRef => pal.syn.lab,
+        TokenKind::MacroName | TokenKind::MacroParam | TokenKind::EqvName => pal.syn.mac,
         TokenKind::Whitespace | TokenKind::Identifier | TokenKind::Punct => default,
     }
 }
@@ -1004,12 +1004,12 @@ loop:   addi $t0, $t0, SIZE
             let at = src.find(needle).expect("needle in source");
             job.format_at_byte(egui::text::ByteIndex(at)).color
         };
-        assert_eq!(color_at("main"), DARK.syn_label);
-        assert_eq!(color_at("li"), DARK.syn_pseudo);
-        assert_eq!(color_at("$t0"), DARK.syn_register);
-        assert_eq!(color_at("5"), DARK.syn_number);
-        assert_eq!(color_at("# c"), DARK.syn_comment);
-        assert_eq!(color_at(".data"), DARK.syn_directive);
+        assert_eq!(color_at("main"), DARK.syn.lab);
+        assert_eq!(color_at("li"), DARK.syn.pseudo);
+        assert_eq!(color_at("$t0"), DARK.syn.reg);
+        assert_eq!(color_at("5"), DARK.syn.num);
+        assert_eq!(color_at("# c"), DARK.syn.com);
+        assert_eq!(color_at(".data"), DARK.syn.dir);
         assert_eq!(color_at(","), default);
         // Sections are contiguous and cover the whole text.
         let mut pos = 0;
@@ -1110,7 +1110,7 @@ loop:   addi $t0, $t0, SIZE
         assert_eq!(h.relaid, 2, "the new line and the `j later` that refers to it");
         let (before, after) = colors.get();
         assert_eq!(before, ui_text_color(&ctx), "an undefined name is plain text");
-        assert_eq!(after, crate::theme::palette_ctx(&ctx).syn_label, "now a label reference");
+        assert_eq!(after, crate::theme::palette_ctx(&ctx).syn.lab, "now a label reference");
     }
 
     fn ui_text_color(ctx: &egui::Context) -> Color32 {
@@ -1142,7 +1142,7 @@ loop:   addi $t0, $t0, SIZE
                 (r.visuals.mesh.vertices[r.glyphs[at].first_vertex as usize].color, r.glyphs[at].font_face_height)
             };
             assert_eq!(color_of(0, '#').0, pal.muted, "a comment on a tinted row");
-            assert_eq!(color_of(1, '#').0, pal.syn_comment, "elsewhere syn.com");
+            assert_eq!(color_of(1, '#').0, pal.syn.com, "elsewhere syn.com");
             // Every row, the empty one too, is exactly the row height, and its text is centred.
             for row in &galley.rows {
                 assert_eq!(row.size.y, h);

@@ -309,7 +309,7 @@ fn instruction(ui: &mut Ui, op: Op, index: &RefIndex, go: &mut Option<Page>) {
     ui.horizontal_wrapped(|ui| {
         title(ui, op.mnemonic(), true);
         ui.add_space(8.0);
-        chip(ui, info.format.label(), format_tooltip(info.format), pal.info);
+        chip(ui, info.format.label(), format_tooltip(info.format), pal.accent);
         chip(ui, info.category.label(), "Instruction category", pal.muted);
     });
     if let Some(summary) = doc.and_then(|d| nonempty(d.summary)) {
@@ -319,7 +319,7 @@ fn instruction(ui: &mut Ui, op: Op, index: &RefIndex, go: &mut Option<Page>) {
     if !tags.is_empty() {
         ui.horizontal_wrapped(|ui| {
             for (tag, tip) in tags {
-                chip(ui, tag, tip, pal.warning);
+                chip(ui, tag, tip, pal.warn);
             }
         });
     }
@@ -339,7 +339,7 @@ fn instruction(ui: &mut Ui, op: Op, index: &RefIndex, go: &mut Option<Page>) {
         ui.label(RichText::new("Operands").color(pal.muted));
         ui.indent("operands", |ui| {
             for (operand, meaning) in notes {
-                let key = RichText::new(operand).monospace().color(pal.syn_register);
+                let key = RichText::new(operand).monospace().color(pal.syn.reg);
                 row(ui, OPERAND_WIDTH, key, |ui| para(ui, &meaning));
             }
         });
@@ -614,7 +614,7 @@ fn syscall(ui: &mut Ui, number: u32, go: &mut Option<Page>) {
                 "Service {number} is not documented. Using it makes the program stop with \
                  \"invalid or unimplemented syscall service {number}\"."
             ))
-            .color(pal.warning),
+            .color(pal.warn),
         );
         return;
     };

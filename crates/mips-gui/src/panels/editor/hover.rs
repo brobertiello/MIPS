@@ -9,7 +9,9 @@ use crate::theme::{Palette, palette};
 use crate::wb::text::{self, GlyphText, Weight};
 use crate::wb::{self, TypeRole, metrics};
 use eframe::egui::text::{TextFormat, TextWrapping};
-use eframe::egui::{Area, Color32, FontId, Id, Margin, Order, Pos2, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
+use eframe::egui::{
+    Area, Color32, FontId, Id, LayerId, Margin, Order, Pos2, Rect, Response, Sense, Ui, UiBuilder, Vec2, pos2, vec2,
+};
 use mips_core::Severity;
 
 /// Width of the card (board px, at the default text size).
@@ -41,15 +43,17 @@ pub fn card_pos(anchor: Rect, size: Vec2, pane: Rect, s: f32) -> Pos2 {
 /// The hover card for `help` and the line's diagnostics, placed by `anchor`
 /// (the hovered token's rect) inside `pane`. A `help` with an empty title
 /// shows only the diagnostics. Returns the card's response (it senses nothing).
+///
+/// The card is measured before it is placed, so a card for a new token opens
+/// at its final place on its first frame (R50: placing it by the previous
+/// card's size made it jump for one frame).
 pub fn card(ui: &mut Ui, help: &Help, diags: &[(Severity, &str)], anchor: Rect, pane: Rect) -> Response {
     let ctx = ui.ctx().clone();
     let p = palette(ui);
     let s = metrics(ui).s;
     let width = wb::metrics::text_w(ui, CARD_W, false).min(pane.width() * MAX_PANE_SHARE).max(160.0 * s);
     let id = card_id();
-    // The card's size last frame decides above or below (the first frame is a
-    // sizing pass, drawn invisibly by the area).
-    let size = ctx.memory(|m| m.area_rect(id)).map_or(vec2(width, 0.0), |r| r.size());
+    let size = measure(ui, help, diags, &p, width);
     let pos = card_pos(anchor, vec2(width, size.y), pane, s);
     Area::new(id)
         .order(Order::Tooltip)
@@ -57,16 +61,31 @@ pub fn card(ui: &mut Ui, help: &Help, diags: &[(Severity, &str)], anchor: Rect, 
         .interactable(false)
         .constrain(false)
         .fade_in(false)
-        .show(&ctx, |ui| {
-            let pad = Margin::symmetric((12.0 * s).round() as i8, (10.0 * s).round() as i8);
-            wb::popover_frame(&p, p.ink).shadow(p.shadow_menu).inner_margin(pad).show(ui, |ui| {
-                let inner = width - 2.0 * (12.0 * s) - 4.0;
-                ui.set_width(inner);
-                ui.spacing_mut().item_spacing = vec2(0.0, 6.0 * s);
-                body(ui, help, diags, &p, inner);
-            });
-        })
+        .show(&ctx, |ui| framed(ui, help, diags, &p, width))
         .response
+}
+
+/// The size of the card, from an invisible sizing pass of its content.
+pub fn measure(ui: &Ui, help: &Help, diags: &[(Severity, &str)], p: &Palette, width: f32) -> Vec2 {
+    let id = card_id().with("measure");
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(width, f32::INFINITY));
+    let builder = UiBuilder::new().layer_id(LayerId::new(Order::Tooltip, id)).max_rect(rect).invisible().sizing_pass();
+    let mut measuring = Ui::new(ui.ctx().clone(), id, builder);
+    *measuring.style_mut() = (**ui.style()).clone();
+    framed(&mut measuring, help, diags, p, width);
+    measuring.min_rect().size()
+}
+
+/// The card's frame with its sections.
+fn framed(ui: &mut Ui, help: &Help, diags: &[(Severity, &str)], p: &Palette, width: f32) {
+    let s = metrics(ui).s;
+    let pad = Margin::symmetric((12.0 * s).round() as i8, (10.0 * s).round() as i8);
+    wb::popover_frame(p, p.ink).shadow(p.shadow_menu).inner_margin(pad).show(ui, |ui| {
+        let inner = width - 2.0 * (12.0 * s) - 4.0;
+        ui.set_width(inner);
+        ui.spacing_mut().item_spacing = vec2(0.0, 6.0 * s);
+        body(ui, help, diags, p, inner);
+    });
 }
 
 /// The sections, top to bottom.

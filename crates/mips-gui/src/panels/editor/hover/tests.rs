@@ -86,6 +86,36 @@ fn the_card_opens_below_or_above_and_stays_in_the_pane() {
     assert_eq!(tall.y, 428.0);
 }
 
+/// R50: the card is measured before it is placed, so a card for another
+/// token (of another height) is at its final place on its very first frame,
+/// not where the previous card's size put it.
+#[test]
+fn a_new_card_is_placed_by_its_own_size_on_its_first_frame() {
+    let ctx = themed(ThemeChoice::Light);
+    let frame = |help: &Help, anchor: Rect| {
+        let input =
+            RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))), ..Default::default() };
+        let mut rect = Rect::NOTHING;
+        let mut out = ctx.run_ui(input, |ui| rect = card(ui, help, &[], anchor, PANE).rect);
+        out.textures_delta.clear();
+        rect
+    };
+    // A short card (a label) settles below line 12 …
+    let short = help_for(&HelpTarget::Label { name: "loop".into(), line: 3 });
+    for _ in 0..3 {
+        frame(&short, LW_12);
+    }
+    // … then a tall card (lw) for line 40: above the token at once.
+    let tall = help_for_line(&HelpTarget::Instruction(Op::Lw), "        lw   $a0, 0($sp)");
+    let first = frame(&tall, LW_40);
+    let mut settled = first;
+    for _ in 0..3 {
+        settled = frame(&tall, LW_40);
+    }
+    assert_eq!(first, settled, "the first frame already has the final place");
+    assert!(first.bottom() <= LW_40.top(), "above the token: {first:?}");
+}
+
 #[test]
 fn the_card_shows_every_section_in_order() {
     let ctx = themed(ThemeChoice::Light);

@@ -224,6 +224,7 @@ fn header(ui: &mut Ui, p: &Palette, s: f32) -> bool {
         .interact(close, ui.id().with("mips_messages_popover_close"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text("Close (Esc)");
+    wb::focus::ring(ui, &response);
     let color = if response.hovered() { p.ink } else { p.muted };
     icons::paint(ui.painter(), Rect::from_center_size(close.center(), vec2(9.0, 9.0) * s), Icon::Cross, color);
     response.clicked()

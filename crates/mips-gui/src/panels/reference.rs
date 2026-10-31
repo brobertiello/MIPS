@@ -218,7 +218,7 @@ pub fn search_rows(index: &RefIndex, scores: &[Option<u32>], tab: Option<RefTab>
         .filter(|&(i, _)| tab.is_none_or(|t| RefTab::of(index.entries[i].group) == t))
         .filter_map(|(i, s)| s.map(|s| (s, i)))
         .collect();
-    hits.sort_unstable();
+    index.rank(&mut hits);
     let topics: Vec<usize> = (0..index.entries.len()).filter(|&i| index.entries[i].group == Group::Topics).collect();
     hits.into_iter()
         .map(|(_, entry)| NavRow::Entry { entry, number: topics.iter().position(|&t| t == entry).map(|n| n + 1) })

@@ -422,6 +422,7 @@ impl ProblemsPanel {
                     let response = text::label_with_glyphs(ui, TypeRole::Ui, label, p.muted)
                         .interact(Sense::click())
                         .on_hover_cursor(CursorIcon::PointingHand);
+                    wb::focus::ring(ui, &response);
                     Popup::menu(&response).frame(menu::menu_frame(&p)).show(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         let by =
@@ -507,6 +508,7 @@ impl ProblemsPanel {
                                 let link = ui
                                     .interact(response.rect, id.with("fix"), Sense::click())
                                     .on_hover_cursor(CursorIcon::PointingHand);
+                                wb::focus::ring(ui, &link);
                                 if link.hovered() {
                                     let y = response.rect.bottom() - 1.0;
                                     ui.painter().hline(response.rect.x_range(), y, Stroke::new(1.0, p.body));
@@ -526,6 +528,7 @@ impl ProblemsPanel {
         if response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
+        wb::focus::ring(ui, &response);
         if self.scroll_to.is_some_and(|loc| card.members.iter().any(|&i| view.problems[i].loc == loc)) {
             ui.scroll_to_rect(rect, Some(Align::Center));
         }
@@ -625,6 +628,7 @@ fn first_row(
     painter.hline(loc_rect.x_range(), loc_rect.bottom() - 1.0, Stroke::new(1.0, p.accent));
     let mut clicked = None;
     let mut link = ui.interact(loc_rect, id.with("loc"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    wb::focus::ring(ui, &link);
     if loc.galley.elided {
         link = link.on_hover_text(loc_text.as_str());
     }
@@ -638,6 +642,7 @@ fn first_row(
             .interact(Rect::from_min_size(pos, count.size()), id.with("count"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text("Show or hide where it happens");
+        wb::focus::ring(ui, &toggle);
         if toggle.clicked() {
             clicked = Some(CardClick::Toggle);
         }
@@ -682,6 +687,7 @@ fn locations(ui: &mut Ui, card: &Card, view: &ProblemView, names: &[String], id:
             let (rect, _) = ui.allocate_exact_size(laid.size(), Sense::hover());
             laid.paint(ui.painter(), rect.min, p.accent);
             let link = ui.interact(rect, id.with(("at", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            wb::focus::ring(ui, &link);
             if link.hovered() {
                 ui.painter().hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0, p.accent));
             }
