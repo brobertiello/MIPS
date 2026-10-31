@@ -18,6 +18,13 @@
 //! Cheap checks (the first and last bytes, and the byte before a sample of row
 //! starts) detect a text that was replaced rather than appended to or
 //! shortened (clear, reset, a new program); only then is the index rebuilt.
+//!
+//! Soft wrap (the console, RB §9.2): [`LineIndex::set_wrap_columns`] also
+//! ends a row once it would grow past a number of display columns (counted
+//! in characters: a tab reaches the next stop, a control character takes its
+//! token's room, see [`char_columns`]), after its last space when it has
+//! one and anywhere otherwise. Off by default, so other users of the
+//! index (the Keyboard & Display panel) see the same rows as before.
 
 use std::borrow::Cow;
 
@@ -64,6 +71,11 @@ pub struct LineIndex {
     /// The first bytes (up to [`HEAD_LEN`]) of the indexed text.
     head: Vec<u8>,
     max_row_bytes: usize,
+    /// Soft-wrap width in display columns (`None`: rows end only at line
+    /// breaks and after `max_row_bytes`).
+    wrap: Option<usize>,
+    /// The wrap width changed: the next update indexes from scratch.
+    stale: bool,
     /// Number of full rebuilds performed (for tests and diagnostics).
     rebuilds: u64,
     /// Total bytes scanned for line breaks (for tests).
@@ -87,9 +99,27 @@ impl LineIndex {
             tail: Vec::new(),
             head: Vec::new(),
             max_row_bytes: max_row_bytes.max(16),
+            wrap: None,
+            stale: false,
             rebuilds: 0,
             scanned: 0,
         }
+    }
+
+    /// Wrap rows at `cols` display columns (at least 1), or not at all
+    /// (`None`, the default). A change takes effect, with one full rebuild,
+    /// at the next update.
+    pub fn set_wrap_columns(&mut self, cols: Option<usize>) {
+        let cols = cols.map(|c| c.max(1));
+        if cols != self.wrap {
+            self.wrap = cols;
+            self.stale = true;
+        }
+    }
+
+    /// The soft-wrap width set with [`LineIndex::set_wrap_columns`].
+    pub fn wrap_columns(&self) -> Option<usize> {
+        self.wrap
     }
 
     /// Bring the index up to date with `text` (a text that has never dropped
@@ -106,6 +136,10 @@ impl LineIndex {
     pub fn update_at(&mut self, text: &str, base: usize) {
         let bytes = text.as_bytes();
         let new_len = base + bytes.len();
+        if std::mem::take(&mut self.stale) {
+            self.rebuild(text, base);
+            return;
+        }
         if base < self.base || base > self.base && (base >= self.len || new_len < self.len) {
             // Fewer bytes dropped than before (the text was cleared), everything
             // indexed so far was dropped, or old text was dropped *and* the
@@ -173,16 +207,13 @@ impl LineIndex {
             return;
         };
         let bytes = text.as_bytes();
-        let max = self.max_row_bytes;
-        let newline = line_end - 1 - base;
         let mut p = 0;
         let mut splits = Vec::new();
-        while newline - p > max {
-            let split = floor_char_boundary(text, p + max);
-            p = if split > p { split } else { ceil_char_boundary(text, p + max) };
-            splits.push((base + p, bytes[p - 1]));
+        while let RowEnd::Split(s) = self.row_end(text, p) {
+            splits.push((base + s, bytes[s - 1]));
+            p = s;
         }
-        self.scanned += newline as u64;
+        self.scanned += (line_end - base) as u64;
         self.starts.splice(1..1, splits.iter().map(|&(s, _)| s));
         self.before.splice(1..1, splits.iter().map(|&(_, b)| b));
     }
@@ -233,27 +264,67 @@ impl LineIndex {
     fn scan(&mut self, text: &str, from: usize) {
         let bytes = text.as_bytes();
         let base = self.base;
-        let max = self.max_row_bytes;
         let mut p = from - base;
         self.scanned += (bytes.len() - p.min(bytes.len())) as u64;
         loop {
+            match self.row_end(text, p) {
+                RowEnd::Newline(nl) => {
+                    p = nl + 1;
+                    self.starts.push(base + p);
+                    self.before.push(b'\n');
+                }
+                RowEnd::Split(s) => {
+                    p = s;
+                    self.starts.push(base + p);
+                    self.before.push(bytes[p - 1]);
+                }
+                RowEnd::End => break,
+            }
+        }
+    }
+
+    /// Where the row starting at byte `p` of `text` ends.
+    fn row_end(&self, text: &str, p: usize) -> RowEnd {
+        let bytes = text.as_bytes();
+        let max = self.max_row_bytes;
+        let Some(cols) = self.wrap else {
             // A newline right after a full-length row still ends that row.
             let search_end = (p + max + 1).min(bytes.len());
             if let Some(nl) = bytes[p..search_end].iter().position(|&b| b == b'\n') {
-                p += nl + 1;
-                self.starts.push(base + p);
-                self.before.push(b'\n');
-            } else if p + max < bytes.len() {
+                return RowEnd::Newline(p + nl);
+            }
+            if p + max < bytes.len() {
                 // Split an over-long line; `max >= 16` guarantees progress
                 // past any multi-byte character.
                 let split = floor_char_boundary(text, p + max);
-                p = if split > p { split } else { ceil_char_boundary(text, p + max) };
-                self.starts.push(base + p);
-                self.before.push(bytes[p - 1]);
-            } else {
-                break;
+                return RowEnd::Split(if split > p { split } else { ceil_char_boundary(text, p + max) });
+            }
+            return RowEnd::End;
+        };
+        let mut col = 0;
+        // Just after the row's last space: a wrapped row ends there when it
+        // can (the boards' `white-space: pre-wrap`), else at any character.
+        let mut after_space = None;
+        for (i, c) in text[p..].char_indices() {
+            if c == '\n' {
+                return RowEnd::Newline(p + i);
+            }
+            // `i > 0` here: `max >= 16` and every char is at most 4 bytes.
+            if i >= max {
+                return RowEnd::Split(p + i);
+            }
+            let w = char_columns(c, col);
+            if col > 0 && col + w > cols {
+                // A space that does not fit hangs at the end of its row.
+                let at = if c == ' ' { p + i + 1 } else { after_space.unwrap_or(p + i) };
+                return RowEnd::Split(at);
+            }
+            col += w;
+            if c == ' ' {
+                after_space = Some(p + i + 1);
             }
         }
+        RowEnd::End
     }
 
     /// Number of display rows (at least 1).
@@ -261,8 +332,8 @@ impl LineIndex {
         self.starts.len()
     }
 
-    /// Number of full rebuilds so far.
-    #[cfg(test)]
+    /// Number of full rebuilds so far (row numbers may change only then, or
+    /// when old text is dropped at the front).
     pub fn rebuilds(&self) -> u64 {
         self.rebuilds
     }
@@ -271,6 +342,16 @@ impl LineIndex {
     #[cfg(test)]
     pub fn scanned(&self) -> u64 {
         self.scanned
+    }
+
+    /// Logical offset of the first byte of the indexed text.
+    pub fn base(&self) -> usize {
+        self.base
+    }
+
+    /// Logical length of the indexed text (`base` + its length).
+    pub fn logical_len(&self) -> usize {
+        self.len
     }
 
     /// The text of row `i` without its terminating newline (and without a
@@ -286,6 +367,47 @@ impl LineIndex {
         let row = row.strip_suffix('\n').unwrap_or(row);
         row.strip_suffix('\r').unwrap_or(row)
     }
+}
+
+/// How the row starting at a byte ends.
+enum RowEnd {
+    /// At the line break at this byte.
+    Newline(usize),
+    /// Before this byte (an over-long or wrapped line).
+    Split(usize),
+    /// At the end of the text.
+    End,
+}
+
+/// The display columns `c` takes at column `col` of a row: a tab reaches the
+/// next [`TAB_WIDTH`] stop, a carriage return takes none (it is not shown),
+/// another control character its [`control_token`] plus one column for the
+/// token's box, and everything else one.
+pub fn char_columns(c: char, col: usize) -> usize {
+    match c {
+        '\t' => TAB_WIDTH - col % TAB_WIDTH,
+        '\r' => 0,
+        c => control_token(c).map_or(1, |t| t.len() + 1),
+    }
+}
+
+/// The token a control character is shown as (RB §9.2): `NUL`, `BEL`, `BS`,
+/// `VT`, `FF`, `ESC`, `DEL`, or `0x…` for the others. `None` for printable
+/// characters and for tab, line feed and carriage return (laid out, not shown).
+pub fn control_token(c: char) -> Option<Cow<'static, str>> {
+    if !c.is_control() || matches!(c, '\t' | '\n' | '\r') {
+        return None;
+    }
+    Some(match c {
+        '\0' => Cow::Borrowed("NUL"),
+        '\u{7}' => Cow::Borrowed("BEL"),
+        '\u{8}' => Cow::Borrowed("BS"),
+        '\u{b}' => Cow::Borrowed("VT"),
+        '\u{c}' => Cow::Borrowed("FF"),
+        '\u{1b}' => Cow::Borrowed("ESC"),
+        '\u{7f}' => Cow::Borrowed("DEL"),
+        c => Cow::Owned(format!("0x{:02X}", u32::from(c))),
+    })
 }
 
 fn floor_char_boundary(s: &str, mut i: usize) -> usize {
@@ -584,5 +706,113 @@ mod tests {
         assert_eq!(display_row("abcdefgh\tx"), "abcdefgh        x");
         assert_eq!(display_row("bell\u{7}!"), "bell!");
         assert_eq!(display_row("\t"), " ".repeat(8));
+    }
+
+    /// The rows a fresh index wrapping at `cols` gives for `text`.
+    fn fresh_wrapped(text: &str, max: usize, cols: usize) -> Vec<String> {
+        let mut idx = LineIndex::new(max);
+        idx.set_wrap_columns(Some(cols));
+        idx.update(text);
+        rows(&idx, text)
+    }
+
+    #[test]
+    fn wrapping_counts_characters_not_bytes() {
+        // 2-byte Latin-1 letters count as one column each.
+        let text = "äöüäöüäöüä\nabc";
+        assert_eq!(fresh_wrapped(text, DEFAULT_MAX_ROW_BYTES, 4), vec!["äöüä", "öüäö", "üä", "abc"]);
+        // A full row followed by its line break has no extra row.
+        assert_eq!(fresh_wrapped("abcd\ne", DEFAULT_MAX_ROW_BYTES, 4), vec!["abcd", "e"]);
+        // Tabs reach the next stop; a control character takes its token's room.
+        assert_eq!(char_columns('\t', 3), TAB_WIDTH - 3);
+        assert_eq!(char_columns('\0', 0), 4);
+        assert_eq!(char_columns('\u{85}', 0), 5);
+        assert_eq!(char_columns('\r', 2), 0);
+        assert_eq!(fresh_wrapped("ab\tcd", DEFAULT_MAX_ROW_BYTES, 8), vec!["ab\t", "cd"]);
+        assert_eq!(fresh_wrapped("Ana\0\u{7}x", DEFAULT_MAX_ROW_BYTES, 8), vec!["Ana\0", "\u{7}x"]);
+        // Rows end after their last space when they can; a long word breaks anywhere.
+        assert_eq!(fresh_wrapped("34 55 89 144", DEFAULT_MAX_ROW_BYTES, 7), vec!["34 55 ", "89 144"]);
+        assert_eq!(fresh_wrapped("abc defghijk", DEFAULT_MAX_ROW_BYTES, 4), vec!["abc ", "defg", "hijk"]);
+        assert_eq!(fresh_wrapped("abcd efg", DEFAULT_MAX_ROW_BYTES, 4), vec!["abcd ", "efg"]);
+        // A character wider than the row still makes progress.
+        assert_eq!(fresh_wrapped("\t\tx", DEFAULT_MAX_ROW_BYTES, 4), vec!["\t", "\t", "x"]);
+        assert_eq!(control_token('\u{1b}').as_deref(), Some("ESC"));
+        assert_eq!(control_token('\u{2}').as_deref(), Some("0x02"));
+        assert_eq!(control_token('é'), None);
+        assert_eq!(control_token('\t'), None);
+    }
+
+    #[test]
+    fn changing_the_wrap_width_rebuilds_once() {
+        let text = "x".repeat(100) + "\nshort\n";
+        let mut idx = LineIndex::default();
+        idx.update(&text);
+        assert_eq!(idx.row_count(), 3, "no wrap by default (the Keyboard panel's rows)");
+        assert_eq!(idx.wrap_columns(), None);
+        let rebuilds = idx.rebuilds();
+        idx.set_wrap_columns(Some(30));
+        idx.update(&text);
+        assert_eq!(idx.rebuilds(), rebuilds + 1);
+        assert_eq!(rows(&idx, &text), fresh_wrapped(&text, DEFAULT_MAX_ROW_BYTES, 30));
+        assert_eq!(idx.row_count(), 6);
+        // The same width again costs nothing; appending stays incremental.
+        idx.set_wrap_columns(Some(30));
+        let more = text.clone() + &"y".repeat(45);
+        idx.update(&more);
+        assert_eq!(idx.rebuilds(), rebuilds + 1);
+        assert_eq!(rows(&idx, &more), fresh_wrapped(&more, DEFAULT_MAX_ROW_BYTES, 30));
+        // Back to no wrap.
+        idx.set_wrap_columns(None);
+        idx.update(&more);
+        assert_eq!(rows(&idx, &more), fresh(&more, DEFAULT_MAX_ROW_BYTES));
+    }
+
+    #[test]
+    fn random_edits_match_a_fresh_wrapped_index() {
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        for (max, cols) in [(16, 5), (40, 9), (2000, 13)] {
+            let mut idx = LineIndex::new(max);
+            idx.set_wrap_columns(Some(cols));
+            let mut whole = String::new();
+            let mut dropped = 0usize;
+            for step in 0..2_000 {
+                match rng.next(10) {
+                    0..=4 => {
+                        for _ in 0..rng.next(40) {
+                            whole.push(match rng.next(14) {
+                                0 => '\n',
+                                1 => 'é',
+                                2 => '\t',
+                                3 => '\0',
+                                n => char::from(b'a' + n as u8),
+                            });
+                        }
+                    }
+                    5 | 6 => {
+                        let keep = whole.len() - dropped;
+                        let mut cut = dropped + rng.next(keep + 1);
+                        while !whole.is_char_boundary(cut) {
+                            cut += 1;
+                        }
+                        whole.truncate(cut);
+                    }
+                    7 | 8 => {
+                        let keep = whole.len() - dropped;
+                        let mut d = dropped + rng.next(keep / 2 + 1);
+                        while !whole.is_char_boundary(d) {
+                            d += 1;
+                        }
+                        dropped = d;
+                    }
+                    _ => {
+                        whole.clear();
+                        dropped = 0;
+                    }
+                }
+                let text = &whole[dropped..];
+                idx.update_at(text, dropped);
+                assert_eq!(rows(&idx, text), fresh_wrapped(text, max, cols), "step {step}, max {max}, cols {cols}");
+            }
+        }
     }
 }

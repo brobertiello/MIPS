@@ -1,76 +1,114 @@
-//! Program console: everything the program prints (syscalls 1–4, 11, 34–36,
-//! writes to stdout/stderr) plus an input line for the read syscalls.
+//! Program console (RB §9): everything the program prints (syscalls 1–4, 11,
+//! 34–36, writes to stdout/stderr) plus an input bar for the read syscalls.
 //!
-//! Output can be huge (a runaway loop printing for minutes), so it is split
-//! into display rows once ([`lines::LineIndex`], updated incrementally: an
-//! append, a step back or dropped old output costs about one row of work) and
-//! only the visible rows are drawn. The console keeps only its newest output
-//! (`Console::dropped_bytes` counts what it let go); the view says how much
-//! is not shown.
-//!
-//! Input: Enter sends the line; pasting several lines (or **Load input…**
-//! with a text file) queues every line, in order, one per read.
+//! * The tab bar carries ● LIVE while the program runs and the actions
+//!   Load input…, ⟳ {file}, Copy, Save… and Clear ([`ConsolePanel::tab_bar_accessory`]);
+//!   when the bar has no room they form a row at the top of the panel.
+//! * Output can be huge (a runaway loop printing for minutes), so it is split
+//!   into display rows once ([`lines::LineIndex`], updated incrementally and
+//!   soft-wrapped at the panel width) and only the visible rows are drawn
+//!   ([`output`]: control characters as tokens, five or more identical rows
+//!   folded). The console keeps only its newest output; a strip above says
+//!   how many lines it let go. Output sits at the bottom of the area, above
+//!   a footer that says how the program ended.
+//! * The input bar (36 px) shows what the program waits for and how a typed
+//!   line will be taken ([`input::bar_state`]). Enter sends the line; a paste
+//!   of several lines while a read waits puts the first line in the field and
+//!   holds the rest, sent with it on Enter (Esc drops them); **Load input…**
+//!   queues the lines of a text file.
 
 pub mod input;
 pub mod lines;
 pub mod output;
 
-use super::reference::widgets::{copy_button, empty_state};
-use super::{Action, LogKind, PanelCtx};
+#[cfg(test)]
+mod shots;
+#[cfg(test)]
+mod tests;
+
+use super::{Action, LogKind, PanelCtx, TabBadge};
 use crate::files;
-use crate::panels::TabBadge;
 use crate::run_loop::group_thousands;
-use crate::theme::{Palette, palette};
-use eframe::egui::{self, Key, RichText, TextStyle, TextWrapMode, Ui};
-use input::InputMode;
+use crate::run_state::STUCK_REPEATS;
+use crate::status_bar::NoteKind;
+use crate::theme::{Palette, ThemeId, palette};
+use crate::wb::button::small_button;
+use crate::wb::focus;
+use crate::wb::input::{FieldState, field_look};
+use crate::wb::menu::menu_frame;
+use crate::wb::metrics::{metrics, text_w};
+use crate::wb::table::dashed_rule;
+use crate::wb::text::{self, TypeRole, Weight};
+use eframe::egui::text::{CCursor, CCursorRange, TextWrapping};
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, CursorIcon, Key, Layout, Margin, Popup, Rect, Response, RichText, Sense,
+    Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
+};
+use input::{BarFill, BarInputs, BarState, InputError, InputMode, NoteClick, NoteTone, ProgramState};
 use lines::LineIndex;
 use mips_core::io::Console;
-use mips_core::{Halt, Status};
+use mips_core::isa::{Op, decode};
+use mips_core::{Halt, Machine, Status};
+use output::{Folds, Item, RowStyle};
 use std::path::{Path, PathBuf};
 
 /// Largest input file "Load input…" accepts.
 const MAX_INPUT_FILE: u64 = 4 * 1024 * 1024;
 
-/// Characters of buffered input shown under the output.
+/// Characters of queued input the note's popover shows.
 const BUFFERED_SHOWN: usize = 200;
-
-/// How long a toolbar notice (saved, loaded, ...) stays visible, in seconds.
-const NOTICE_SECS: f64 = 8.0;
 
 /// How much output the console keeps (DESIGN: `io::Console` retains 4 MiB).
 const CONSOLE_KEEPS: &str = "4 MiB";
 
-/// Logical offset of the first byte `console.text()` holds: the bytes of
-/// older output the console no longer keeps.
-fn dropped(console: &Console) -> usize {
-    console.dropped_bytes()
-}
+/// Identical rows at the end of the output from which a program stuck in an
+/// exception loop gets the "Same output" footer (RB §9.2).
+const STUCK_OUTPUT_ROWS: usize = 100;
 
-/// A short message in the toolbar.
-#[derive(Clone, Debug)]
-struct Notice {
-    text: String,
-    error: bool,
-    until: f64,
+/// The badge in the tab bar while the program runs.
+pub const LIVE: &str = "● LIVE";
+/// Placeholder with no program loaded.
+pub const EMPTY_IDLE: &str = "Program output appears here when you run.";
+/// Placeholder when the loaded program has not run yet.
+pub const EMPTY_FRESH: &str = "Nothing printed yet — the program hasn\u{2019}t run since Reset.";
+/// Placeholder when the program ran but printed nothing.
+pub const EMPTY_RAN: &str = "The program hasn\u{2019}t printed anything yet.";
+/// Placeholder when everything that was printed was dropped.
+pub const EMPTY_DROPPED: &str = "(no newer output)";
+/// The trimmed strip's link.
+pub const SAVE_OUTPUT: &str = "Save output…";
+
+/// Colour of the footer line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FooterTone {
+    Ok,
+    Warn,
+    Error,
 }
 
 /// The console tab.
 pub struct ConsolePanel {
     /// Display rows of `machine.console`.
     lines: LineIndex,
+    /// Runs of identical rows in `lines`.
+    folds: Folds,
     /// Text being typed in the input line.
     input: String,
-    /// Why the last submission was rejected (shown under the input line).
-    error: Option<String>,
+    /// Why the last submission was rejected (the error state of the bar).
+    error: Option<InputError>,
+    /// Pasted lines held for later reads, sent after the field's line on Enter.
+    queue: Vec<String>,
     /// Whether a console read was pending last frame (to focus the input once).
     was_waiting: bool,
     /// The file last queued with "Load input…" (offered again after a reset).
     input_file: Option<PathBuf>,
-    notice: Option<Notice>,
-    /// The buffered-input line (its start, made visible, and the number of
-    /// lines), with the buffer length and instruction count it was made for:
-    /// a loaded file can hold megabytes, too much to copy every frame.
+    /// The program's buffered input (its start, made visible, and the number
+    /// of lines), with the buffer length and instruction count it was made
+    /// for: a loaded file can hold megabytes, too much to copy every frame.
     buffered: Option<((usize, u64), String, usize)>,
+    /// Where the tab body was drawn last (for the shots).
+    #[cfg(test)]
+    pub shown: Option<Rect>,
 }
 
 impl Default for ConsolePanel {
@@ -84,12 +122,15 @@ impl ConsolePanel {
     pub fn new() -> Self {
         Self {
             lines: LineIndex::default(),
+            folds: Folds::default(),
             input: String::new(),
             error: None,
+            queue: Vec::new(),
             was_waiting: false,
             input_file: None,
-            notice: None,
             buffered: None,
+            #[cfg(test)]
+            shown: None,
         }
     }
 
@@ -99,110 +140,111 @@ impl ConsolePanel {
         egui::Id::new("console_input_line")
     }
 
-    /// Draw the toolbar, the output and the input bar.
+    /// Draw the (fallback) action row, the trimmed strip, the output and the input bar.
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut PanelCtx) {
-        let pal = palette(ui);
-        let console = &cx.machine.console;
-        self.lines.update_at(console.text(), dropped(console));
-
-        self.toolbar(ui, cx, &pal);
-
+        #[cfg(test)]
+        {
+            self.shown = Some(ui.max_rect());
+        }
+        let p = palette(ui);
+        let s = metrics(ui).s;
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        if cx.chrome.accessory_hidden {
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0 * s), Sense::hover());
+            let mut row = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(rect.shrink2(vec2(8.0 * s, 0.0)))
+                    .layout(Layout::right_to_left(Align::Center)),
+            );
+            self.tab_bar_accessory(&mut row, cx);
+            dashed_rule(ui.painter(), rect.bottom() - 0.5, rect.x_range(), p.dashed);
+        }
+        if cx.machine.console.dropped_bytes() > 0 {
+            self.trimmed_strip(ui, cx, &p);
+        }
+        let state = self.bar_state(cx);
+        let fill = match state.fill {
+            BarFill::Waiting => p.hi_bg,
+            BarFill::Error => p.error_bg,
+            BarFill::Panel => p.panel,
+            BarFill::Disabled => p.raised,
+        };
         egui::Panel::bottom("console_input_bar")
-            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 4)))
-            .show(ui, |ui| self.input_bar(ui, cx, &pal));
-
-        egui::CentralPanel::no_frame().show(ui, |ui| self.output(ui, cx, &pal));
+            .exact_size(36.0 * s)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(fill).inner_margin(Margin::symmetric((12.0 * s) as i8, 0)))
+            .show(ui, |ui| self.input_bar(ui, cx, &p, &state));
+        egui::CentralPanel::no_frame().show(ui, |ui| self.output(ui, cx, &p));
     }
 
-    fn set_notice(&mut self, ui: &Ui, text: impl Into<String>, error: bool) {
-        let until = ui.input(|i| i.time) + NOTICE_SECS;
-        self.notice = Some(Notice { text: text.into(), error, until });
-    }
+    // ------------------------------------------------------------ tab bar
 
-    fn toolbar(&mut self, ui: &mut Ui, cx: &mut PanelCtx, pal: &Palette) {
-        ui.horizontal_wrapped(|ui| {
-            // `Console::is_empty` is logical (nothing printed at all); the text
-            // shown can be empty while old output was dropped.
-            let shown = !cx.machine.console.text().is_empty();
-            let empty = cx.machine.console.is_empty();
-            ui.add_enabled_ui(shown, |ui| {
-                copy_button(ui, cx.machine.console.text(), "Copy all console output to the clipboard");
-                if ui
-                    .small_button("Save…")
-                    .on_hover_text("Save the console output to a text file (for example to hand in a run).")
-                    .clicked()
-                    && let Some(path) = save_dialog(cx)
-                {
-                    self.save_output(ui, cx, &path);
-                }
-            });
-            ui.add_enabled_ui(!empty, |ui| {
-                if ui
-                    .small_button("Clear")
-                    .on_hover_text("Erase the console output. The program is not affected.")
-                    .clicked()
-                {
-                    cx.machine.console.clear();
-                }
-            });
-            ui.separator();
-            let accepting = cx.machine.status != Status::Idle && !cx.machine.is_halted();
-            ui.add_enabled_ui(accepting, |ui| {
-                let load = ui
-                    .small_button("Load input…")
-                    .on_hover_text(
-                        "Queue the lines of a text file as console input: each line answers one read \
-                         (read_int, read_string, ...), in order.",
-                    )
-                    .on_disabled_hover_text("Assemble a program (F3) first; its reads then take the file's lines.");
-                if load.clicked()
-                    && let Some(path) = open_dialog(cx)
-                {
-                    self.load_input(ui, cx, &path);
-                }
-                if let Some(path) = self.input_file.clone() {
-                    let name = files::display_name(&path);
-                    if ui
-                        .small_button(format!("⟳ {name}"))
-                        .on_hover_text(format!(
-                            "Queue {name} again, for example after a reset (F12) cleared the buffered input."
-                        ))
-                        .clicked()
-                    {
-                        self.load_input(ui, cx, &path);
-                    }
-                }
-            });
-            ui.separator();
-            let rows = if shown { self.lines.row_count() } else { 0 };
-            let bytes = cx.machine.console.len() as u64;
-            ui.label(
-                RichText::new(format!("{} lines · {} bytes", group_thousands(rows as u64), group_thousands(bytes)))
-                    .small()
-                    .color(pal.muted),
-            )
-            .on_hover_text("Size of the program's output so far");
-            let now = ui.input(|i| i.time);
-            if let Some(n) = &self.notice {
-                if now < n.until {
-                    ui.label(RichText::new(&n.text).small().color(if n.error { pal.error } else { pal.success }));
-                    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((n.until - now).max(0.05)));
-                } else {
-                    self.notice = None;
-                }
+    /// The actions, right-aligned in a right-to-left `ui`, and ● LIVE at the
+    /// left of the room they leave while the program runs (RB §2.3).
+    fn actions(&mut self, ui: &mut Ui, cx: &mut PanelCtx) {
+        ui.spacing_mut().item_spacing.x = 6.0 * metrics(ui).s;
+        // `Console::is_empty` is logical (nothing printed at all); the text
+        // shown can be empty while old output was dropped.
+        let shown = !cx.machine.console.text().is_empty();
+        let empty = cx.machine.console.is_empty();
+        if small_button(ui, "Clear", !empty)
+            .on_hover_text("Erase the console output. The program is not affected.")
+            .clicked()
+        {
+            cx.machine.console.clear();
+        }
+        let save = small_button(ui, "Save…", shown);
+        let save = size_tip(
+            save,
+            &cx.machine.console,
+            "Save the console output to a text file (for example to hand in a run).",
+        );
+        if save.clicked()
+            && let Some(path) = save_dialog(cx)
+        {
+            self.save_output(cx, &path);
+        }
+        let copy = small_button(ui, "Copy", shown);
+        let copy = size_tip(copy, &cx.machine.console, "Copy all console output to the clipboard.");
+        if copy.clicked() {
+            ui.ctx().copy_text(cx.machine.console.text().to_string());
+            let size = size_label(&cx.machine.console);
+            cx.note(NoteKind::Info, format!("Copied the console output ({size})"));
+        }
+        let accepting = cx.machine.status != Status::Idle && !cx.machine.is_halted();
+        if let Some(path) = self.input_file.clone() {
+            let name = files::display_name(&path);
+            if small_button(ui, &format!("⟳ {name}"), accepting)
+                .on_hover_text(format!(
+                    "Queue {name} again, for example after a reset (F12) cleared the buffered input."
+                ))
+                .clicked()
+            {
+                self.load_input(cx, &path);
             }
-        });
-        ui.separator();
+        }
+        let load = small_button(ui, "Load input…", accepting)
+            .on_hover_text(
+                "Queue the lines of a text file as console input: each line answers one read \
+                 (read_int, read_string, ...), in order.",
+            )
+            .on_disabled_hover_text("Assemble a program (F3) first; its reads then take the file's lines.");
+        if load.clicked()
+            && let Some(path) = open_dialog(cx)
+        {
+            self.load_input(cx, &path);
+        }
     }
 
     /// Write the console text to `path` and report the result.
-    fn save_output(&mut self, ui: &Ui, cx: &mut PanelCtx, path: &Path) {
+    fn save_output(&mut self, cx: &mut PanelCtx, path: &Path) {
         let console = &cx.machine.console;
         let name = files::display_name(path);
         match write_output(path, console.text()) {
             Ok(()) => {
                 let mut msg = format!("Console output saved to {name}.");
-                let gone = dropped(console);
+                let gone = console.dropped_bytes();
                 if gone > 0 {
                     msg.push_str(&format!(
                         " The first {} bytes were no longer kept (the console keeps the newest {CONSOLE_KEEPS}).",
@@ -210,28 +252,28 @@ impl ConsolePanel {
                     ));
                 }
                 cx.log.push(LogKind::Success, format!("{msg} ({})", path.display()));
-                self.set_notice(ui, msg, false);
+                cx.note(NoteKind::Success, msg);
             }
             Err(e) => {
                 let msg = format!("Could not save {name}: {}", files::describe_io_error(&e));
                 cx.log.push(LogKind::Error, msg.clone());
-                self.set_notice(ui, msg, true);
+                cx.note(NoteKind::Error, msg);
             }
         }
     }
 
     /// Read `path` and queue its lines as input.
-    fn load_input(&mut self, ui: &Ui, cx: &mut PanelCtx, path: &Path) {
+    fn load_input(&mut self, cx: &mut PanelCtx, path: &Path) {
         let name = files::display_name(path);
         if cx.machine.pending_request().is_some_and(|r| !r.is_console()) {
-            self.set_notice(ui, "The program is waiting for an answer in its dialog window; answer it first.", true);
+            cx.note(NoteKind::Error, "The program is waiting for an answer in its dialog window; answer it first.");
             return;
         }
         match read_input_file(path) {
             Ok(file) => {
                 let mode = InputMode::from_request(cx.machine.pending_request());
                 if file.text.is_empty() {
-                    self.set_notice(ui, format!("{name} is empty: nothing was queued."), true);
+                    cx.note(NoteKind::Error, format!("{name} is empty: nothing was queued."));
                     return;
                 }
                 match block_submission(mode, &file.text) {
@@ -255,215 +297,565 @@ impl ConsolePanel {
                             ));
                         }
                         cx.log.push(LogKind::Info, msg.clone());
-                        self.set_notice(ui, msg, false);
+                        cx.note(NoteKind::Info, msg);
                     }
                     Err(e) => {
-                        self.error = Some(format!("The first line of {name}: {e}"));
+                        self.error = Some(InputError { long: format!("The first line of {name}: {}", e.long), ..e });
                     }
                 }
             }
             Err(msg) => {
                 let msg = format!("Could not load {name}: {msg}");
                 cx.log.push(LogKind::Error, msg.clone());
-                self.set_notice(ui, msg, true);
+                cx.note(NoteKind::Error, msg);
             }
         }
     }
 
-    /// The scrolling output area.
-    fn output(&mut self, ui: &mut Ui, cx: &PanelCtx, pal: &Palette) {
-        let console = &cx.machine.console;
-        let gone = dropped(console);
-        if gone > 0 {
-            ui.label(
-                RichText::new(format!(
-                    "⋯ {} earlier bytes not shown (the console keeps the newest {CONSOLE_KEEPS} of output)",
-                    group_thousands(gone as u64)
-                ))
-                .small()
-                .color(pal.muted),
-            )
-            .on_hover_text(
-                "A program that prints without end would otherwise use up all memory. \
-                 Stepping back still restores the output that is shown.",
-            );
-        }
-        let text = console.text();
-        if text.is_empty() {
-            let msg = match cx.machine.status {
-                Status::Idle => "Program output appears here. Assemble (F3) and run (F5) a program.",
-                _ if gone > 0 => "(no newer output)",
-                _ => "Program output appears here (nothing printed yet).",
-            };
-            empty_state(ui, msg);
-            return;
-        }
-        let row_height = ui.text_style_height(&TextStyle::Monospace);
-        ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::both().id_salt("console_output").auto_shrink([false, false]).stick_to_bottom(true).show_rows(
-            ui,
-            row_height,
-            self.lines.row_count(),
-            |ui, range| {
-                for i in range {
-                    let row = lines::display_row(self.lines.row(text, i));
-                    if row.is_empty() {
-                        ui.allocate_exact_size(egui::vec2(1.0, row_height), egui::Sense::hover());
-                    } else {
-                        ui.add(egui::Label::new(RichText::new(row).monospace()).wrap_mode(TextWrapMode::Extend));
-                    }
-                }
-            },
+    // ------------------------------------------------------------ output
+
+    /// `⋯ 48,210 earlier lines trimmed (keeping the newest 4 MiB) · Save output… saves the rest` (D39).
+    fn trimmed_strip(&mut self, ui: &mut Ui, cx: &mut PanelCtx, p: &Palette) {
+        let s = metrics(ui).s;
+        let n = cx.machine.console.dropped_lines();
+        let lead = format!(
+            "⋯ {} earlier line{} trimmed (keeping the newest {CONSOLE_KEEPS}) · ",
+            group_thousands(n),
+            if n == 1 { "" } else { "s" }
         );
+        let mut save = false;
+        let frame = egui::Frame::NONE.fill(p.raised).inner_margin(Margin::symmetric((12.0 * s) as i8, (2.0 * s) as i8));
+        frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                text::label_with_glyphs(ui, TypeRole::Caption, &lead, p.muted).on_hover_text(
+                    "A program that prints without end would otherwise use up all memory. \
+                     Stepping back still restores the output that is shown.",
+                );
+                save = caption_link(ui, SAVE_OUTPUT, p)
+                    .on_hover_text("Save the output the console still keeps to a text file")
+                    .clicked();
+                text::label_with_glyphs(ui, TypeRole::Caption, " saves the rest", p.muted);
+            });
+        });
+        if save && let Some(path) = save_dialog(cx) {
+            self.save_output(cx, &path);
+        }
     }
 
-    /// Input line, buffered-input line, validation message and halt footer.
-    fn input_bar(&mut self, ui: &mut Ui, cx: &mut PanelCtx, pal: &Palette) {
-        ui.separator();
-        let loaded = cx.machine.status != Status::Idle;
-        let halted = cx.machine.is_halted();
-        let enabled = loaded && !halted;
+    /// The output rows (bottom-aligned, wrapped, folded) and the footer line.
+    fn output(&mut self, ui: &mut Ui, cx: &mut PanelCtx, p: &Palette) {
+        let s = metrics(ui).s;
+        let style = RowStyle::new(ui, s);
+        let area = ui.available_rect_before_wrap();
+        ui.allocate_rect(area, Sense::hover());
+        let inner = Rect::from_min_max(area.min + vec2(12.0, 6.0) * s, area.max - vec2(12.0, 6.0) * s);
+        let bar_w = ui.spacing().scroll.allocated_width();
+        self.lines.set_wrap_columns(Some(style.columns(inner.width() - bar_w)));
+        let console = &cx.machine.console;
+        let text = console.text();
+        self.lines.update_at(text, console.dropped_bytes());
+        self.folds.update(&self.lines, text);
+
+        let footer = self.footer(cx);
+        let footer_font = text::font_weighted(ui, TypeRole::Ui, Weight::SemiBold);
+        let footer_h = footer.as_ref().map_or(0.0, |_| 7.0 * s + ui.fonts_mut(|f| f.row_height(&footer_font)));
+        let text_rect = Rect::from_min_max(inner.min, pos2(inner.max.x, (inner.max.y - footer_h).max(inner.min.y)));
+        if let Some((line, tone)) = &footer {
+            let color = match tone {
+                FooterTone::Ok => p.ok,
+                FooterTone::Warn => p.warn,
+                FooterTone::Error => p.error,
+            };
+            let rule_y = text_rect.bottom() + 4.0 * s;
+            dashed_rule(ui.painter(), rule_y + 0.5, inner.x_range(), p.border);
+            let format = text::format_with(footer_font.clone(), TypeRole::Ui, Color32::PLACEHOLDER);
+            let laid = text::layout_glyphs(
+                ui.ctx(),
+                &[(line.as_str(), format)],
+                TextWrapping::truncate_at_width(inner.width()),
+            );
+            let at = pos2(inner.left(), rule_y + 3.0 * s);
+            laid.paint(ui.painter(), at, color);
+            let rect = Rect::from_min_size(at, laid.size());
+            ui.interact(rect, ui.id().with("console_footer"), Sense::hover()).on_hover_text(line.as_str());
+        }
+
+        let machine = &*cx.machine;
+        let text = machine.console.text();
+        if text.is_empty() {
+            let msg = match machine.status {
+                Status::Idle => EMPTY_IDLE,
+                _ if machine.console.dropped_bytes() > 0 => EMPTY_DROPPED,
+                _ if machine.stats.instructions == 0 => EMPTY_FRESH,
+                _ => EMPTY_RAN,
+            };
+            let format = text::format_with(style.font.clone(), TypeRole::Console, Color32::PLACEHOLDER);
+            let laid =
+                text::layout_glyphs(ui.ctx(), &[(msg, format)], TextWrapping::truncate_at_width(text_rect.width()));
+            let row = Rect::from_min_max(pos2(text_rect.left(), text_rect.bottom() - style.row_h), text_rect.max);
+            laid.paint(ui.painter(), pos2(row.left(), row.center().y - laid.size().y / 2.0), p.disabled);
+            return;
+        }
+
+        let caret = executing(cx);
+        let rows = self.lines.row_count();
+        let last_empty = rows > 1 && self.lines.row(text, rows - 1).is_empty();
+        let shown_rows = if last_empty && !caret { rows - 1 } else { rows };
+        let map = self.folds.display(shown_rows);
+        let n = map.count();
+        let content_h = n as f32 * style.row_h;
+        let mut body = ui.new_child(UiBuilder::new().max_rect(text_rect).layout(Layout::top_down(Align::Min)));
+        body.spacing_mut().item_spacing = Vec2::ZERO;
+        if content_h < text_rect.height() {
+            body.add_space(text_rect.height() - content_h);
+        }
+        let lines = &self.lines;
+        let mut expand = None;
+        egui::ScrollArea::vertical()
+            .id_salt("console_output")
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .show_rows(&mut body, style.row_h, n, |ui, range| {
+                for d in range {
+                    match map.item(d) {
+                        Item::Row(i) => {
+                            let size = vec2(ui.available_width(), style.row_h);
+                            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                            if ui.is_rect_visible(rect) {
+                                let painter = ui.painter();
+                                let x = output::paint_row(ui, painter, rect, lines.row(text, i), &style, p, p.ink);
+                                if caret && i == rows - 1 {
+                                    output::paint_caret(painter, rect, x, &style, p.ink);
+                                }
+                            }
+                        }
+                        Item::Fold { start, more } => {
+                            let size = vec2(ui.available_width(), style.row_h);
+                            let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+                            let format = text::format_with(style.font.clone(), TypeRole::Console, Color32::PLACEHOLDER);
+                            let fold = output::fold_text(more);
+                            let laid = text::layout_glyphs(ui.ctx(), &[(&fold, format)], TextWrapping::no_max_width());
+                            let color = if resp.hovered() { p.accent } else { p.muted };
+                            laid.paint(ui.painter(), pos2(rect.left(), rect.center().y - laid.size().y / 2.0), color);
+                            let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Show every line");
+                            if resp.clicked() {
+                                expand = Some(start);
+                            }
+                        }
+                    }
+                }
+            });
+        if let Some(start) = expand {
+            self.folds.expand(start);
+        }
+    }
+
+    /// The footer line under the output (RB §9.2): how the program ended, a
+    /// handler stuck printing the same line, or a silent division by zero.
+    fn footer(&self, cx: &PanelCtx) -> Option<(String, FooterTone)> {
+        if let Status::Halted(halt) = &cx.machine.status {
+            let (icon, tone) = match halt {
+                Halt::Exited { code: 0 } | Halt::DroppedOff { .. } => ("✔", FooterTone::Ok),
+                Halt::Exited { .. } => ("⚠", FooterTone::Warn),
+                Halt::Error(_) => ("✖", FooterTone::Error),
+            };
+            return Some((format!("{icon} {halt}"), tone));
+        }
+        let tail = self.folds.tail_run();
+        if let Some(e) = cx.run_view.last_exception.filter(|e| e.handled && e.repeats >= STUCK_REPEATS)
+            && tail >= STUCK_OUTPUT_ROWS
+        {
+            let what = decode(cx.machine.mem.peek_u32(e.pc)).map_or("instruction", |i| i.op.mnemonic());
+            let line = format!(
+                "⚠ Same output {}× — the handler keeps returning to the faulting {what}",
+                group_thousands(tail as u64)
+            );
+            return Some((line, FooterTone::Warn));
+        }
+        div_footer(cx.machine).map(|line| (line, FooterTone::Warn))
+    }
+
+    // ------------------------------------------------------------ input bar
+
+    /// Lines in the program's input buffer (cached, see `buffered`).
+    fn buffered_lines(&mut self, machine: &Machine) -> usize {
+        if machine.input.is_empty() {
+            self.buffered = None;
+            return 0;
+        }
+        let key = (machine.input.len(), machine.stats.instructions);
+        if self.buffered.as_ref().is_none_or(|(k, _, _)| *k != key) {
+            let pending = machine.input.pending();
+            let shown = input::visible_input(&truncate_chars(&pending, BUFFERED_SHOWN));
+            let lines = pending.matches('\n').count() + usize::from(!pending.ends_with('\n'));
+            self.buffered = Some((key, shown, lines));
+        }
+        self.buffered.as_ref().map_or(0, |(_, _, n)| *n)
+    }
+
+    /// How the bar looks this frame.
+    fn bar_state(&mut self, cx: &PanelCtx) -> BarState {
+        let machine = &*cx.machine;
+        let program = match &machine.status {
+            Status::Idle => ProgramState::NotLoaded,
+            Status::Halted(Halt::Error(_)) => ProgramState::Stopped,
+            Status::Halted(_) => ProgramState::Finished,
+            _ => ProgramState::Live,
+        };
+        if program != ProgramState::Live {
+            self.input.clear();
+            self.queue.clear();
+            self.error = None;
+        }
+        let pending = machine.pending_request();
+        let queued_lines = self.buffered_lines(machine);
+        let running = cx.run.running;
+        input::bar_state(&BarInputs {
+            program,
+            mode: InputMode::from_request(pending),
+            dialog: pending.is_some_and(|r| !r.is_console()),
+            typed: &self.input,
+            error: self.error.as_ref(),
+            queue: &self.queue,
+            queued_lines,
+            sleep_left: cx.run_view.sleep_left,
+            goal: cx.run_view.goal.as_ref().filter(|_| running),
+        })
+    }
+
+    /// Label, field and note (RB §9.1, §9.4), and what typing, pasting,
+    /// Enter and Esc do.
+    fn input_bar(&mut self, ui: &mut Ui, cx: &mut PanelCtx, p: &Palette, st: &BarState) {
+        let s = metrics(ui).s;
+        let full = ui.max_rect().expand2(vec2(12.0 * s, 0.0));
+        dashed_rule(ui.painter(), full.top() + 0.5, full.x_range(), p.dashed);
+        let enabled = st.field != FieldState::Disabled;
         let pending = cx.machine.pending_request().cloned();
         let mode = InputMode::from_request(pending.as_ref());
         let waiting = enabled && mode.is_waiting();
-
-        if !cx.machine.input.is_empty() {
-            let key = (cx.machine.input.len(), cx.machine.stats.instructions);
-            if self.buffered.as_ref().is_none_or(|(k, _, _)| *k != key) {
-                let pending = cx.machine.input.pending();
-                let shown = input::visible_input(&truncate_chars(&pending, BUFFERED_SHOWN));
-                self.buffered = Some((key, shown, pending.matches('\n').count()));
-            }
-            let (_, shown, lines) = self.buffered.clone().unwrap_or_default();
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Buffered input:").small().color(pal.muted));
-                let tip = format!(
-                    "Typed ahead (or pasted / loaded) but not yet read by the program: {lines} line{}. \
-                     Enter is shown as a return arrow.",
-                    if lines == 1 { "" } else { "s" }
-                );
-                ui.label(RichText::new(shown).monospace()).on_hover_text(tip);
-                if ui.small_button("Discard").on_hover_text("Throw away the buffered input").clicked() {
-                    cx.machine.input.clear();
-                }
-            });
-        } else {
-            self.buffered = None;
-        }
-
-        let prompt = pending.as_ref().filter(|r| r.is_console()).map(|r| r.prompt());
         let input_id = Self::input_id();
+        let before = (self.error.clone(), self.queue.len());
         let mut submit: Option<String> = None;
-        // A paste of several lines queues them all (a single-line edit would
-        // turn the line breaks into spaces).
+
+        // A paste of several lines (a single-line edit would turn the line
+        // breaks into spaces).
         if enabled
             && ui.memory(|m| m.has_focus(input_id))
             && let Some(pasted) = take_multiline_paste(ui)
         {
-            let cursor = egui::TextEdit::load_state(ui.ctx(), input_id)
-                .and_then(|s| s.cursor.char_range())
-                .map(|r| r.primary.index.0);
-            let block = insert_at_char(&self.input, cursor, &pasted);
-            match block_submission(mode, &block) {
-                Ok(sub) => {
-                    submit = Some(sub.text);
-                    self.input.clear();
-                }
-                Err(e) => self.error = Some(format!("The first pasted line: {e}")),
-            }
+            submit = self.paste(ui, mode, &pasted);
         }
-        ui.horizontal(|ui| {
-            match (&prompt, waiting) {
-                (Some(p), true) => {
-                    ui.label(RichText::new(format!("▶ {p}:")).color(pal.info).strong())
-                        .on_hover_text("The program is paused in a read syscall until you answer.");
-                }
-                _ => {
-                    ui.label(RichText::new("Input:").color(pal.muted));
-                }
-            }
-            let hint = if !loaded {
-                "Assemble a program (F3) to enable input".to_string()
-            } else if halted {
-                "The program has finished".to_string()
-            } else if mode == InputMode::Char {
-                "Press a key: it is sent immediately (Enter sends a newline)".to_string()
-            } else if waiting {
-                format!("{}, then press Enter", prompt.as_deref().unwrap_or("Type a line"))
-            } else {
-                "Type ahead for the next read, then press Enter".to_string()
+
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0 * s;
+            // The label.
+            let label_color = match st.fill {
+                BarFill::Waiting => p.hi_ink,
+                BarFill::Error => p.error,
+                BarFill::Panel => p.muted,
+                BarFill::Disabled => p.disabled,
             };
-            if !enabled {
-                // Say why in readable text (a disabled field's hint is drawn very faintly).
-                ui.label(RichText::new(hint).color(pal.muted));
-                return;
-            }
-            let send_width = 48.0;
-            let edit = egui::TextEdit::singleline(&mut self.input)
-                .id(input_id)
-                .hint_text(hint)
-                .font(TextStyle::Monospace)
-                .desired_width((ui.available_width() - send_width).max(60.0));
-            let resp = ui.add_enabled(enabled, edit).on_hover_text(
-                "Enter sends the line. Pasting several lines sends each of them, in order, \
-                 one per read; Load input… does the same with a file.",
-            );
+            let font = text::font_weighted(ui, TypeRole::CodeHint, Weight::SemiBold);
+            let format = text::format_with(font, TypeRole::CodeHint, Color32::PLACEHOLDER);
+            let laid = text::layout_glyphs(ui.ctx(), &[(st.label, format)], TextWrapping::no_max_width());
+            let (rect, label) = ui.allocate_exact_size(laid.size(), Sense::hover());
+            laid.paint(ui.painter(), rect.min, label_color);
+            match pending.as_ref().filter(|r| r.is_console()) {
+                Some(r) => label.on_hover_text(format!(
+                    "{}. The program is paused in a read syscall until you answer.",
+                    r.prompt()
+                )),
+                None => label.on_hover_text("Text sent from here waits for the program's next read syscall."),
+            };
+
+            // The note is measured first: the field takes the rest.
+            let note = (!st.note.is_empty()).then(|| {
+                let max = text_w(ui, 330.0, false);
+                text::glyph_text(
+                    ui,
+                    TypeRole::SmallButton,
+                    &st.note,
+                    Color32::PLACEHOLDER,
+                    TextWrapping::truncate_at_width(max),
+                )
+            });
+            let note_w = note.as_ref().map_or(0.0, |n| n.size().x + 8.0 * s);
+            let field_w = (ui.available_width() - note_w).max(40.0 * s);
+            let resp = self.field(ui, p, st, field_w);
             if resp.changed() {
                 self.error = None;
             }
             if waiting && !self.was_waiting {
                 resp.request_focus();
             }
-            let entered = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            let send = ui
-                .add_enabled(enabled, egui::Button::new("Send"))
-                .on_hover_text("Send the line to the program (same as pressing Enter)")
-                .clicked();
+            let lost = resp.lost_focus();
+            let entered = lost && ui.input(|i| i.key_pressed(Key::Enter));
+            let escaped = lost && ui.input(|i| i.key_pressed(Key::Escape));
+            if escaped && !self.queue.is_empty() {
+                // Esc drops the held lines and keeps the field (and its focus).
+                self.queue.clear();
+                resp.request_focus();
+            }
             if submit.is_some() {
                 resp.request_focus();
             } else if enabled && mode == InputMode::Char && !self.input.is_empty() {
                 // read_char takes one key: send it as soon as it is typed.
                 let c = self.input.remove(0);
                 submit = Some(c.to_string());
-            } else if enabled && (entered || send) {
+            } else if enabled && entered {
                 if mode == InputMode::Char {
                     submit = Some("\n".to_string());
                 } else {
                     match input::validate(mode, &self.input) {
-                        Ok(()) => submit = Some(std::mem::take(&mut self.input)),
+                        Ok(()) => {
+                            let line = std::mem::take(&mut self.input);
+                            let queued = std::mem::take(&mut self.queue);
+                            submit =
+                                Some(if queued.is_empty() { line } else { format!("{line}\n{}", queued.join("\n")) });
+                        }
                         Err(e) => self.error = Some(e),
                     }
                 }
                 resp.request_focus();
             }
+
+            if let Some(laid) = note {
+                let color = match st.tone {
+                    NoteTone::Waiting => p.hi_ink,
+                    // Phosphor inverts highlights: text on hi_bg is hi_ink.
+                    NoteTone::Warn if p.id == ThemeId::Phosphor && st.fill == BarFill::Waiting => p.hi_ink,
+                    NoteTone::Warn => p.warn,
+                    NoteTone::Error => p.error,
+                    NoteTone::Muted => p.muted,
+                    NoteTone::Faint => p.faint,
+                };
+                let clickable = st.click != NoteClick::None;
+                let sense = if clickable { Sense::click() } else { Sense::hover() };
+                let (rect, resp) = ui.allocate_exact_size(laid.size(), sense);
+                laid.paint(ui.painter(), rect.min, color);
+                if clickable && resp.hovered() {
+                    let y = rect.bottom() - 1.0;
+                    ui.painter().hline(rect.x_range(), y, Stroke::new(1.0, color));
+                }
+                let tip = st.tip.clone().or_else(|| laid.galley.elided.then(|| st.note.clone()));
+                let resp = match tip {
+                    Some(tip) => resp.on_hover_text(tip),
+                    None => resp,
+                };
+                if clickable {
+                    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                    Popup::menu(&resp).frame(menu_frame(p)).show(|ui| self.queue_popup(ui, cx, st.click));
+                }
+            }
         });
         self.was_waiting = waiting;
         if !waiting {
             self.error = None;
+            self.queue.clear();
         }
         if let Some(text) = submit {
             self.error = None;
             cx.act(Action::SubmitInput(text));
         }
-
-        if let Some(err) = &self.error {
-            ui.label(RichText::new(format!("⚠ {err}")).color(pal.error));
-        } else if let (InputMode::Str { max_len }, true) = (mode, waiting)
-            && let Some(hint) = input::string_length_hint(&self.input, max_len)
-        {
-            ui.label(RichText::new(hint).small().color(pal.warning));
-        }
-
-        if let Status::Halted(halt) = &cx.machine.status {
-            let (icon, color) = match halt {
-                Halt::Exited { code: 0 } | Halt::DroppedOff { .. } => ("✔", pal.success),
-                Halt::Exited { .. } => ("⚠", pal.warning),
-                Halt::Error(_) => ("✖", pal.error),
-            };
-            ui.label(RichText::new(format!("{icon} {halt}")).color(color))
-                .on_hover_text("Reset (F12) to run the program again, or step back (F8) to see what led here.");
+        if (self.error.clone(), self.queue.len()) != before {
+            ui.ctx().request_repaint();
         }
     }
+
+    /// The input field: a frameless `TextEdit` with the fixed
+    /// [`ConsolePanel::input_id`] in a box painted for its state.
+    fn field(&mut self, ui: &mut Ui, p: &Palette, st: &BarState, width: f32) -> Response {
+        let s = metrics(ui).s;
+        let (rect, _) = ui.allocate_exact_size(vec2(width, 24.0 * s), Sense::hover());
+        let disabled = st.field == FieldState::Disabled;
+        let (fill, _, color) = field_look(st.field, p);
+        let radius = CornerRadius::same(p.btn_radius);
+        ui.painter().rect_filled(rect, radius, fill);
+        let font = text::font(ui, TypeRole::Input);
+        let row = ui.fonts_mut(|f| f.row_height(&font));
+        let inner = Rect::from_center_size(rect.center(), vec2((width - 16.0 * s).max(1.0), row));
+        let hint = RichText::new(st.hint).font(font.clone()).color(if disabled { p.disabled } else { p.faint });
+        let edit = egui::TextEdit::singleline(&mut self.input)
+            .id(Self::input_id())
+            .font(font)
+            .text_color(color)
+            .hint_text(hint)
+            .frame(egui::Frame::NONE)
+            .margin(Margin::ZERO)
+            .desired_width(inner.width())
+            .interactive(!disabled);
+        let resp = ui.place(inner, edit).on_hover_text(if disabled {
+            "Input is possible while a program is loaded and has not finished."
+        } else {
+            "Enter sends the line. Pasting several lines while a read waits puts the first one here and \
+             sends the others after it, one per read; Load input… does the same with a file."
+        });
+        let shown = if st.field == FieldState::Normal && resp.has_focus() { FieldState::Focus } else { st.field };
+        let (_, border, _) = field_look(shown, p);
+        ui.painter().rect_stroke(rect, radius, border, StrokeKind::Inside);
+        if resp.has_focus() {
+            focus::ring_part(ui, &resp, rect);
+        }
+        resp
+    }
+
+    /// A paste of several lines. While a line read waits, the first line
+    /// goes into the field (checked at once) and the others are held for
+    /// later reads; otherwise (type-ahead, `read_char`) the block is sent at
+    /// once. Returns the text to send now.
+    fn paste(&mut self, ui: &Ui, mode: InputMode, pasted: &str) -> Option<String> {
+        let input_id = Self::input_id();
+        let cursor = egui::TextEdit::load_state(ui.ctx(), input_id)
+            .and_then(|s| s.cursor.char_range())
+            .map(|r| r.primary.index.0);
+        let block = insert_at_char(&self.input, cursor, pasted);
+        if mode.is_waiting() && mode != InputMode::Char {
+            let normalised = block.replace("\r\n", "\n").replace('\r', "\n");
+            let body = normalised.strip_suffix('\n').unwrap_or(&normalised);
+            let mut lines = body.split('\n').map(str::to_string);
+            let first = lines.next().unwrap_or_default();
+            let rest: Vec<String> = lines.collect();
+            self.error = input::validate(mode, &first)
+                .err()
+                .map(|e| InputError { long: format!("The first pasted line: {}", e.long), ..e });
+            self.input = first;
+            self.queue.splice(0..0, rest);
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), input_id) {
+                let end = CCursor::new(self.input.chars().count());
+                state.cursor.set_char_range(Some(CCursorRange::one(end)));
+                state.store(ui.ctx(), input_id);
+            }
+            return None;
+        }
+        match block_submission(mode, &block) {
+            Ok(sub) => {
+                self.input.clear();
+                Some(sub.text)
+            }
+            Err(e) => {
+                self.error = Some(InputError { long: format!("The first pasted line: {}", e.long), ..e });
+                None
+            }
+        }
+    }
+
+    /// The note's popover: the queued text and "Discard queued input".
+    fn queue_popup(&mut self, ui: &mut Ui, cx: &mut PanelCtx, which: NoteClick) {
+        let p = palette(ui);
+        ui.set_max_width(text_w(ui, 360.0, false));
+        let (title, shown) = match which {
+            NoteClick::PasteQueue => {
+                let n = self.queue.len();
+                let joined = self.queue.join("\n");
+                (
+                    format!("{} pasted line{} held for later reads", n, if n == 1 { "" } else { "s" }),
+                    input::visible_input(&truncate_chars(&joined, BUFFERED_SHOWN)),
+                )
+            }
+            _ => {
+                let lines = self.buffered.as_ref().map_or(0, |(_, _, n)| *n);
+                let shown = self.buffered.as_ref().map(|(_, t, _)| t.clone()).unwrap_or_default();
+                (
+                    format!(
+                        "Typed ahead, not read yet: {} line{}",
+                        group_thousands(lines as u64),
+                        if lines == 1 { "" } else { "s" }
+                    ),
+                    shown,
+                )
+            }
+        };
+        ui.label(text::rich(ui, TypeRole::Ui, title).color(p.ink));
+        ui.add_space(4.0);
+        ui.scope(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            text::label_with_glyphs(ui, TypeRole::MonoSmall, &shown, p.body);
+        });
+        ui.add_space(6.0);
+        if small_button(ui, "Discard queued input", true).clicked() {
+            match which {
+                NoteClick::PasteQueue => self.queue.clear(),
+                _ => cx.machine.input.clear(),
+            }
+            ui.close();
+        }
+    }
+}
+
+/// The program is executing: the run loop is on and no read, dialog or
+/// sleep (syscall 32) holds it (● LIVE and the block caret; board
+/// WbRunSleeping shows neither).
+fn executing(cx: &PanelCtx) -> bool {
+    cx.run.running && cx.machine.pending_request().is_none() && cx.run_view.sleep_left.is_none()
+}
+
+/// `1,204 lines · 18,233 bytes of output`.
+fn size_label(console: &Console) -> String {
+    let text = console.text();
+    let lines = console.dropped_lines()
+        + text.matches('\n').count() as u64
+        + u64::from(!text.is_empty() && !text.ends_with('\n'));
+    format!(
+        "{} line{} · {} bytes of output",
+        group_thousands(lines),
+        if lines == 1 { "" } else { "s" },
+        group_thousands(console.len() as u64)
+    )
+}
+
+/// `what`, then the output's size, as the tooltip of an action (computed only while hovered).
+fn size_tip(resp: Response, console: &Console, what: &str) -> Response {
+    resp.on_hover_ui(|ui| {
+        ui.label(what);
+        ui.label(size_label(console));
+    })
+}
+
+/// A link in the Caption role (`accent`, underlined on hover).
+fn caption_link(ui: &mut Ui, label: &str, p: &Palette) -> Response {
+    let laid = text::glyph_text(ui, TypeRole::Caption, label, Color32::PLACEHOLDER, TextWrapping::no_max_width());
+    let (rect, resp) = ui.allocate_exact_size(laid.size(), Sense::click());
+    laid.paint(ui.painter(), rect.min, p.accent);
+    if resp.hovered() {
+        ui.painter().hline(rect.x_range(), rect.bottom() - 2.0, Stroke::new(1.0, p.accent));
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// The badge after the tabs while the program runs.
+fn live_badge(ui: &mut Ui) -> Response {
+    let p = palette(ui);
+    let s = metrics(ui).s;
+    let font = text::font_weighted(ui, TypeRole::Micro, Weight::SemiBold);
+    let format = text::format_with(font, TypeRole::Micro, Color32::PLACEHOLDER);
+    let laid = text::layout_glyphs(ui.ctx(), &[(LIVE, format)], TextWrapping::no_max_width());
+    let size = laid.size() + vec2(16.0, 2.0) * s;
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect_filled(rect, 0.0, p.ok);
+        laid.paint(ui.painter(), rect.center() - laid.size() / 2.0, p.on_accent);
+    }
+    resp.on_hover_text("The program is running: its output appears as it is printed.")
+}
+
+/// The silent division by zero, once an `mflo` / `mfhi` read the unchanged
+/// register: `⚠ line 25 divided by 0 — no exception, HI/LO unchanged, so mflo returned the old 6`.
+fn div_footer(machine: &Machine) -> Option<String> {
+    let div_pc = machine.last_div_by_zero()?;
+    // The newest record of that division, then the first move from HI/LO after it.
+    let newest = machine.trace.iter().rposition(|r| r.pc == div_pc);
+    let start = newest.map_or(machine.trace.iter().len(), |i| i + 1);
+    let read = machine.trace.iter().skip(start).find(|r| matches!(r.op, Some(Op::Mflo | Op::Mfhi)))?;
+    let mv = decode(read.word)?;
+    let old = if mv.op == Op::Mflo { machine.cpu.lo } else { machine.cpu.hi } as i32;
+    let at = machine
+        .program
+        .as_deref()
+        .and_then(|prog| prog.text_at(div_pc))
+        .map_or_else(|| format!("0x{div_pc:08x}"), |e| format!("line {}", group_thousands(e.loc.line.into())));
+    Some(format!("⚠ {at} divided by 0 — no exception, HI/LO unchanged, so {} returned the old {old}", mv.op.mnemonic()))
 }
 
 /// Remove a pasted text that contains a line break from this frame's input
@@ -508,7 +900,7 @@ struct BlockSubmission {
 /// not add an empty line. When the program is waiting for a number, the first
 /// line must be one (the later lines are read by later syscalls, whatever they
 /// are, so they are not checked).
-fn block_submission(mode: InputMode, block: &str) -> Result<BlockSubmission, String> {
+fn block_submission(mode: InputMode, block: &str) -> Result<BlockSubmission, InputError> {
     let normalised = block.replace("\r\n", "\n").replace('\r', "\n");
     let body = normalised.strip_suffix('\n').unwrap_or(&normalised);
     let first = body.split('\n').next().unwrap_or("");
@@ -582,17 +974,27 @@ fn open_dialog(cx: &PanelCtx) -> Option<PathBuf> {
     dialog.pick_file()
 }
 
-/// Dock hooks (PLAN §3 C18): defaults until the owning package fills them.
+/// Dock hooks (PLAN §3 C18).
 impl ConsolePanel {
-    /// The tab's badge (title suffix and mark).
+    /// The tab's badge (title suffix and mark): none for the console.
     pub fn badge(&self, cx: &PanelCtx) -> Option<TabBadge> {
         let _ = cx;
         None
     }
 
-    /// Items drawn in the tab bar to the right of the tabs.
+    /// Load input…, ⟳ {file}, Copy, Save… and Clear, right-aligned, and
+    /// ● LIVE after the tabs while the program runs (RB §2.3). `ui` lays out
+    /// right to left.
     pub fn tab_bar_accessory(&mut self, ui: &mut Ui, cx: &mut PanelCtx) {
-        let _ = (ui, cx);
+        self.actions(ui, cx);
+        if executing(cx) {
+            let rest = ui.available_rect_before_wrap();
+            if rest.width() > 0.0 {
+                ui.scope_builder(UiBuilder::new().max_rect(rest).layout(Layout::left_to_right(Align::Center)), |ui| {
+                    live_badge(ui)
+                });
+            }
+        }
     }
 }
 
@@ -655,356 +1057,4 @@ fn last_line(text: &str) -> String {
     let tail: String = tail.into_iter().collect();
     let shown = lines::display_row(&tail).into_owned();
     if cut { format!("…{shown}") } else { shown }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::panels::reference::test_support::{Harness, key, text};
-    use mips_core::{IoRequest, RuntimeError};
-
-    fn draw(p: &mut ConsolePanel) -> impl FnMut(&mut Ui, &mut PanelCtx) + '_ {
-        move |ui, cx| p.ui(ui, cx)
-    }
-
-    fn paste(s: &str) -> egui::Event {
-        egui::Event::Paste(s.to_string())
-    }
-
-    /// Focus the input line, as a click would.
-    fn focus(h: &mut Harness, p: &mut ConsolePanel) {
-        h.frame(Vec::new(), |ui, cx| {
-            ui.memory_mut(|m| m.request_focus(ConsolePanel::input_id()));
-            p.ui(ui, cx);
-        });
-    }
-
-    #[test]
-    fn renders_empty_huge_and_cleared_output() {
-        let mut h = Harness::new();
-        let mut p = ConsolePanel::new();
-        h.frames(2, draw(&mut p));
-        for i in 0..20_000 {
-            h.machine.console.print(&format!("line {i}\tvalue\n"));
-        }
-        h.machine.console.print(&"x".repeat(50_000));
-        h.frames(2, draw(&mut p));
-        assert!(p.lines.row_count() > 20_000);
-        h.machine.console.clear();
-        h.frames(1, draw(&mut p));
-        assert_eq!(p.lines.row_count(), 1);
-    }
-
-    #[test]
-    fn stepping_back_over_output_does_not_rescan_it() {
-        let mut h = Harness::new();
-        h.machine.status = Status::Ready;
-        let mut p = ConsolePanel::new();
-        for i in 0..100_000 {
-            h.machine.console.print(&format!("output line {i}\n"));
-        }
-        h.frames(1, draw(&mut p));
-        let (rebuilds, scanned) = (p.lines.rebuilds(), p.lines.scanned());
-        // What step-back does to the console: shorten it to an earlier length.
-        for _ in 0..50 {
-            let len = h.machine.console.len();
-            let cut = h.machine.console.text()[..len - 1].rfind('\n').map_or(0, |i| i + 1);
-            h.machine.console.truncate(cut);
-            h.frames(1, draw(&mut p));
-        }
-        assert_eq!(p.lines.rebuilds(), rebuilds);
-        assert!(p.lines.scanned() - scanned < 5_000, "{} bytes scanned", p.lines.scanned() - scanned);
-        assert_eq!(p.lines.row_count(), 100_000 - 50 + 1);
-    }
-
-    #[test]
-    fn invalid_integers_are_rejected_and_valid_ones_submitted() {
-        let mut h = Harness::new();
-        let mut p = ConsolePanel::new();
-        h.machine.status = Status::WaitingForInput(IoRequest::ReadInt);
-        // The input is focused when the read becomes pending.
-        h.frames(2, draw(&mut p));
-        h.frame(vec![text("4x")], draw(&mut p));
-        h.frame(vec![key(Key::Enter)], draw(&mut p));
-        assert!(p.error.as_deref().is_some_and(|e| e.contains("not an integer")), "{:?}", p.error);
-        assert!(h.actions.is_empty());
-        // Still focused: fix the typo and submit.
-        h.frame(vec![key(Key::Backspace)], draw(&mut p));
-        h.frame(vec![text("2")], draw(&mut p));
-        h.frame(vec![key(Key::Enter)], draw(&mut p));
-        assert_eq!(h.actions, vec![Action::SubmitInput("42".into())]);
-        assert!(p.error.is_none());
-        assert!(p.input.is_empty());
-    }
-
-    #[test]
-    fn read_char_sends_each_key_immediately() {
-        let mut h = Harness::new();
-        let mut p = ConsolePanel::new();
-        h.machine.status = Status::WaitingForInput(IoRequest::ReadChar);
-        h.frames(2, draw(&mut p));
-        h.frame(vec![text("ab")], draw(&mut p));
-        assert_eq!(h.actions, vec![Action::SubmitInput("a".into())]);
-        assert_eq!(p.input, "b");
-        // Enter on an empty line sends a newline character.
-        p.input.clear();
-        h.actions.clear();
-        h.frame(vec![key(Key::Enter)], draw(&mut p));
-        assert_eq!(h.actions, vec![Action::SubmitInput("\n".into())]);
-    }
-
-    #[test]
-    fn buffered_input_is_shown_and_refreshed() {
-        let mut h = Harness::new();
-        let mut p = ConsolePanel::new();
-        h.machine.status = Status::Ready;
-        h.machine.input.push("5\n");
-        h.frames(1, draw(&mut p));
-        assert!(h.painted().contains("5↵"), "{}", h.painted());
-        // Discarded, then other input of the same length.
-        h.machine.input.clear();
-        h.frames(1, draw(&mut p));
-        h.machine.input.push("7\n");
-        h.frames(1, draw(&mut p));
-        assert!(h.painted().contains("7↵") && !h.painted().contains("5↵"), "{}", h.painted());
-        // A long buffer shows only its start.
-        h.machine.input.push(&"x\n".repeat(10_000));
-        h.frames(1, draw(&mut p));
-        assert!(h.painted().contains('…'), "{}", h.painted());
-    }
-
-    #[test]
-    fn type_ahead_while_running_is_not_validated() {
-        let mut h = Harness::new();
-        let mut p = ConsolePanel::new();
-        h.machine.status = Status::Ready;
-        h.machine.input.push("12\n");
-        h.frames(1, draw(&mut p));
-        p.input = "hello".into();
-        focus(&mut h, &mut p);
-        h.frame(vec![key(Key::Enter)], draw(&mut p));
-        assert_eq!(h.actions, vec![Action::SubmitInput("hello".into())]);
-    }
-
-    #[test]
-    fn pasting_several_lines_queues_each_of_them() {
-        let mut h = Harness::new();
-        let mut p = ConsolePanel::new();
-        h.machine.status = Status::WaitingForInput(IoRequest::ReadInt);
-        h.frames(2, draw(&mut p));
-        // Windows line ends; the trailing line break adds no empty line.
-        h.frame(vec![paste("5\r\n3\r\n")], draw(&mut p));
-        assert_eq!(h.actions, vec![Action::SubmitInput("5\n3".into())]);
-        assert!(p.input.is_empty() && p.error.is_none());
-        // Fed through the shell's rule, the buffer holds one line per read.
-        let submitted = match &h.actions[0] {
-            Action::SubmitInput(t) => t.clone(),
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(files::input_for_request(Some(&IoRequest::ReadInt), &submitted), "5\n3\n");
-
-        // What was already typed joins the first pasted line.
-        h.actions.clear();
-        h.frame(vec![text("1")], draw(&mut p));
-        h.frame(vec![paste("2\n7")], draw(&mut p));
-        assert_eq!(h.actions, vec![Action::SubmitInput("12\n7".into())]);
-
-        // An invalid first line is refused as a whole.
-        h.actions.clear();
-        h.frame(vec![paste("abc\n4\n")], draw(&mut p));
-        assert!(h.actions.is_empty());
-        assert!(p.error.as_deref().is_some_and(|e| e.starts_with("The first pasted line") && e.contains("integer")));
-        // A single-line paste is ordinary typing.
-        h.frame(vec![paste("8")], draw(&mut p));
-        assert!(h.actions.is_empty());
-        assert_eq!(p.input, "8");
-    }
-
-    #[test]
-    fn pasting_while_read_char_waits_queues_the_characters_and_newlines() {
-        let mut h = Harness::new();
-        let mut p = ConsolePanel::new();
-        h.machine.status = Status::WaitingForInput(IoRequest::ReadChar);
-        h.frames(2, draw(&mut p));
-        h.frame(vec![paste("ab\ncd")], draw(&mut p));
-        assert_eq!(h.actions, vec![Action::SubmitInput("ab\ncd\n".into())]);
-        assert_eq!(files::input_for_request(Some(&IoRequest::ReadChar), "ab\ncd\n"), "ab\ncd\n");
-    }
-
-    #[test]
-    fn block_submissions() {
-        let ok = |mode, s: &str| block_submission(mode, s).unwrap();
-        assert_eq!(ok(InputMode::TypeAhead, "a\nb"), BlockSubmission { text: "a\nb".into(), lines: 2 });
-        assert_eq!(
-            ok(InputMode::Str { max_len: 10 }, "a\r\n\r\nb\r"),
-            BlockSubmission { text: "a\n\nb".into(), lines: 3 }
-        );
-        assert_eq!(ok(InputMode::Char, "x\n"), BlockSubmission { text: "x\n".into(), lines: 1 });
-        assert_eq!(
-            ok(InputMode::Float, "1.5\nnot checked"),
-            BlockSubmission { text: "1.5\nnot checked".into(), lines: 2 }
-        );
-        assert!(block_submission(InputMode::Double, "x\n1").unwrap_err().contains("not a number"));
-        assert_eq!(insert_at_char("aé|b", Some(2), "X"), "aéX|b");
-        assert_eq!(insert_at_char("ab", None, "X"), "abX");
-        assert_eq!(insert_at_char("ab", Some(9), "X"), "abX");
-        assert_eq!(truncate_chars("abcdef", 3), "abc…");
-        assert_eq!(truncate_chars("ab", 3), "ab");
-    }
-
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("mips-gui-console-{tag}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn loading_an_input_file_queues_its_lines() {
-        let dir = temp_dir("load");
-        let path = dir.join("input.txt");
-        std::fs::write(&path, b"\xEF\xBB\xBF7\r\n35\r\nAda Lovelace\r\n").unwrap();
-        let mut h = Harness::new();
-        let mut p = ConsolePanel::new();
-        h.machine.status = Status::WaitingForInput(IoRequest::ReadInt);
-        h.frames(1, draw(&mut p));
-        h.frame(Vec::new(), |ui, cx| p.load_input(ui, cx, &path));
-        assert_eq!(h.actions, vec![Action::SubmitInput("7\n35\nAda Lovelace".into())]);
-        assert!(h.log.entries.last().unwrap().text.contains("Queued 3 lines of input from input.txt"));
-        assert_eq!(p.input_file.as_deref(), Some(path.as_path()));
-        // The reload button is offered.
-        h.frames(1, draw(&mut p));
-        assert!(h.painted().contains("⟳ input.txt"), "{}", h.painted());
-
-        // A first line that does not answer the waiting read is refused.
-        std::fs::write(&path, "seven\n").unwrap();
-        h.actions.clear();
-        h.frame(Vec::new(), |ui, cx| p.load_input(ui, cx, &path));
-        assert!(h.actions.is_empty());
-        assert!(p.error.as_deref().unwrap().contains("first line of input.txt"));
-
-        // Characters a program cannot read as bytes are counted.
-        std::fs::write(&path, "€uro\n").unwrap();
-        h.machine.status = Status::Ready;
-        h.frame(Vec::new(), |ui, cx| p.load_input(ui, cx, &path));
-        assert!(h.log.entries.last().unwrap().text.contains("1 character outside Latin-1"));
-
-        // Not while a dialog (syscalls 50-59) waits for its answer.
-        h.actions.clear();
-        h.machine.status = Status::WaitingForInput(IoRequest::InputInt { message: "Age?".into() });
-        h.frame(Vec::new(), |ui, cx| p.load_input(ui, cx, &path));
-        assert!(h.actions.is_empty());
-        assert!(p.notice.as_ref().unwrap().text.contains("dialog window"));
-        h.machine.status = Status::Ready;
-
-        // Missing files are reported.
-        h.frame(Vec::new(), |ui, cx| p.load_input(ui, cx, &dir.join("missing.txt")));
-        assert!(h.log.entries.last().unwrap().text.contains("does not exist"));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn saving_writes_the_output() {
-        let dir = temp_dir("save");
-        let path = dir.join("hello_output.txt");
-        let mut h = Harness::new();
-        let mut p = ConsolePanel::new();
-        h.machine.console.print("Hello, world!\nüber 42\n");
-        h.frame(Vec::new(), |ui, cx| p.save_output(ui, cx, &path));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Hello, world!\nüber 42\n");
-        assert_eq!(h.log.entries.last().unwrap().kind, LogKind::Success);
-        h.frames(1, draw(&mut p));
-        assert!(h.painted().contains("Console output saved to hello_output.txt."), "{}", h.painted());
-        // A folder that does not exist.
-        h.frame(Vec::new(), |ui, cx| p.save_output(ui, cx, &dir.join("no").join("x.txt")));
-        assert_eq!(h.log.entries.last().unwrap().kind, LogKind::Error);
-        assert_eq!(output_file_name("hello.asm"), "hello_output.txt");
-        assert_eq!(output_file_name(""), "program_output.txt");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn halted_programs_show_the_halt_status() {
-        let mut h = Harness::new();
-        let mut p = ConsolePanel::new();
-        for halt in [
-            Halt::Exited { code: 0 },
-            Halt::Exited { code: 3 },
-            Halt::DroppedOff { pc: 0x0040_0010 },
-            Halt::Error(RuntimeError { pc: 0x0040_0000, cause: None, bad_addr: None, message: "boom".into() }),
-        ] {
-            h.machine.status = Status::Halted(halt);
-            h.frames(1, draw(&mut p));
-        }
-        // Typing (or pasting) is impossible once halted.
-        h.frame(vec![text("x"), key(Key::Enter), paste("1\n2\n")], draw(&mut p));
-        assert!(h.actions.is_empty());
-    }
-}
-
-/// The drawer summary (RB §9.7).
-#[cfg(test)]
-mod summary_tests {
-    use super::*;
-    use crate::panels::testing::TestCtx;
-    use mips_core::{IoRequest, RuntimeError};
-
-    fn summary(t: &mut TestCtx) -> ConsoleSummary {
-        ConsolePanel::new().summary(&t.cx())
-    }
-
-    #[test]
-    fn reports_the_last_line_and_what_input_waits_for() {
-        let mut t = TestCtx::new();
-        assert_eq!(
-            summary(&mut t),
-            ConsoleSummary { last_line: String::new(), input_note: "no program loaded".into(), waiting: false }
-        );
-        t.machine.status = Status::Ready;
-        t.machine.console.print("Factorial\nEnter n (0–12): 2\n\n");
-        let s = summary(&mut t);
-        assert_eq!(
-            (s.last_line.as_str(), s.input_note.as_str(), s.waiting),
-            ("Enter n (0–12): 2", "nothing waiting", false)
-        );
-        t.machine.console.print("Enter n (0–12): ");
-        t.machine.status = Status::WaitingForInput(IoRequest::ReadInt);
-        let s = summary(&mut t);
-        assert_eq!(
-            (s.last_line.as_str(), s.input_note.as_str(), s.waiting),
-            ("Enter n (0–12): ", "read_int waiting", true)
-        );
-        t.machine.status = Status::WaitingForInput(IoRequest::ReadString { max_len: 8 });
-        assert_eq!(summary(&mut t).input_note, "read_string waiting");
-        // A dialog is answered in its own window, not in the console.
-        t.machine.status = Status::WaitingForInput(IoRequest::Confirm { message: "Go on?".into() });
-        let s = summary(&mut t);
-        assert_eq!((s.input_note.as_str(), s.waiting), ("answer the dialog window first", false));
-        t.machine.status = Status::Ready;
-        t.machine.input.push("42\n");
-        assert_eq!(summary(&mut t).input_note, "input queued for the next read");
-        t.machine.status = Status::Halted(Halt::Exited { code: 0 });
-        assert_eq!(summary(&mut t).input_note, "program finished");
-        let error = RuntimeError { pc: 0, cause: None, bad_addr: None, message: "x".into() };
-        t.machine.status = Status::Halted(Halt::Error(error));
-        assert_eq!(summary(&mut t).input_note, "program stopped");
-    }
-
-    #[test]
-    fn a_long_last_line_keeps_its_end() {
-        assert_eq!(last_line("a\tb"), format!("a{}b", " ".repeat(lines::TAB_WIDTH - 1)));
-        assert_eq!(last_line("one\r\ntwo\r\n"), "two");
-        let long = format!("start{}end", "x".repeat(1_000));
-        let shown = last_line(&long);
-        assert_eq!(shown.chars().count(), SUMMARY_CHARS);
-        assert!(shown.starts_with('…') && shown.ends_with("xxend"), "{shown}");
-    }
-
-    #[test]
-    fn summary_glyphs_are_drawable() {
-        let ctx = egui::Context::default();
-        crate::panels::testing::install(&ctx);
-        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
-        let missing = crate::wb::text::missing_glyphs(&ctx, &egui::FontFamily::Monospace, "…");
-        assert!(missing.iter().all(|&ch| crate::wb::icons::glyph_icon(ch).is_some()), "{missing:?}");
-    }
 }
