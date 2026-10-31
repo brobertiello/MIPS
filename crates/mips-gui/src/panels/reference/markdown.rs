@@ -2,13 +2,22 @@
 //!
 //! Supported (what `docs::Topic::body` promises, plus a few forgiving
 //! extras): `#`/`##`/`###` headings, blank-line separated paragraphs, `- `
-//! (and `* `, `+ `, `1. `) list items with indentation, fenced code blocks
-//! (with Copy), `inline code`, **bold** and `---` rules. Anything else is
-//! shown as plain text.
+//! (and `* `, `+ `, `1. `) list items with indentation, fenced code blocks,
+//! pipe tables (a header row, a `| --- |` separator and body rows, D53),
+//! `inline code`, **bold** and `---` rules. Anything else is shown as plain
+//! text.
+//!
+//! [`render`] draws a body as the Reference window's page does (WN §11):
+//! paragraphs and lists in the BodyLarge role in `body`, `##` headings in H2,
+//! code blocks on the `screen` token, tables with a bold header row and a
+//! 1 px `cell_border` rule above each row, cells that hold only code in mono.
 
-use super::widgets::code_block;
-use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{self, RichText, TextStyle, TextWrapMode, Ui};
+use super::widgets::{font_px, paint_laid, screen_code};
+use crate::theme::palette;
+use crate::wb::text::{self, GlyphText, Weight};
+use crate::wb::{TypeRole, metrics};
+use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
+use eframe::egui::{self, Color32, FontId, Rect, Sense, TextStyle, Ui, pos2, vec2};
 
 /// A block-level element.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +37,12 @@ pub enum Block {
     },
     /// A horizontal rule (`---`).
     Rule,
+    /// A pipe table: the header cells and the body rows (inline markdown,
+    /// trimmed). Rows shorter than the header are padded with empty cells.
+    Table {
+        header: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
 }
 
 /// One list item.
@@ -80,20 +95,83 @@ fn heading(line: &str) -> Option<(u8, &str)> {
     None
 }
 
+/// The cells of a table row (`| a | b |` → `["a", "b"]`); a `|` inside an
+/// inline code span does not split.
+pub fn table_cells(line: &str) -> Vec<String> {
+    let t = line.trim();
+    let t = t.strip_prefix('|').unwrap_or(t);
+    let t = t.strip_suffix('|').unwrap_or(t);
+    let mut cells = vec![String::new()];
+    let mut in_code = false;
+    for c in t.chars() {
+        if c == '|' && !in_code {
+            cells.push(String::new());
+            continue;
+        }
+        if c == '`' {
+            in_code = !in_code;
+        }
+        if let Some(cell) = cells.last_mut() {
+            cell.push(c);
+        }
+    }
+    cells.into_iter().map(|c| c.trim().to_string()).collect()
+}
+
+/// Whether `line` is a table separator row (`| --- | :---: |`).
+fn is_separator(line: &str) -> bool {
+    let cells = table_cells(line);
+    !cells.is_empty()
+        && cells.iter().all(|c| {
+            let d = c.strip_prefix(':').unwrap_or(c);
+            let d = d.strip_suffix(':').unwrap_or(d);
+            d.len() >= 3 && d.bytes().all(|b| b == b'-')
+        })
+}
+
+/// Lines that start with `|` and end a table run: a table when the second
+/// line is a separator, otherwise plain paragraph text.
+fn table_or_text(lines: &[&str]) -> Block {
+    if lines.len() >= 2 && is_separator(lines[1]) {
+        let header = table_cells(lines[0]);
+        let rows = lines[2..]
+            .iter()
+            .map(|l| {
+                let mut cells = table_cells(l);
+                cells.resize(header.len().max(cells.len()), String::new());
+                cells
+            })
+            .collect();
+        Block::Table { header, rows }
+    } else {
+        Block::Paragraph(lines.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" "))
+    }
+}
+
 /// Split markdown source into blocks.
 pub fn parse_blocks(src: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut para: Vec<&str> = Vec::new();
     let mut items: Vec<ListItem> = Vec::new();
+    let mut table: Vec<&str> = Vec::new();
     let mut code: Option<(String, String)> = None;
 
-    fn flush(blocks: &mut Vec<Block>, para: &mut Vec<&str>, items: &mut Vec<ListItem>) {
+    fn flush<'a>(
+        blocks: &mut Vec<Block>,
+        para: &mut Vec<&'a str>,
+        items: &mut Vec<ListItem>,
+        table: &mut Vec<&'a str>,
+    ) {
         if !para.is_empty() {
             blocks.push(Block::Paragraph(para.join(" ")));
             para.clear();
         }
         if !items.is_empty() {
             blocks.push(Block::List(std::mem::take(items)));
+        }
+        if !table.is_empty() {
+            blocks.push(table_or_text(table));
+            table.clear();
         }
     }
 
@@ -111,16 +189,23 @@ pub fn parse_blocks(src: &str) -> Vec<Block> {
             continue;
         }
         let trimmed = line.trim();
+        if trimmed.starts_with('|') && para.is_empty() && items.is_empty() {
+            table.push(trimmed);
+            continue;
+        }
+        if !table.is_empty() {
+            flush(&mut blocks, &mut para, &mut items, &mut table);
+        }
         if let Some(fence) = trimmed.strip_prefix("```") {
-            flush(&mut blocks, &mut para, &mut items);
+            flush(&mut blocks, &mut para, &mut items, &mut table);
             code = Some((fence.trim().to_string(), String::new()));
         } else if trimmed.is_empty() {
-            flush(&mut blocks, &mut para, &mut items);
+            flush(&mut blocks, &mut para, &mut items, &mut table);
         } else if let Some((level, text)) = heading(line) {
-            flush(&mut blocks, &mut para, &mut items);
+            flush(&mut blocks, &mut para, &mut items, &mut table);
             blocks.push(Block::Heading { level, text: text.to_string() });
         } else if trimmed.len() >= 3 && (trimmed.chars().all(|c| c == '-') || trimmed.chars().all(|c| c == '*')) {
-            flush(&mut blocks, &mut para, &mut items);
+            flush(&mut blocks, &mut para, &mut items, &mut table);
             blocks.push(Block::Rule);
         } else if let Some((indent, number, text)) = list_item(line) {
             if !para.is_empty() {
@@ -140,7 +225,7 @@ pub fn parse_blocks(src: &str) -> Vec<Block> {
         // Unterminated fence: keep what we have.
         blocks.push(Block::Code { lang, code: body.trim_end_matches('\n').to_string() });
     }
-    flush(&mut blocks, &mut para, &mut items);
+    flush(&mut blocks, &mut para, &mut items, &mut table);
     blocks
 }
 
@@ -192,7 +277,8 @@ pub fn parse_inline(text: &str) -> Vec<Span> {
     spans
 }
 
-/// Lay out inline markdown as one wrapped text job.
+/// Lay out inline markdown as one wrapped text job (egui text styles; the
+/// Bitmap panel's help uses it).
 pub fn inline_job(ui: &Ui, text: &str, style: TextStyle) -> LayoutJob {
     let body = style.resolve(ui.style());
     let mono = egui::FontId::new(body.size * 0.95, egui::FontFamily::Monospace);
@@ -215,50 +301,226 @@ pub fn plain_text(text: &str) -> String {
     parse_inline(text).into_iter().map(|s| s.text).collect()
 }
 
-/// Render markdown into the ui.
+/// How inline markdown is set: the role of its plain runs, their colour, and
+/// the colour of **bold** runs.
+#[derive(Clone, Copy, Debug)]
+pub struct InlineStyle {
+    pub role: TypeRole,
+    pub color: Color32,
+    pub strong: Color32,
+}
+
+impl InlineStyle {
+    /// Page text: BodyLarge in `body`, bold in `ink`.
+    pub fn page(ui: &Ui) -> Self {
+        let p = palette(ui);
+        Self { role: TypeRole::BodyLarge, color: p.body, strong: p.ink }
+    }
+}
+
+/// The text formats of inline markdown in `style`: plain, bold and code
+/// (Plex Mono at the role's board size, with the role's line height).
+fn inline_formats(ui: &Ui, style: InlineStyle) -> [TextFormat; 3] {
+    let spec = text::spec(style.role);
+    let plain = text::format(ui, style.role, style.color);
+    let bold = text::format_with(text::font_weighted(ui, style.role, Weight::Bold), style.role, style.strong);
+    let mono = font_px(ui, true, Weight::Regular, spec.mock_px);
+    let code = TextFormat { font_id: mono, line_height: plain.line_height, ..plain.clone() };
+    [plain, bold, code]
+}
+
+/// Inline markdown laid out in `style`, wrapped at `wrap` (painted glyphs
+/// and fallbacks handled, so it reads in every family).
+pub fn inline_text(ui: &Ui, text: &str, style: InlineStyle, wrap: TextWrapping) -> GlyphText {
+    let [plain, bold, code] = inline_formats(ui, style);
+    let spans = parse_inline(text);
+    let runs: Vec<(&str, TextFormat)> = spans
+        .iter()
+        .map(|s| {
+            let format = if s.code {
+                TextFormat { color: if s.bold { style.strong } else { style.color }, ..code.clone() }
+            } else if s.bold {
+                bold.clone()
+            } else {
+                plain.clone()
+            };
+            (s.text.as_str(), format)
+        })
+        .collect();
+    text::layout_glyphs(ui.ctx(), &runs, wrap)
+}
+
+/// A wrapped paragraph of inline markdown in `style`.
+pub fn paragraph(ui: &mut Ui, text: &str, style: InlineStyle) {
+    let laid = inline_text(ui, text, style, TextWrapping::wrap_at_width(ui.available_width().max(40.0)));
+    paint_laid(ui, &laid);
+}
+
+/// Whether a table cell is code only: inline code spans separated by
+/// commas, spaces or "and" (`$s0`-`$s7`, `$sp`), shown wholly in mono.
+pub fn code_only(cell: &str) -> bool {
+    let spans = parse_inline(cell);
+    spans.iter().any(|s| s.code)
+        && spans
+            .iter()
+            .filter(|s| !s.code)
+            .all(|s| s.text.trim().chars().all(|c| matches!(c, ',' | ';' | '/' | '-' | '\u{2013}' | ' ')))
+}
+
+/// Gap between blocks (board px).
+const BLOCK_GAP: f32 = 12.0;
+/// Height of a table row (board px; 13 px text on a 28 px line).
+const TABLE_ROW_H: f32 = 28.0;
+/// Gap between table columns (board px).
+const TABLE_GAP: f32 = 24.0;
+
+/// Render markdown into the ui as a Reference page.
 pub fn render(ui: &mut Ui, src: &str) {
-    let body_size = TextStyle::Body.resolve(ui.style()).size;
-    for block in parse_blocks(src) {
+    let s = metrics(ui).s;
+    let p = palette(ui);
+    let style = InlineStyle::page(ui);
+    let saved = ui.spacing().item_spacing;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for (n, block) in parse_blocks(src).into_iter().enumerate() {
+        if n > 0 {
+            ui.add_space(BLOCK_GAP * s);
+        }
         match block {
             Block::Heading { level, text } => {
-                let text = plain_text(&text);
-                ui.add_space(if level == 1 { 4.0 } else { 8.0 });
-                let rich = match level {
-                    1 => RichText::new(text).heading(),
-                    2 => RichText::new(text).strong().size(body_size * 1.3),
-                    _ => RichText::new(text).strong().size(body_size * 1.1),
+                let role = match level {
+                    1 => TypeRole::H1,
+                    2 => TypeRole::H2,
+                    _ => TypeRole::CardTitle,
                 };
-                ui.label(rich);
-                ui.add_space(2.0);
+                let laid = text::glyph_text(ui, role, &plain_text(&text), p.ink, text::ui_wrapping(ui));
+                paint_laid(ui, &laid);
             }
-            Block::Paragraph(text) => {
-                ui.add(egui::Label::new(inline_job(ui, &text, TextStyle::Body)).wrap_mode(TextWrapMode::Wrap));
-                ui.add_space(4.0);
-            }
-            Block::List(items) => {
-                for item in items {
-                    ui.horizontal_top(|ui| {
-                        ui.add_space(8.0 + 16.0 * item.level as f32);
-                        let marker = match item.number {
-                            Some(n) => format!("{n}."),
-                            None if item.level == 0 => "•".to_string(),
-                            None => "–".to_string(),
-                        };
-                        ui.label(marker);
-                        let job = inline_job(ui, &item.text, TextStyle::Body);
-                        ui.add(egui::Label::new(job).wrap_mode(TextWrapMode::Wrap));
-                    });
-                }
-                ui.add_space(4.0);
-            }
+            Block::Paragraph(text) => paragraph(ui, &text, style),
+            Block::List(items) => list(ui, &items, style),
             Block::Code { lang, code } => {
                 let asm = matches!(lang.to_ascii_lowercase().as_str(), "" | "asm" | "mips" | "s" | "assembly");
-                code_block(ui, &code, asm);
-                ui.add_space(4.0);
+                screen_code(ui, &code, asm);
             }
             Block::Rule => {
-                ui.separator();
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                ui.painter().hline(rect.x_range(), rect.center().y, egui::Stroke::new(1.0, p.cell_border));
             }
+            Block::Table { header, rows } => table(ui, &header, &rows),
+        }
+    }
+    ui.spacing_mut().item_spacing = saved;
+}
+
+/// Bulleted and numbered items, 6 px apart, nested by indentation.
+fn list(ui: &mut Ui, items: &[ListItem], style: InlineStyle) {
+    let s = metrics(ui).s;
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            ui.add_space(6.0 * s);
+        }
+        let marker = match item.number {
+            Some(n) => format!("{n}."),
+            None if item.level == 0 => "\u{2022}".to_string(),
+            None => "\u{2013}".to_string(),
+        };
+        let indent = (4.0 + 18.0 * f32::from(item.level)) * s;
+        let marker_w = 16.0 * s;
+        let width = (ui.available_width() - indent - marker_w).max(40.0);
+        let laid = inline_text(ui, &item.text, style, TextWrapping::wrap_at_width(width));
+        let mark = text::layout_glyphs(
+            ui.ctx(),
+            &[(&marker, text::format(ui, style.role, style.color))],
+            TextWrapping::no_max_width(),
+        );
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), laid.size().y), Sense::hover());
+        if ui.is_rect_visible(rect) {
+            mark.paint(ui.painter(), pos2(rect.left() + indent, rect.top()), style.color);
+            laid.paint(ui.painter(), pos2(rect.left() + indent + marker_w, rect.top()), style.color);
+        }
+    }
+}
+
+/// One laid-out table cell.
+struct Cell {
+    laid: GlyphText,
+}
+
+/// Lay out a cell of `width` (`None`: one line, for measuring).
+fn table_cell(ui: &Ui, cell: &str, header: bool, width: Option<f32>) -> Cell {
+    let p = palette(ui);
+    let wrap = width.map_or_else(TextWrapping::no_max_width, TextWrapping::wrap_at_width);
+    let laid = if !header && code_only(cell) {
+        let font: FontId = font_px(ui, true, Weight::Regular, 13.0);
+        let format = TextFormat { font_id: font, color: p.body, ..Default::default() };
+        text::layout_glyphs(ui.ctx(), &[(&plain_text(cell), format)], wrap)
+    } else {
+        let role = TypeRole::Body13;
+        let (color, strong) = if header { (p.ink, p.ink) } else { (p.body, p.ink) };
+        let source = if header { format!("**{}**", plain_text(cell)) } else { cell.to_string() };
+        let mut laid = inline_text(ui, &source, InlineStyle { role, color, strong }, wrap.clone());
+        if laid.size().y < 1.0 {
+            laid = text::layout_glyphs(ui.ctx(), &[(" ", text::format(ui, role, color))], wrap);
+        }
+        laid
+    };
+    Cell { laid }
+}
+
+/// Column widths for a table `width` wide: every column but the last as wide
+/// as its widest cell plus the gap (at most 40 % of the table), the last one
+/// takes the rest.
+pub fn column_widths(natural: &[f32], width: f32, gap: f32) -> Vec<f32> {
+    let n = natural.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut widths: Vec<f32> = natural.iter().map(|w| (w + gap).min(width * 0.4)).collect();
+    let used: f32 = widths[..n - 1].iter().sum();
+    widths[n - 1] = (width - used).max(natural[n - 1].min(width * 0.3)).max(40.0);
+    widths
+}
+
+/// A pipe table: a bold header row and the body rows, each row under a 1 px
+/// `cell_border` rule (WinReference), 28 px rows, cells top-aligned.
+fn table(ui: &mut Ui, header: &[String], rows: &[Vec<String>]) {
+    let p = palette(ui);
+    let s = metrics(ui).s;
+    let width = ui.available_width().max(120.0);
+    let columns = header.len().max(rows.iter().map(Vec::len).max().unwrap_or(0));
+    if columns == 0 {
+        return;
+    }
+    let cell_at = |row: &[String], c: usize| row.get(c).map_or("", String::as_str).to_string();
+    let mut natural = vec![0.0f32; columns];
+    for (r, row) in std::iter::once(header).chain(rows.iter().map(Vec::as_slice)).enumerate() {
+        for (c, w) in natural.iter_mut().enumerate() {
+            *w = w.max(table_cell(ui, &cell_at(row, c), r == 0, None).laid.size().x);
+        }
+    }
+    let widths = column_widths(&natural, width, TABLE_GAP * s);
+    let row_h = TABLE_ROW_H * s;
+    for (r, row) in std::iter::once(header).chain(rows.iter().map(Vec::as_slice)).enumerate() {
+        let cells: Vec<Cell> = (0..columns)
+            .map(|c| {
+                let room = if c + 1 == columns { widths[c] } else { widths[c] - TABLE_GAP * s };
+                table_cell(ui, &cell_at(row, c), r == 0, Some(room.max(20.0)))
+            })
+            .collect();
+        let height = cells.iter().map(|c| c.laid.size().y).fold(row_h, f32::max);
+        let (rect, _) = ui.allocate_exact_size(vec2(width, height + 1.0), Sense::hover());
+        if !ui.is_rect_visible(rect) {
+            continue;
+        }
+        let painter = ui.painter();
+        painter.hline(rect.x_range(), rect.top() + 0.5, egui::Stroke::new(1.0, p.cell_border));
+        let mut x = rect.left();
+        for (c, cell) in cells.iter().enumerate() {
+            let size = cell.laid.size();
+            // One-line cells are centred on the row; wrapped ones start at its top.
+            let y = if size.y <= row_h { rect.top() + 1.0 + (row_h - size.y) / 2.0 } else { rect.top() + 1.0 };
+            let clip = Rect::from_min_max(pos2(x, rect.top()), pos2(x + widths[c], rect.bottom()));
+            cell.laid.paint(&painter.with_clip_rect(clip.intersect(painter.clip_rect())), pos2(x, y), p.body);
+            x += widths[c];
         }
     }
 }
@@ -333,6 +595,45 @@ mod tests {
     }
 
     #[test]
+    fn pipe_tables() {
+        let src =
+            "Intro.\n\n| Registers | Kept? |\n| --- | :---: |\n| `$s0`-`$s7`, `$sp` | **yes** |\n| `a|b` |\n\nAfter.";
+        assert_eq!(
+            parse_blocks(src),
+            vec![
+                Block::Paragraph("Intro.".into()),
+                Block::Table {
+                    header: vec!["Registers".into(), "Kept?".into()],
+                    rows: vec![
+                        vec!["`$s0`-`$s7`, `$sp`".into(), "**yes**".into()],
+                        vec!["`a|b`".into(), String::new()],
+                    ],
+                },
+                Block::Paragraph("After.".into()),
+            ]
+        );
+        // A table ends at the first line that is not a row.
+        assert_eq!(
+            parse_blocks("| a | b |\n| --- | --- |\n| 1 | 2 |\nnext"),
+            vec![
+                Block::Table { header: vec!["a".into(), "b".into()], rows: vec![vec!["1".into(), "2".into()]] },
+                Block::Paragraph("next".into()),
+            ]
+        );
+        // Without a separator row the lines are text.
+        assert_eq!(parse_blocks("| a | b |\n| 1 | 2 |"), vec![Block::Paragraph("| a | b | | 1 | 2 |".into())]);
+        assert!(code_only("`$s0`-`$s7`, `$sp`, `$fp`"));
+        assert!(code_only("`$ra`"));
+        assert!(!code_only("you (the caller): `jal`"));
+        assert!(!code_only("yes"));
+        assert_eq!(column_widths(&[100.0, 50.0, 300.0], 800.0, 24.0), vec![124.0, 74.0, 602.0]);
+        // Wide columns are held to 40 % so the last one keeps room.
+        let w = column_widths(&[700.0, 400.0], 800.0, 24.0);
+        assert_eq!(w[0], 320.0);
+        assert!(w[1] >= 240.0, "{w:?}");
+    }
+
+    #[test]
     fn inline_styles() {
         assert_eq!(parse_inline("plain"), vec![span("plain", false, false)]);
         assert_eq!(
@@ -355,7 +656,8 @@ mod tests {
         let src = "# Loops\n\nA **loop** repeats code; `bne` jumps back.\n\n## Steps\n\
                    - set a counter\n  - nested detail\n1. numbered\n\n---\n\n\
                    ```asm\nloop: addi $t0, $t0, -1\n      bnez $t0, loop   # again\n```\n\n\
-                   ```text\nplain output\n```\n### Unterminated\n```\nlast";
+                   ```text\nplain output\n```\n\n| A | B |\n| --- | --- |\n| `x` | a long cell that wraps |\n\n\
+                   ### Unterminated\n```\nlast";
         let mut h = super::super::test_support::Harness::new();
         for width in [800.0, 120.0] {
             h.screen = eframe::egui::vec2(width, 600.0);
@@ -363,5 +665,6 @@ mod tests {
                 eframe::egui::ScrollArea::vertical().show(ui, |ui| render(ui, src));
             });
         }
+        assert!(h.painted().contains("a long cell"), "{}", h.painted());
     }
 }

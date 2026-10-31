@@ -211,6 +211,15 @@ When one function calls another, both use the same registers, so they need an ag
 
 In practice: keep values you need across calls in `$s` registers, use `$t` registers for quick calculations between calls, and remember that every `jal` overwrites `$ra`.
 
+## Who saves what
+
+| Registers | Kept across calls? | Who saves them |
+| --- | --- | --- |
+| `$s0`-`$s7`, `$sp`, `$fp`, `$gp` | yes | the function you called (callee), if it changes them |
+| `$t0`-`$t9` | no | you (the caller), if you still need them |
+| `$a0`-`$a3`, `$v0`-`$v1` | no | you (the caller): arguments in, results out |
+| `$ra` | no | you (the caller): every `jal` overwrites it, so a function that calls another saves it first |
+
 ## Example: both sides of the agreement
 
 ```

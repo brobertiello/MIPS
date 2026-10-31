@@ -87,6 +87,69 @@ fn sample_fields() -> Fields {
     }
 }
 
+/// The cells of a pipe-table row (`| a | b |` → `["a", "b"]`, trimmed);
+/// a `|` inside an inline code span does not split.
+fn table_cells(line: &str) -> Vec<String> {
+    let inner = line.strip_prefix('|').and_then(|l| l.strip_suffix('|')).unwrap_or(line);
+    let mut cells = vec![String::new()];
+    let mut in_code = false;
+    for c in inner.chars() {
+        if c == '|' && !in_code {
+            cells.push(String::new());
+            continue;
+        }
+        if c == '`' {
+            in_code = !in_code;
+        }
+        if let Some(cell) = cells.last_mut() {
+            cell.push(c);
+        }
+    }
+    cells.into_iter().map(|c| c.trim().to_string()).collect()
+}
+
+/// Whether a table cell is a separator (`---`, `:---`, `---:`, `:---:`).
+fn is_separator_cell(cell: &str) -> bool {
+    let dashes = cell.strip_prefix(':').unwrap_or(cell);
+    let dashes = dashes.strip_suffix(':').unwrap_or(dashes);
+    dashes.len() >= 3 && dashes.bytes().all(|b| b == b'-')
+}
+
+/// Inline formatting of one line or cell: balanced backticks; outside code
+/// spans only **bold**, no links or images.
+fn validate_inline(text: &str) -> Result<(), &'static str> {
+    if !text.matches('`').count().is_multiple_of(2) {
+        return Err("unbalanced inline code backticks");
+    }
+    let prose: String = text.split('`').step_by(2).collect::<Vec<_>>().join(" ");
+    if !prose.matches("**").count().is_multiple_of(2) {
+        return Err("unbalanced ** bold markers");
+    }
+    if prose.replace("**", "").contains('*') {
+        return Err("stray '*' (only **bold** is supported; put code in backticks)");
+    }
+    if prose.contains("](") || prose.contains("![") {
+        return Err("links and images are not supported");
+    }
+    Ok(())
+}
+
+/// The table being read: its column count and how many rows it has so far.
+struct TableRows {
+    columns: usize,
+    rows: usize,
+}
+
+/// A table that ended: it needs a header, a separator and a body row.
+fn table_complete(table: Option<&TableRows>) -> Result<(), String> {
+    match table {
+        Some(t) if t.rows < 3 => {
+            Err("a table needs a header row, a | --- | separator row and at least one body row".to_string())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Check a topic body against the lightweight markdown the reference panel renders.
 fn validate_markdown(body: &str) -> Result<(), String> {
     #[derive(PartialEq, Clone, Copy)]
@@ -97,6 +160,7 @@ fn validate_markdown(body: &str) -> Result<(), String> {
         Paragraph,
         Bullet,
         FenceClose,
+        TableRow,
     }
     if body.contains('\t') || body.contains('\r') {
         return Err("tabs and carriage returns are not allowed".into());
@@ -108,11 +172,19 @@ fn validate_markdown(body: &str) -> Result<(), String> {
     let mut code_lines = 0;
     let mut fences = 0usize;
     let mut prev = Prev::Start;
+    let mut table: Option<TableRows> = None;
     for (i, line) in body.lines().enumerate() {
         let n = i + 1;
         let err = |msg: &str| Err(format!("line {n}: {msg}: {line:?}"));
         if line.ends_with(' ') {
             return err("trailing whitespace");
+        }
+        if prev == Prev::TableRow && !line.starts_with('|') {
+            table_complete(table.as_ref()).map_err(|e| format!("line {n}: {e}"))?;
+            table = None;
+            if !line.is_empty() {
+                return err("a blank line must follow a table");
+            }
         }
         if line.starts_with("```") {
             if line != "```" {
@@ -148,6 +220,45 @@ fn validate_markdown(body: &str) -> Result<(), String> {
         if line.starts_with(' ') {
             return err("indented text outside a code block");
         }
+        if line.starts_with('|') {
+            if line.len() < 2 || !line.ends_with('|') {
+                return err("a table row must start and end with '|'");
+            }
+            let cells = table_cells(line);
+            match (prev, table.as_mut()) {
+                (Prev::Start | Prev::Blank, _) => {
+                    if cells.iter().any(String::is_empty) {
+                        return err("every header cell needs a title");
+                    }
+                    table = Some(TableRows { columns: cells.len(), rows: 1 });
+                }
+                (Prev::TableRow, Some(t)) => {
+                    if cells.len() != t.columns {
+                        return err(&format!(
+                            "ragged table: {} cells in a table of {} columns",
+                            cells.len(),
+                            t.columns
+                        ));
+                    }
+                    let separator = cells.iter().all(|c| is_separator_cell(c));
+                    if t.rows == 1 && !separator {
+                        return err("the second row of a table must be the | --- | separator");
+                    }
+                    if t.rows > 1 && separator {
+                        return err("a table has only one separator row");
+                    }
+                    t.rows += 1;
+                }
+                _ => return err("a table must follow a blank line"),
+            }
+            for cell in &cells {
+                if let Err(e) = validate_inline(cell) {
+                    return err(e);
+                }
+            }
+            prev = Prev::TableRow;
+            continue;
+        }
         let kind = if line.starts_with('#') {
             if !(line.starts_with("# ") || line.starts_with("## ")) || line.trim_start_matches('#').trim().is_empty() {
                 return err("only '# ' and '## ' headings are supported");
@@ -168,8 +279,8 @@ fn validate_markdown(body: &str) -> Result<(), String> {
             if line.starts_with("* ") || line.starts_with("+ ") {
                 return err("bullets must use '- '");
             }
-            if line.starts_with('|') || line.starts_with('>') {
-                return err("tables and block quotes are not supported");
+            if line.starts_with('>') {
+                return err("block quotes are not supported");
             }
             let digits = line.bytes().take_while(u8::is_ascii_digit).count();
             if digits > 0 && line[digits..].starts_with(". ") {
@@ -180,25 +291,15 @@ fn validate_markdown(body: &str) -> Result<(), String> {
             }
             Prev::Paragraph
         };
-        // Inline formatting: balanced backticks; outside code spans only **bold**, no links or images.
-        if !line.matches('`').count().is_multiple_of(2) {
-            return err("unbalanced inline code backticks");
-        }
-        let prose: String = line.split('`').step_by(2).collect::<Vec<_>>().join(" ");
-        if !prose.matches("**").count().is_multiple_of(2) {
-            return err("unbalanced ** bold markers");
-        }
-        if prose.replace("**", "").contains('*') {
-            return err("stray '*' (only **bold** is supported; put code in backticks)");
-        }
-        if prose.contains("](") || prose.contains("![") {
-            return err("links and images are not supported");
+        if let Err(e) = validate_inline(line) {
+            return err(e);
         }
         prev = kind;
     }
     if in_code {
         return Err("unclosed code block".into());
     }
+    table_complete(table.as_ref())?;
     if !fences.is_multiple_of(2) {
         return Err("unbalanced code fences".into());
     }
@@ -901,7 +1002,8 @@ fn markdown_validator_rejects_unsupported_syntax() {
         "Text.\n\n```\nnop\n",             // unclosed fence
         "Text.\n\n```asm\nnop\n```\n",     // language tag
         "### Too deep\n",                  // h3
-        "| a | b |\n",                     // table
+        "| a | b |\n",                     // a table row without separator and body
+        "> quoted\n",                      // block quote
         "See [this](http://x).\n",         // link
         "1. first\n",                      // numbered list
         "* item\n",                        // wrong bullet
@@ -914,6 +1016,61 @@ fn markdown_validator_rejects_unsupported_syntax() {
         "Trailing space \n",               // whitespace
     ] {
         assert!(validate_markdown(bad).is_err(), "should reject {bad:?}");
+    }
+}
+
+/// Pipe tables (D53): a header row, a `| --- |` separator and body rows,
+/// with inline code and bold in the cells; ragged or incomplete tables fail.
+#[test]
+fn markdown_validator_accepts_well_formed_tables() {
+    let good = [
+        "Intro.\n\n| A | B |\n| --- | --- |\n| `$t0` | **yes** |\n| x | y |\n\nAfter.\n",
+        "| Register | Kept? |\n| :--- | ---: |\n| `$s0`-`$s7` | yes |\n",
+        "## Who saves what\n\n| a | b | c |\n| --- | --- | --- |\n| `a|b` | 2 | 3 |\n",
+    ];
+    for body in good {
+        assert_eq!(validate_markdown(body), Ok(()), "{body:?}");
+    }
+    let bad = [
+        ("| A | B |\n| --- | --- |\n| 1 | 2 | 3 |\n", "ragged"),
+        ("| A | B |\n| --- |\n| 1 | 2 |\n", "ragged"),
+        ("| A | B |\n| 1 | 2 |\n| 3 | 4 |\n", "separator"),
+        ("| A | B |\n| --- | --- |\n", "body row"),
+        ("| A | B |\n| --- | --- |\n| 1 | 2 |\nText right after.\n", "blank line"),
+        ("Para.\n| A | B |\n| --- | --- |\n| 1 | 2 |\n", "blank line"),
+        ("| A | B |\n| --- | --- |\n| 1 | 2 |\n| --- | --- |\n", "one separator"),
+        ("| A |  |\n| --- | --- |\n| 1 | 2 |\n", "title"),
+        ("| A | B\n| --- | --- |\n| 1 | 2 |\n", "start and end"),
+        ("| A | B |\n| --- | --- |\n| `1 | 2 |\n", "ragged"),
+        ("| A | B |\n| --- | --- |\n| *1* | 2 |\n", "stray"),
+    ];
+    for (body, why) in bad {
+        let e = validate_markdown(body).expect_err(body);
+        assert!(e.contains(why), "{body:?}: {e}");
+    }
+    assert_eq!(table_cells("| `$a0`-`$a3`, `$v0` | **no** |"), ["`$a0`-`$a3`, `$v0`", "**no**"]);
+}
+
+/// The Registers and Calling Conventions topic has the "Who saves what"
+/// table, and its rows agree with the register docs.
+#[test]
+fn the_calling_convention_topic_has_the_who_saves_what_table() {
+    let body = topic("registers-and-conventions").unwrap().body;
+    let table: Vec<&str> = section(body, "Who saves what").lines().filter(|l| l.starts_with('|')).collect();
+    assert!(table.len() >= 5, "{table:?}");
+    assert_eq!(table_cells(table[0]), ["Registers", "Kept across calls?", "Who saves them"]);
+    let callee: BTreeSet<String> =
+        gpr_docs().iter().filter(|d| d.convention() == Some(true)).map(|d| d.name.to_string()).collect();
+    let kept = table[2..].iter().map(|row| table_cells(row)).find(|cells| cells[1] == "yes").expect("a yes row");
+    assert_eq!(registers_named(&kept[0]), callee, "the callee-saved row");
+    for row in &table[2..] {
+        let cells = table_cells(row);
+        if cells[1] == "no" {
+            for name in registers_named(&cells[0]) {
+                let doc = gpr_docs().iter().find(|d| d.name == name).unwrap_or_else(|| panic!("{name}"));
+                assert_eq!(doc.convention(), Some(false), "{name} is not kept across calls");
+            }
+        }
     }
 }
 

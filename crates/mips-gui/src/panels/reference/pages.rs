@@ -1,5 +1,11 @@
 //! Detail pages of the reference browser. Every function draws one page
-//! and returns the page to open next when the user clicks a link.
+//! and reports what a click on it asks for ([`Go`]): another page, or (a
+//! topic's action row) one of the bundled examples.
+//!
+//! Topic pages follow WinReference (WN §11): the H1 title, the markdown body
+//! ([`markdown::render`]) and an action row with `Open the example: {title}`
+//! when the topic maps to an example ([`TOPIC_EXAMPLES`]) and
+//! `Next: {topic} ›`.
 
 use super::index::{
     Group, Page, RefIndex, RegKind, RegRef, exception_causes, exception_doc, instr_doc, pseudo_forms, reg_ref,
@@ -8,10 +14,15 @@ use super::isa_info::{
     behaviour_tags, encoding_template, grouped_bits, operand_notes, readable_operation, sample_assembly, sample_instr,
     syntax_forms,
 };
-use super::markdown;
-use super::widgets::{asm_line, code_block, section};
+use super::markdown::{self, InlineStyle};
+use super::widgets::{asm_line, font_px, paint_laid, screen_code, section};
+use crate::examples::EXAMPLES;
 use crate::format::{double_text, float_text, hex32};
 use crate::theme::{Palette, palette};
+use crate::wb::button::{ButtonKind, ButtonSize, WbButton};
+use crate::wb::text::{self, Weight};
+use crate::wb::{TypeRole, metrics};
+use eframe::egui::text::TextWrapping;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, Align, Layout, RichText, Sense, TextStyle, TextWrapMode, Ui};
 use mips_core::docs;
@@ -25,12 +36,60 @@ const KEY_WIDTH: f32 = 96.0;
 /// Width of the operand column in the operand list.
 const OPERAND_WIDTH: f32 = 64.0;
 
-/// Draw `page`; returns a page to navigate to if a link was clicked.
-pub fn show(ui: &mut Ui, page: &Page, index: &RefIndex, machine: &Machine) -> Option<Page> {
+/// What a click on a page asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Go {
+    /// Open this page.
+    Page(Page),
+    /// Open this example (index into `examples::EXAMPLES`), through the
+    /// unsaved-changes prompt.
+    Example(usize),
+}
+
+/// The example each topic opens with `Open the example: {title}` (WN §11):
+/// topic id (`mips_core::docs::topics`) → example file name
+/// (`examples::EXAMPLES`). Topics not listed have no example.
+pub const TOPIC_EXAMPLES: [(&str, &str); 15] = [
+    ("getting-started", "hello.asm"),
+    ("program-structure", "hello.asm"),
+    ("registers-and-conventions", "functions.asm"),
+    ("number-representation", "bit_ops.asm"),
+    ("pseudo-instructions", "arithmetic.asm"),
+    ("branches-and-loops", "loops.asm"),
+    ("arrays-and-strings", "arrays.asm"),
+    ("functions-and-the-stack", "factorial.asm"),
+    ("syscalls-and-io", "read_input.asm"),
+    ("floating-point", "floating_point.asm"),
+    ("macros-and-eqv", "macros.asm"),
+    ("exceptions-and-interrupts", "exception_handler.asm"),
+    ("memory-mapped-io", "keyboard_echo.asm"),
+    ("pipelining", "pipeline_hazards.asm"),
+    ("delay-slots", "delay_slots.asm"),
+];
+
+/// The example a topic opens (index into `examples::EXAMPLES`).
+pub fn topic_example(topic_id: &str) -> Option<usize> {
+    let file = TOPIC_EXAMPLES.iter().find(|(id, _)| *id == topic_id)?.1;
+    EXAMPLES.iter().position(|e| e.file_name == file)
+}
+
+/// The primary action's text: `Open the example: {title}`.
+pub fn example_label(example: usize) -> String {
+    format!("Open the example: {}", EXAMPLES[example].title)
+}
+
+/// The secondary action's text: `Next: {title} ›`.
+pub fn next_label(title: &str) -> String {
+    format!("Next: {title} \u{203a}")
+}
+
+/// Draw `page`; returns what a click asked for.
+pub fn show(ui: &mut Ui, page: &Page, index: &RefIndex, machine: &Machine) -> Option<Go> {
     let mut go = None;
+    let mut example = None;
     match page {
         Page::Home => home(ui, index, &mut go),
-        Page::Topic(i) => topic(ui, *i, &mut go),
+        Page::Topic(i) => topic(ui, *i, &mut go, &mut example),
         Page::Instruction(op) => instruction(ui, *op, index, &mut go),
         Page::Pseudo(m) => pseudo(ui, m, &mut go),
         Page::Directive(name) => directive(ui, name),
@@ -38,23 +97,35 @@ pub fn show(ui: &mut Ui, page: &Page, index: &RefIndex, machine: &Machine) -> Op
         Page::Register(i) => register(ui, *i, index, machine, &mut go),
         Page::Exception(code) => exception(ui, *code, &mut go),
     }
-    go
+    example.map(Go::Example).or(go.map(Go::Page))
 }
 
 // ------------------------------------------------------------------ helpers
 
+/// The page title: H1 (Sans 700 26/32) in `ink`; mnemonics and names in
+/// Plex Mono 600 at the same size.
 fn title(ui: &mut Ui, text: &str, code: bool) {
-    let rich = RichText::new(text).heading();
-    ui.label(if code { rich.family(egui::FontFamily::Monospace) } else { rich });
+    let p = palette(ui);
+    let laid = if code {
+        let font = font_px(ui, true, Weight::SemiBold, 26.0);
+        let format = text::format_with(font, TypeRole::H1, p.ink);
+        text::layout_glyphs(ui.ctx(), &[(text, format)], text::ui_wrapping(ui))
+    } else {
+        text::glyph_text(ui, TypeRole::H1, text, p.ink, text::ui_wrapping(ui))
+    };
+    paint_laid(ui, &laid);
 }
 
 /// A paragraph of inline markdown (docs strings may contain `code`/**bold**).
 fn para(ui: &mut Ui, text: &str) {
+    let s = metrics(ui).s;
+    let style = InlineStyle::page(ui);
     for (n, p) in text.split("\n\n").enumerate() {
         if n > 0 {
-            ui.add_space(4.0);
+            ui.add_space(4.0 * s);
         }
-        ui.add(egui::Label::new(markdown::inline_job(ui, p.trim(), TextStyle::Body)).wrap_mode(TextWrapMode::Wrap));
+        let laid = markdown::inline_text(ui, p.trim(), style, TextWrapping::wrap_at_width(ui.available_width()));
+        paint_laid(ui, &laid);
     }
 }
 
@@ -109,7 +180,7 @@ fn mono_link(ui: &mut Ui, text: &str, target: Page, go: &mut Option<Page>) {
 fn topic_link(ui: &mut Ui, id: &str, label: &str, go: &mut Option<Page>) {
     if let Some(i) = docs::topics().iter().position(|t| t.id == id) {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Learn more:").color(palette(ui).muted));
+            ui.label(RichText::new("Learn more: ").color(palette(ui).muted));
             link(ui, docs::topics()[i].title, Page::Topic(i), go).on_hover_text(label.to_string());
         });
     }
@@ -177,35 +248,54 @@ fn home(ui: &mut Ui, index: &RefIndex, go: &mut Option<Page>) {
 
 // ------------------------------------------------------------------ topic
 
-fn topic(ui: &mut Ui, i: usize, go: &mut Option<Page>) {
+fn topic(ui: &mut Ui, i: usize, go: &mut Option<Page>, example: &mut Option<usize>) {
     let topics = docs::topics();
     let Some(t) = topics.get(i) else {
         undocumented(ui, "topic");
         return;
     };
+    let s = metrics(ui).s;
+    ui.spacing_mut().item_spacing.y = 0.0;
     title(ui, t.title, false);
-    ui.add_space(4.0);
-    // Avoid repeating the title when the body starts with the same heading.
+    ui.add_space(12.0 * s);
+    markdown::render(ui, topic_body(t));
+    let open = topic_example(t.id);
+    let next = topics.get(i + 1);
+    if open.is_none() && next.is_none() {
+        return;
+    }
+    // The action row (gap 10, margin-top 4; buttons 7 × 14 padding around a
+    // 22 px line: the 36 px header height).
+    ui.add_space(16.0 * s);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0 * s;
+        if let Some(e) = open {
+            let label = example_label(e);
+            let tip = format!("Opens a copy of {} in Write", EXAMPLES[e].file_name);
+            let button = WbButton::new(&label).kind(ButtonKind::Accent).size(ButtonSize::Header).tooltip(&tip);
+            if button.show(ui).clicked() {
+                *example = Some(e);
+            }
+        }
+        if let Some(next) = next {
+            let label = next_label(next.title);
+            if WbButton::new(&label).kind(ButtonKind::Secondary).size(ButtonSize::Header).show(ui).clicked() {
+                *go = Some(Page::Topic(i + 1));
+            }
+        }
+    });
+}
+
+/// A topic's body without a leading `# {title}` heading (the page shows the
+/// title above it already).
+pub fn topic_body(t: &docs::Topic) -> &'static str {
     let body = t.body.trim_start();
-    let body = match body.strip_prefix('#').map(str::trim_start) {
+    match body.strip_prefix('#').map(str::trim_start) {
         Some(rest) if rest.starts_with(t.title) && !rest.starts_with('#') => {
             rest[t.title.len()..].split_once('\n').map_or("", |(_, b)| b)
         }
         _ => body,
-    };
-    markdown::render(ui, body);
-    ui.add_space(12.0);
-    ui.separator();
-    ui.horizontal(|ui| {
-        if i > 0 {
-            link(ui, format!("‹ {}", topics[i - 1].title), Page::Topic(i - 1), go);
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if let Some(next) = topics.get(i + 1) {
-                link(ui, format!("{} ›", next.title), Page::Topic(i + 1), go);
-            }
-        });
-    });
+    }
 }
 
 // ------------------------------------------------------------------ instruction
@@ -262,7 +352,7 @@ fn instruction(ui: &mut Ui, op: Op, index: &RefIndex, go: &mut Option<Page>) {
         }
         if let Some(text) = nonempty(d.operation) {
             section(ui, "Operation");
-            code_block(ui, &readable_operation(text), false);
+            screen_code(ui, &readable_operation(text), false);
         }
     }
 
@@ -274,7 +364,7 @@ fn instruction(ui: &mut Ui, op: Op, index: &RefIndex, go: &mut Option<Page>) {
     if let Some(d) = doc {
         if let Some(text) = nonempty(d.example) {
             section(ui, "Example");
-            code_block(ui, text, true);
+            screen_code(ui, text, true);
         }
         if let Some(text) = nonempty(d.notes) {
             section(ui, "Notes");
@@ -443,7 +533,7 @@ fn pseudo(ui: &mut Ui, mnemonic: &str, go: &mut Option<Page>) {
             }
             if !d.expansion.is_empty() {
                 ui.label(RichText::new("Expands to:").color(pal.muted));
-                code_block(ui, d.expansion, true);
+                screen_code(ui, d.expansion, true);
                 let used = real_ops_in(d.expansion);
                 if !used.is_empty() {
                     ui.horizontal_wrapped(|ui| {
@@ -456,7 +546,7 @@ fn pseudo(ui: &mut Ui, mnemonic: &str, go: &mut Option<Page>) {
             }
             if !d.example.is_empty() {
                 ui.label(RichText::new("Example:").color(pal.muted));
-                code_block(ui, d.example, true);
+                screen_code(ui, d.example, true);
             }
         });
     }
@@ -509,7 +599,7 @@ fn directive(ui: &mut Ui, name: &str) {
     }
     if !d.example.is_empty() {
         section(ui, "Example");
-        code_block(ui, d.example, true);
+        screen_code(ui, d.example, true);
     }
 }
 
@@ -546,7 +636,7 @@ fn syscall(ui: &mut Ui, number: u32, go: &mut Option<Page>) {
         "li   $v0, {}          # service {} ({})\n# ...put the arguments listed above in place...\nsyscall",
         d.number, d.number, d.name
     );
-    code_block(ui, &snippet, true);
+    screen_code(ui, &snippet, true);
     topic_link(ui, "syscalls-and-io", "Using syscalls for input and output", go);
 }
 
