@@ -921,18 +921,24 @@ fn getting_started_covers_the_simulator_workflow() {
     for key in ["F3", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"] {
         assert!(body.contains(key), "getting-started should mention {key}");
     }
-    for feature in ["**Step Over (F10)**", "**Step Out (F11)**", "Labels & Variables", "Program arguments"] {
+    for feature in ["**Step over (F10)**", "**Step out (F11)**", "Labels & Variables", "Program arguments"] {
         assert!(body.contains(feature), "getting-started should describe {feature}");
+    }
+    for stage in ["**Write**", "**Assemble**", "**Run**", "Ctrl+1"] {
+        assert!(body.contains(stage), "getting-started should describe the {stage} stage");
     }
     for panel in [
         "Editor",
-        "Text Segment",
+        "Listing",
+        "Code",
         "Registers",
         "Memory",
+        "Stack",
+        "Variables",
         "Console",
         "Messages",
         "Labels",
-        "Instruction Inspector",
+        "Inspector",
         "Reference",
         "Pipeline",
         "Bitmap Display",
@@ -944,7 +950,7 @@ fn getting_started_covers_the_simulator_workflow() {
     for key in ["F7", "F8", "F9", "F10", "F11"] {
         assert!(tips.contains(key), "debugging-tips should mention {key}");
     }
-    for feature in ["**Step Over (F10)**", "**Step Out (F11)**", "Labels & Variables", "Program arguments"] {
+    for feature in ["**Step over (F10)**", "**Step out (F11)**", "Labels & Variables", "Program arguments"] {
         assert!(tips.contains(feature), "debugging-tips should describe {feature}");
     }
 }
@@ -1405,8 +1411,11 @@ fn renamed_macro_labels_named_in_topics_exist() {
     assert!(checked >= 2, "the macros topic names the renamed labels");
 }
 
-/// Menu paths the topics may use: a snapshot of the menus built in
-/// `crates/mips-gui/src/menus.rs` (update it when a menu item is renamed).
+/// Menu paths the topics may use: a snapshot of the app menu built in
+/// `crates/mips-gui/src/menus.rs` (the columns File, Edit, Run, View and Help
+/// under the logo), plus the Settings window's pages and rows in
+/// `settings_ui.rs` as "Settings > page > row" (update it when an item is
+/// renamed).
 const MENU_PATHS: &[&str] = &[
     "File > New",
     "File > Open…",
@@ -1422,45 +1431,52 @@ const MENU_PATHS: &[&str] = &[
     "File > Exit",
     "Edit > Undo",
     "Edit > Redo",
-    "Edit > Find…",
-    "Edit > Replace…",
+    "Edit > Cut",
+    "Edit > Copy",
+    "Edit > Paste",
+    "Edit > Find",
+    "Edit > Replace",
     "Edit > Go to line…",
     "Edit > Toggle comment",
     "Run > Assemble",
     "Run > Run",
     "Run > Continue",
+    "Run > Run again",
     "Run > Pause",
     "Run > Step",
-    "Run > Step Over",
-    "Run > Step Out",
-    "Run > Step Back",
+    "Run > Back",
+    "Run > Step over",
+    "Run > Step out",
     "Run > Reset",
-    "Run > Toggle Breakpoint",
-    "Run > Run to Cursor",
+    "Run > Run to cursor",
+    "Run > Toggle breakpoint",
     "Run > Breakpoints…",
-    "Run > Clear All Breakpoints",
-    "Run > Speed",
+    "Run > Clear all breakpoints",
+    "Run > Program arguments…",
+    "Run > Branch delay slots",
+    "View > Console",
+    "View > Machine dock",
+    "View > Registers dock",
     "View > Go to panel",
     "View > Statistics…",
     "View > Reset layout",
-    "View > Theme",
     "View > Larger text",
     "View > Smaller text",
     "View > Reset text size",
-    "Settings > Delay slots",
-    "Settings > Pseudo-instructions",
-    "Settings > Start at main",
-    "Settings > Auto-assemble",
-    "Settings > Self-modifying code",
-    "Settings > Register names",
-    "Settings > Highlight changes",
-    "Settings > All settings…",
+    "View > Theme",
+    "View > Settings…",
     "Help > Getting started",
-    "Help > MIPS reference",
-    "Help > Syscall reference",
-    "Help > Welcome tips",
+    "Help > Reference",
     "Help > Keyboard shortcuts",
-    "Help > About",
+    "Help > Welcome tips",
+    "Help > About MIPS/LAB",
+    "Settings > Machine > Branch delay slots",
+    "Settings > Machine > Start at main",
+    "Settings > Machine > Allow self-modifying code",
+    "Settings > Machine > Step-back history",
+    "Settings > Assembler > Allow pseudo-instructions and extended forms",
+    "Settings > Assembler > Assemble automatically before Run / Step",
+    "Settings > Assembler > Check as you type",
 ];
 
 /// Topics name menu items, other topics and simulator messages exactly as
@@ -1594,7 +1610,11 @@ fn debugging_tips_describe_the_real_assembler_messages() {
     assert!(typo.starts_with("unknown instruction 'addd'") && typo.contains("did you mean 'add'"), "{typo}");
 
     let quoted = "\"pseudo-instruction ... not allowed (turn on pseudo-instructions)\"";
-    assert!(tips.contains(quoted) && tips.contains("**Settings > Pseudo-instructions**"), "{tips}");
+    assert!(
+        tips.contains(quoted)
+            && tips.contains("**Settings > Assembler > Allow pseudo-instructions and extended forms**"),
+        "{tips}"
+    );
     for pseudo in ["li $t0, 5", "blt $t0, $t1, main", "move $t0, $t1"] {
         assert!(first_error(pseudo, true).is_none(), "{pseudo}");
         let msg = first_error(pseudo, false).unwrap();

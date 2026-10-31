@@ -84,7 +84,7 @@ A word occupies four bytes of memory. This simulator is little-endian: the least
 
 ## Seeing representations in the simulator
 
-The format selector in the Registers and Memory panels switches between hexadecimal, signed decimal, unsigned decimal, float and ASCII, and hovering over a value shows all of them at once. The Instruction Inspector shows every bit of an instruction, and its Number converter mode shows any number you type in every base at once, as bytes and as characters. Your program can print the same value in different ways too:
+The format selector in the Registers and Memory tabs switches between hexadecimal, signed decimal, unsigned decimal, float and ASCII, and hovering over a value shows all of them at once. The Inspector shows every bit of an instruction, and its Number converter mode shows any number you type in every base at once, as bytes and as characters. Your program can print the same value in different ways too:
 
 ```
 # Print -6 in four different ways
@@ -117,7 +117,7 @@ main:   li   $s0, -6
 "##;
 
 /// `instruction-formats`: R, I and J formats and how instructions are encoded.
-pub(super) const INSTRUCTION_FORMATS: &str = r##"Every MIPS instruction is exactly 32 bits long, and its bits are divided into fields in one of a few fixed layouts called formats. Fixed formats make the hardware simple and fast, and knowing them explains limits such as 16-bit constants. The Instruction Inspector draws these fields for any instruction in your program.
+pub(super) const INSTRUCTION_FORMATS: &str = r##"Every MIPS instruction is exactly 32 bits long, and its bits are divided into fields in one of a few fixed layouts called formats. Fixed formats make the hardware simple and fast, and knowing them explains limits such as 16-bit constants. The Encoding tab (Assemble) and the Inspector (Run) draw these fields for any instruction in your program.
 
 ## The R-format (register)
 
@@ -208,7 +208,7 @@ To decode 0x8fa80004, write it in binary and split it at the field boundaries: 1
 
 ## Try it in the simulator
 
-Assemble this program and compare the machine code column of the Text Segment with the comments. Click each row to see its fields in the Instruction Inspector, and use the inspector's decoder playground to decode words or encode lines of your own.
+Assemble this program and compare the CODE column of the Listing with the comments. Click each row to see its fields in the Encoding tab, and use the decoder playground of the Run stage's Inspector to decode words or encode lines of your own.
 
 ```
         .text
@@ -243,7 +243,7 @@ pub(super) const REFERENCE_NOTATION: &str = r##"The Reference panel has a page f
 
 ## Operation notation
 
-- `=` stores a value: `$rd = $rs + $rt`. Statements happen in order: the Reference page puts each one on its own line, and the Instruction Inspector separates them with `;`.
+- `=` stores a value: `$rd = $rs + $rt`. Statements happen in order: the Reference page puts each one on its own line, and the Inspector separates them with `;`.
 - Register values are signed 32-bit integers unless written `unsigned(...)`, so `<` is a signed comparison and `unsigned($rs) < unsigned($rt)` an unsigned one.
 - `+ - * / %` are arithmetic (`/` truncates toward zero, `%` is the remainder); `& | ^ ~` are bitwise AND, OR, XOR and NOT; `<<` and `>>` are shifts. A right shift of a signed value copies the sign bit; `unsigned(x) >> n` shifts in zeros.
 - `MEM8[a]`, `MEM16[a]`, `MEM32[a]` and `MEM64[a]` are the 1, 2, 4 or 8 bytes of memory at address `a`.
@@ -255,7 +255,7 @@ pub(super) const REFERENCE_NOTATION: &str = r##"The Reference panel has a page f
 
 ## The operation with real operands
 
-The Instruction Inspector shows the operation of the selected instruction with its actual registers and constants filled in, and the current register values next to it. Branch targets appear as addresses, negative offsets as subtractions, and zero-extended constants in hex:
+The Inspector shows the operation of the selected instruction with its actual registers and constants filled in, and the current register values next to it. Branch targets appear as addresses, negative offsets as subtractions, and zero-extended constants in hex:
 
 ```
 Reference:  lw $rt, offset($rs)          $rt = MEM32[$rs + imm]

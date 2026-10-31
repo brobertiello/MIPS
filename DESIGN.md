@@ -32,16 +32,14 @@ crates/mips-core/             engine, no GUI deps
   src/pipeline/** .............................................. PIPELINE agent
   tests/** (integration tests) ................................. EXAMPLES agent
 crates/mips-cli/** ............................................. EXAMPLES agent
-crates/mips-gui/
-  src/main.rs, document.rs, format.rs, theme.rs, panels/mod.rs   shared (real, done)
-  src/app.rs, settings.rs (+ new shell files) .................. SHELL agent
-  src/examples.rs .............................................. EXAMPLES agent
-  src/panels/editor.rs, messages.rs ............................ EDITOR agent
-  src/panels/text_segment.rs, inspector.rs, symbols.rs ......... EXECVIEW agent
-  src/panels/registers.rs, memory.rs ........................... STATE agent
-  src/panels/pipeline.rs ....................................... PIPELINE agent
-  src/panels/reference.rs, console.rs, bitmap.rs, keyboard.rs .. DEVICES agent
+crates/mips-gui/             the Workbench app: module map in §9.2
+design/                      boards, mockups, specs and PLAN.md (§9)
+docs/screenshots/            README screenshots (rendered by src/docs_shots.rs)
 ```
+
+The agent names above are those of the first build. The GUI was rebuilt in
+the Workbench overhaul (`design/spec/PLAN.md`, waves 0–11); its ownership
+was per package and is recorded in the plan (§3 "Module ownership", §5).
 
 **Rules for every implementer**
 
@@ -154,8 +152,8 @@ set `$sp`, `$a0`, `$a1` (§4.7); without arguments the registers are as above.
   and its memory page is mapped (in any segment; a zero word executes as
   `nop`), except that an all-zero word at the end of the user text counts as
   never written, so execution still drops off the end. Fetch checks it first
-  and only then reads the decode cache or memory; the GUI's status bar and
-  Instruction Inspector use it to tell whether the next step will execute the
+  and only then reads the decode cache or memory; the GUI's status bar,
+  Code view and Inspector use it to tell whether the next step will execute the
   word at the PC (alignment and range faults are separate). The decode cache
   is refreshed when memory is edited from outside (debugger pokes) and when
   step-back restores code bytes.
@@ -305,7 +303,7 @@ returns `ExceptionTaken(Interrupt)`. Without a handler interrupts are ignored.
   empty argument; backslashes are literal except directly before a quote,
   Windows-style, so `C:\data\in.txt` needs no escaping; an unterminated quote
   is an `Err`), and `join_program_args` turns a list back into such a line.
-  GUI: the "Program arguments" field of the Settings window (§9.1); CLI:
+  GUI: the Program arguments page of the Settings window (§9.5); CLI:
   everything after `--` (§10).
 * `step()`: if not `Ready` → `NotRunnable`. Otherwise: snapshot a
   `StepRecord { cpu, stats, status }`, `mem.begin_log()`, tick devices,
@@ -365,9 +363,52 @@ returns `ExceptionTaken(Interrupt)`. Without a handler interrupts are ignored.
   `end_input()`: `files.set_stdin_eof(true)` (no more input will arrive, see
   §6) and, if waiting on a console read, become `Ready`; batch front ends
   (the CLI) call it when their input is exhausted.
-* Defaults (`MachineConfig`): `history_limit` 50,000 steps (measured ~0.7 KB
-  each, up to ~0.8 KB for MMIO steps: ≈35–40 MB when full; 0 disables undo;
-  the GUI caps the setting at 1,000,000), `trace_capacity` 512.
+* **Debugger edits** (`edit_registers(&[(RegTarget, u32)])`,
+  `edit_memory(addr, &[u8])`): one undo record each, marked as an edit, so
+  step-back undoes the newest edit before any instruction. They change
+  neither the statistics, the trace nor the status; with `history_limit` 0
+  nothing is recorded. `edit_memory` writes any address (device registers
+  with their side effects, which step-back also undoes); edited code is what
+  executes next.
+* **Call stack** (`machine/call_stack.rs`): `call_stack() -> &[CallFrame]`
+  (`entry`, `call_site`, `return_addr`, `sp_at_call`, `args` = `$a0..$a3`,
+  `kind: Call | Exception { cause }`; `main` is implicit). A linking
+  instruction that links pushes a `Call` frame, entering the exception
+  handler pushes an `Exception` frame; `jr` to `target` pops the newest call
+  frame with `return_addr == target` and `sp_at_call <= $sp` (and everything
+  above it: the `Goal::Return` rule, so a deeper recursive activation never
+  pops a shallower one), `eret` pops the newest exception frame. With delay
+  slots on, the change happens when control reaches the target, after the
+  delay slot. At most `CALL_STACK_CAP` (1,000,000) frames are kept, the rest
+  counted in `call_stack_dropped()`. `deepest_call() -> Option<DeepestCall
+  { depth, entry }>` is the high-water mark since load/reset (step-back does
+  not lower it). Every change is part of the step's undo record
+  (`CallDelta`), so step-back restores the stack exactly.
+* **Execution counts**: `exec_count(addr)` and `exec_counts()` count how often
+  each instruction of the program ran since load/reset (a `Vec<u64>` indexed
+  by the code map; an instruction that raised an exception counts, an
+  interrupt taken instead does not); step-back takes executions back.
+* **Dialog replay** (syscalls 50–59): stepping back over a dialog syscall
+  keeps its answer (`replay_answers()`); executing it again reuses the answer
+  instead of asking, as long as it fits the dialog shown (an answer that does
+  not fit means the run went another way, and every kept answer is dropped).
+  `clear_dialog_replay()` drops them; the GUI calls it on a debugger edit.
+* **Division by zero**: `div`/`divu` by zero raises no exception (HI and LO
+  unchanged, as in MARS) but pushes `MachineEvent::DivByZero { pc }` (never
+  `Info`, so the CLI, which ignores it, prints what it always did), and
+  `last_div_by_zero()` returns that PC until HI or LO is written again, the
+  program is loaded or reset, or step-back undoes the division.
+* **Preview** (`machine/preview.rs`): `preview_next() -> Option<Preview>`
+  says what the instruction at the PC will do (registers written with their
+  values, the memory access, whether a branch is taken, the next PC, the
+  exception it raises, the syscall service) without changing anything
+  observable: it follows `step()` on copies of the registers and devices and
+  a scratch memory; loads read the real memory.
+* Defaults (`MachineConfig`): `history_limit` 50,000 steps (measured about
+  750 bytes each, the 704-byte record plus the trace entry step-back
+  restores, up to about 810 bytes for MMIO steps: about 38 MB when full, i.e.
+  roughly 0.75 KB × `history_limit`; 0 disables undo; the GUI caps the
+  setting at 1,000,000), `trace_capacity` 512, `key_queue_cap` `None` (§6.1).
 * Performance target: ≥ 5 million simple instructions/second in release
   builds with history on (`cargo test --release -p mips-core --lib --
   --ignored --nocapture benchmark`).
@@ -660,14 +701,16 @@ the statement's location. `Program::data_item_at(addr)` finds
 the declaration containing an address, and `Program::data_ranges()` returns
 the merged `[start, end)` ranges covered by declarations and data chunks
 (initialised data *and* `.space`/`.extern` areas). Views that show variables
-"as declared" (the GUI's Labels & Variables panel, §9.3) and data exports
-(§9.1) are built on these, reading the *current* bytes from memory.
+"as declared" (the GUI's Labels & Variables and Variables tabs, §9.6) and
+data exports (§9.5) are built on these, reading the *current* bytes from memory.
 
 `assemble(src, opts)` returns the `Program` or every diagnostic (errors and
 warnings, sorted by location). `assemble_report(src, opts)` returns an
-`AsmReport { program: Option<Program>, diagnostics, files }`: the same, plus
-the source-file list (index = `SourceLoc::file`) even when assembly failed,
-so front ends can name `.include`d files in error messages.
+`AsmReport { program: Option<Program>, diagnostics, files, symbols,
+data_items }`: the same, plus the source-file list (index =
+`SourceLoc::file`), every label and every data declaration even when
+assembly failed (then the addresses are provisional), so front ends can name
+`.include`d files in error messages and show the labels of a failed attempt.
 
 ---
 
@@ -759,7 +802,11 @@ zero-length answer only; an answer of blanks gives −1.
   restarts the delay. The display keeps the most recent text only (at most
   64 KiB).
 * Typed keys queue (`push_key`); when the receiver is empty, a tick moves the
-  next queued key into it and sets ready.
+  next queued key into it and sets ready. The queue is unbounded unless
+  `MachineConfig::key_queue_cap` is `Some(n)` (the GUI's opt-in setting uses
+  `Devices::KEY_QUEUE_CAP` = 16): then a key typed while `n` keys wait is
+  lost and counted in `dropped_keys()`; the key already in the receiver does
+  not count toward the cap (`queued_keys()` lists the waiting ones).
 * `interrupt_lines()`: bit 8 while (rx ready && rx IE); bit 9 when the
   transmitter became ready while tx IE is set, until the program next writes
   the transmitter data or control register.
@@ -796,8 +843,9 @@ zero-length answer only; an answer of blanks gives −1.
   from that length. `is_empty()` is logical too (`len() == 0`); whether text
   is shown is `text().is_empty()`. `text_since(pos)` is the text printed since
   logical position `pos`, and `discard_before(pos)` drops text a streaming
-  front end has already copied (`len()` unchanged). Front ends show "N
-  earlier bytes not shown".
+  front end has already copied (`len()` unchanged). `dropped_lines()` counts
+  the lines in the dropped bytes. The GUI's Console says "⋯ N earlier lines
+  trimmed (keeping the newest 4 MiB)" with a Save output… link (PLAN D39).
 
 ---
 
@@ -820,7 +868,7 @@ Fill every function in `docs/mod.rs`. Required coverage (unit-test it):
   show no "preserved" verdict for `None`.
 * `topics()`: at least these ids, written for beginners with examples:
   `getting-started` (using this simulator: edit, assemble F3, run F5, step F7,
-  Step Over F10, Step Out F11, step back F8, breakpoints F9, panels including
+  Step over F10, Step out F11, step back F8, breakpoints F9, the stages and tabs including
   Labels & Variables, program arguments), `program-structure`,
   `registers-and-conventions`, `memory-layout`, `instruction-formats`,
   `number-representation`, `pseudo-instructions`, `branches-and-loops`,
@@ -829,7 +877,14 @@ Fill every function in `docs/mod.rs`. Required coverage (unit-test it):
   `pipelining`, `delay-slots`, `macros-and-eqv`, `debugging-tips` (Step
   Over/Step Out, Labels & Variables, program arguments, the assembler
   messages students meet). Menu paths in topics are bold and must exist
-  (`MENU_PATHS` in the docs tests is a snapshot of the menus).
+  (`MENU_PATHS` in the docs tests is a snapshot of the app menu's File,
+  Edit, Run, View and Help columns, plus "Settings > page > row" paths of
+  the Settings window); topics name the workbench's stages and tabs
+  (Listing, Code view, Registers / FPU / CP0, Stack, Variables, Inspector).
+* The markdown subset of topics (`Topic`) has pipe tables: a header row, a
+  `| --- |` separator and rows with as many cells, after a blank line and
+  followed by one (`registers-and-conventions` has the "Who saves what"
+  table; the GUI's Reference renders tables, PLAN D53).
 
 ---
 
@@ -841,7 +896,7 @@ destination of a conditional move (`movn`/`movz`/`movf`/`movt` and their
 `.fmt` forms) is not a read: a false condition just suppresses the write.
 `pipeline/`: `simulate(&[ExecRecord], &PipelineConfig) -> PipelineTimeline`;
 `simulate_from(records, config, first_cycle)` numbers the same timeline from
-a later cycle. The Pipeline panel numbers the replayed trace window from its
+a later cycle. The Pipeline tab numbers the replayed trace window from its
 oldest record's `seq + 1` and says when older instructions were dropped from
 the trace.
 Classic textbook 5-stage pipeline (IF ID EX MEM WB), one instruction issued per
@@ -861,292 +916,631 @@ cycle and read in the second:
 * Report per-instruction stage cycles, stalls, squashed slots, forwarding
   paths (from-stage → to-stage, register), hazard descriptions, totals
   (cycles, CPI, stalls, flushes).
-The GUI panel draws the classic instruction × cycle diagram for the last N
-trace records, a "this cycle" snapshot of the 5 stages, hazard list, legend
-and statistics, with toggles for forwarding and branch stage
-(`settings.pipeline`). The machine's `config.delay_slots` decides delay slots.
+The GUI's Pipeline tab (Run stage) draws the classic instruction × cycle
+diagram for the last N trace records in a compact, paged layout, with the
+hazard of the selected row in a sentence, a legend and a CPI foot, and
+toggles for forwarding and branch stage (`settings.pipeline`). The machine's `config.delay_slots` decides delay slots.
 
 ---
 
-## 9. GUI
+## 9. GUI (the MIPS/LAB Workbench)
 
-Single window, IDE-style, built with egui + egui_dock (tabs can be dragged,
-split, undocked). Default layout (`app::default_layout`): left = Editor |
-Text Segment, below it Console | Messages | Pipeline; right = Registers, then
-Memory | Labels & Variables, then Instruction Inspector | Reference | Bitmap
-Display | Keyboard & Display.
+The desktop app is a single window built with egui 0.36.2 and egui_dock
+0.21.1. Its in-app name is **MIPS/LAB** (`header::APP_BRAND`); the eframe app
+name and the OS window title stay "MIPS Assembly Simulator" (`"{file} - MIPS
+Assembly Simulator"`), because the storage path depends on the app name. The
+window opens at 1440 × 900 and cannot be made smaller than 960 × 600.
 
-Every `theme::Palette` colour used for text has a contrast of at least 4.5:1
-against the panel, window and text-field backgrounds of its theme (tested in
-theme_audit); the readability audit checks the colours actually painted
-(glyph mesh colours), including the editor's syntax colours.
+The design is in `design/` (boards in `design/screens/`, mockup sources in
+`design/mockups/`). The implementation spec is `design/spec/` (system-shell,
+write-assemble, run-code-top, run-bottom-console, windows) and the plan that
+built it is `design/spec/PLAN.md`; where they disagree, the plan wins (its
+decisions D1–D66, the errata of §1.1 and the rulings of §9). This section
+describes the result.
 
-### 9.1 Shell (SHELL agent): app.rs, settings.rs, new files (e.g. `toolbar.rs`, `dialogs.rs`, `export.rs`, `settings_ui.rs`)
-* **Menu bar**: File (New, Open…, Open Recent ▸, Examples ▸ by category,
-  Save, Save As…, Export ▸, Exit); Edit (Undo/Redo via editor, Find,
-  Replace, Go to line); Run (Assemble F3, Run/Continue F5, Pause F6, Step
-  F7, Step Over F10, Step Out F11, Step Back F8, Toggle Breakpoint F9, Run to
-  Cursor, Reset F12, Breakpoints…, Clear All Breakpoints, Speed ▸); View
-  (toggle/focus each panel, Statistics…, Reset layout, theme, font size
-  +/−); Settings (common toggles, All settings…); Help (Getting started,
-  Reference, Keyboard shortcuts, About).
-* **File ▸ Export ▸**: text segment as hex / binary text / raw bytes; data
-  segment dump (every data declaration incl. `.space` areas,
-  `Program::data_ranges()`, plus the heap allocated with sbrk and the stack
-  in use, from current memory); Memory range… (start/end as an address —
-  bare digits are hex —, a label or a `$register`, optionally ± an offset;
-  the end may be `+length`; prefilled with the rows the Memory panel shows,
-  `nav.memory_view`; hex + ASCII dump, words or raw bytes); Registers…
-  (GPRs, PC, HI, LO, FPRs as float and double pairs, FP condition flags and
-  CP0 with decoded fields, in hex and decimal); listing (always lists the
-  data labels with their declarations). Exporting never reassembles or
-  resets: it uses the loaded program (and logs a warning when the source
-  changed since it was assembled); with no program loaded, the program-only
-  exports assemble a copy of the source without loading it; the memory and
-  register exports need a loaded program.
-* **Toolbar** under the menu: Assemble, Run, Pause, Step, Step Over, Step
-  Out, Step Back, Reset, speed control (presets 1, 2, 5, 10, 30, 100, 1 000,
-  10 000 instr/s, Max), delay-slot indicator/toggle, breakpoint count (click
-  → Breakpoints window), current status chip; the toolbar wraps onto a
-  second row in a narrow window.
-* **Status bar**: status (Idle / Ready / Running / Paused at breakpoint /
-  Waiting for input / Finished (exit code) / Error) colour-coded, PC, current
-  instruction (disassembled; decided by `Machine::is_executable`, the rule
-  fetch uses: "(end of program)" at the end of the user text, "(no
-  instruction)" where the next step would fail), instruction count (click →
-  Statistics), history depth, file name + modified marker, cursor line:col
-  if available.
-* **Step Over / Step Out**: Step Over (F10): when the instruction at the PC
-  is a call (jal, jalr, bal, bgezal, bltzal — `Machine::step_over_goal`),
-  run until execution returns to the instruction after it (after its delay
-  slot when delay slots are on) with `$sp` at least its value at the call,
-  so a recursive call stops at its outermost return; otherwise it is an
-  ordinary Step. Step Out (F11): run until the function executing now
-  returns to its caller (`Machine::step_out_goal`). Both run at maximum
-  speed whatever the speed setting, check the goal with
-  `Machine::goal_reached` before every instruction (advancing it only for
-  instructions that executed, so a syscall that waits for input or an
-  interrupt taken instead is not counted), and still stop at breakpoints,
-  wait for input and end at a halt; Pause, Step Back and Reset cancel them.
-  The result is logged ("Stepped over the call at 0x… (line N: jal f) (K
-  instructions). Next: …").
-* **Breakpoints** are kept by source line (file, line, word of the
-  expansion): across reassembly — also after a failed assembly —, when
-  another file is opened (remembered per file path, at most 50 files) and
-  across restarts (with the session). Run ▸ Breakpoints… lists them
-  (address, label+offset, source line and statement; click to show it,
-  remove one, clear all). Clear All Breakpoints also forgets the remembered
-  lines.
-* **Statistics** (View ▸ Statistics…, or click the status bar's instruction
-  count): instructions executed and the instruction mix (ALU, loads, stores,
-  branches, jumps, syscalls, floating point, other — every instruction in
-  one row) with percentages and bars, branches taken, memory accesses,
-  exceptions and interrupts from `machine.stats` (live, restored by
-  step-back), and the 5-stage pipeline model's cycles and CPI over the trace
-  window with the Pipeline panel's options; Copy as text.
-* **Run loop**: runs on the UI thread. Max speed: `run(10_000)` repeatedly for
-  ≈12 ms per frame then `request_repaint()`. Slower speeds: accumulate
-  `dt × speed` and step that many, `request_repaint_after`. Handle
-  `Breakpoint` (pause, log, focus Text Segment), `NeedsInput` (stay "running"
-  but blocked; focus Console or show dialog; resume on input), `Sleep(ms)`
-  (resume after ms), `Halted` (stop, log result). Drain `machine.events` into
-  the message log every frame. Before each step/run burst copy `machine.cpu`
-  into `RunInfo::prev_cpu` and reset `recent_writes`; after, extend
-  `recent_writes` from `machine.last_writes`.
-* **Assemble**: `assemble(&doc.text, &AsmOptions{allow_pseudo, delay_slots,
-  file_name, base_dir: doc.dir()})`; on success `machine.set_config(..)` (with
-  `working_dir = doc.dir()`), `machine.load(Arc::new(program))`, set
-  `doc.assembled_revision`, log success (instruction & data counts) and
-  warnings; on failure set `doc.diagnostics`, log each error with its
-  location, focus Messages. Run/Step auto-assemble when `doc.needs_assemble()`
-  and `settings.auto_assemble`.
-* **Files**: rfd dialogs (filter `*.asm *.s *.mips`), unsaved-changes prompt
-  (Save / Don't save / Cancel) on New/Open/Example/Exit (intercept close via
-  `ViewportCommand::CancelClose`), recent files, window title shows file and
-  modified marker. Save the source text and dock layout across sessions
-  (eframe storage: settings, layout, last file path, unsaved draft text).
-  Files are decoded with `syscalls::decode_text` (`files::decode_source`):
-  UTF-8 with or without a byte-order mark, or UTF-16 with one (Windows
-  PowerShell 5.1's `>`, Notepad's "Unicode"), which is converted with a
-  logged warning ("… was saved as UTF-16 (little-endian); it was converted
-  and will be saved as UTF-8"); text that looks like UTF-16 without a mark
-  (NUL characters) or has bytes that are not valid UTF-8 is also logged. The
-  line ending found (LF or CRLF) is kept when saving.
-* **`.include`d files**: their modification times are recorded when
-  assembling; when one changes on disk (checked about once a second while a
+### 9.1 Stage model
+
+The window is a **workbench** with three stages, `workbench::Stage { Write,
+Assemble, Run }`, chosen with the segmented stage tabs in the header or
+Ctrl+1 / Ctrl+2 / Ctrl+3. The app always starts in Write (the stage is not
+stored). Every stage has its own `egui_dock` tree (`StageLayout`) with one
+**primary** pane (`workbench::layout::primary`) and docks of tabs
+(`DockGroup`):
+
+| Stage | Primary | Docks (default order) |
+|---|---|---|
+| Write | Editor | side: Reference · Outline · Problems · Examples |
+| Assemble | Listing (`Tab::TextSegment`) | side: Report · Labels & Variables (`Tab::Symbols`) · Memory layout · Encoding |
+| Run | Code | console: Console · Messages; top: Machine · Pipeline · Devices · Inspector; bottom: Registers · FPU · CP0 · Memory · Stack · Variables |
+
+Bitmap Display and Keyboard & Display are optional Run tabs (both are also
+drawn inside Devices): they open from View ▸ Go to panel and can be closed.
+`Tab` has 25 variants, append-only, with frozen serde names; each knows its
+stage, group, title and whether it is primary or optional.
+
+* **Layout modes** (`LayoutMode::of(content width)`): **Wide** ≥ 1360 pt,
+  **Medium** ≥ 1100, **Compact** below. Gutters 20 / 16 / 16 px, gaps
+  16 / 12 / 12 px. Each split is anchored to a px target until the user
+  drags it (`StageLayout.user_sized`): side docks 480 (Write), 500
+  (Assemble), 560 (Run) in Wide, 480 in Medium, 400 in Compact; the Run top
+  dock 330 / 256 px and the console 196 / 168 px. Minimums: main view 540,
+  side dock 380 (below about 964 px the main view gives way), Run top 180,
+  console 96, Code above it 200 (`workbench/layout.rs`).
+* **Compact Run** (`DockKind::RUN_COMPACT`, its own stored tree): one merged
+  right dock (Registers, Machine, Memory, Stack, Pipeline, Devices,
+  Inspector, FPU, CP0, Variables) whose tabs that do not fit go into
+  **More ▾**, a caption under it, and the **Machine strip** (a one-line
+  data path, `Panels::machine_strip`) above the registers. Console and
+  Messages live in the **console drawer** (`workbench/drawer.rs`): a 40 px
+  bar over the bottom of the Code column (the Code view keeps
+  `chrome.bottom_inset` free) with the console's last line, a Messages chip
+  and what the input waits for; open, it grows to 60 % of the column (at
+  least 200 px). It opens on a click and by itself when a console read
+  waits (`Workbench::set_input_waiting`); ▾, Esc or a click on the code
+  closes it.
+* **Normalisation** (`layout::normalize`, every frame for the active stage
+  and after loading): the primary exists once, alone in a leaf without a
+  tab bar, and never floats; every other leaf shows its tab bar; tabs of
+  another stage are dropped; missing non-optional tabs come back to their
+  home leaf unless their group is hidden (View ▸ Console / Machine dock /
+  Registers dock, `hidden_groups`) or the tab was hidden with
+  `Command::ToggleTab` (`hidden_tabs`). A tree that cannot be repaired is
+  reset to its default.
+* **Dock chrome** (`workbench/viewer.rs`, SS §4.3): 36 px tab bars for every
+  dock, tabs sized to their text (`fill_tab_bar = false`), no close button
+  on docked default tabs (only on optional tabs and floating windows), a tab
+  **badge** from `Panels::badge` (`Problems · 2`, `Report · 1 ✕`, `Stack ▲`,
+  `CP0 ●`, `Messages · 5`, in the badge's tone on inactive tabs and in ink
+  on the active one) and a **tab-bar accessory** drawn per leaf at the right
+  end of the bar (`Panels::tab_bar_accessory`, e.g. the Console's Load
+  input… / Copy / Save… / Clear, the Machine tab's "Machine stage ⤢"),
+  hidden when it does not fit (`Chrome.accessory_hidden`). The DockArea id
+  is `("wb-dock", stage, compact)`.
+* **Pop-out** (`Action::PopOut(tab)`, `Workbench::pop_out`): the tab moves to
+  a floating egui_dock window inside the workspace; closing that window puts
+  the tab back in its home leaf.
+* **Navigation** is stage-aware (SS §5.7, `app/mod.rs::handle_action`):
+  * a run command (Run, Run to, Step, Step over/out, Back, Reset, Run again)
+    given in Write or Assemble shows Run once it did something (after a
+    successful automatic assembly);
+  * an explicit F3 that succeeds shows Assemble when "Show the Text Segment"
+    (Settings ▸ Assembler) is on, with the Report in front when there are
+    warnings; a failed F3 shows Assemble with the Report; automatic
+    assemblies never switch;
+  * entering Assemble with a stale or missing build assembles first when the
+    source is not blank and auto-assemble is on (D14);
+  * `MipsApp::after_stop` handles every stop: in Run a breakpoint brings the
+    Code view forward, a runtime error the Messages tab, an input wait the
+    console input (in Compact the drawer); in Assemble it first shows Run;
+    in Write it never leaves the editor, and the notice is a card with
+    **Show** (or **Go to console**) instead (D66);
+  * `GotoSource` from Run or Assemble shows Write and the editor line (D13);
+    `ShowInText` reveals the address in place (Listing or Code view);
+  * `ShowReference` / F1 in Write opens the Write dock's Reference card; in
+    Assemble and Run, and from Help ▸ Reference / Getting started and the
+    header's "?", the Reference window (D10);
+  * Ctrl+F, Ctrl+H, Ctrl+G and Ctrl+/ in Assemble or Run switch to Write and
+    send the editor request (D62);
+  * stage tabs are greyed, with the reason as a tooltip, when there is
+    nothing to show: Assemble while the document is blank, Run while it is
+    blank or the last assembly failed (`header::stage_greying`).
+
+### 9.2 Crate layout and module map
+
+mips-gui is the library `mips_gui` plus the thin binary `mips-sim`
+(`main.rs` calls `mips_gui::run`). Every module is `pub mod` in `lib.rs` and
+every item one module uses from another is `pub`, so a published API never
+needs an edit in its parent and an item nothing uses yet never trips
+`dead_code`. The compiler therefore cannot see dead code on its own: the
+**dead-code sweep** (PLAN §0.2) temporarily turns every `pub mod` in
+`lib.rs` into `mod`, runs `cargo check -p mips-gui --lib` and removes what
+it reports (or moves test-only helpers under `#[cfg(test)]`), then restores
+`lib.rs`. `#[allow(dead_code)]` is never used.
+
+| Area | Modules |
+|---|---|
+| Shell | `app/mod.rs` (`MipsApp`, shell state, frame loop, action/command dispatch with stage routing, `after_assemble`, `after_stop`); child files extend `impl MipsApp` by concern: `app/run.rs` (running, stepping, rewind/replay, input, events, run-view upkeep), `app/assemble.rs` (assembling, stale warnings, watching `.include`d files), `app/files.rs` (new/open/save, examples, recent files, session restore, drop), `app/breakpoints.rs` (the only place breakpoints are toggled; enable/disable, clear with Undo, per-file memory), `app/export.rs` (export flow), `app/windows.rs` (every window's state, drawing and events) |
+| Workbench | `workbench/mod.rs` (`Stage`, `DockGroup`, `LayoutMode`, `StageLayout`, `Workbench`: focus, switch, view toggles, snapshot/restore, pop-out, show), `layout.rs` (default trees, px targets, normalisation), `viewer.rs` (egui_dock `TabViewer`, chrome, badges, accessories), `drawer.rs` (console drawer); `docking.rs` (focus/close helpers over the workbench) |
+| Chrome | `header.rs` (the 56 px header and its fit), `toolbar.rs` (the Breakpoints tooltip only), `status_bar.rs` + `status_bar/run.rs` (the caps status bar and the Run-state table), `history_bar.rs` (the 30 px history bar), `menus.rs` + `menus/nav.rs` (app menu, Export menu, keyboard navigation), `notify.rs` (notifier and toast policy), `toasts.rs` (cards) |
+| Stage models | `write_stage.rs`, `assemble_stage.rs` (header controls, status line, stale strip; pure functions of `header::StageInputs`), `run_state.rs` (`RunView`, `RunSituation`, `classify`), `run_controls.rs` (the Run header buttons), `run_loop.rs` (execution on the UI thread, speeds) |
+| Build data | `document.rs` (the document, unsaved and stale hunks, problems, live results), `build_report.rs` (`BuildReport` of the last assembly, problems and lints shared by Write and Assemble), `live_check.rs` (assembling on a worker thread while typing), `lints.rs`, `quickfix.rs`, `text_diff.rs` (Myers line diff), `reports.rs` (message wording) |
+| Panels | `panels/mod.rs` (`Tab`, `Panels::tab_ui` routing, `PanelCtx`, `Chrome`, `Action`, `Nav`, `RunInfo`, the per-panel hooks `badge` / `tab_bar_accessory` / `machine_strip`); Write: `editor/` (code area, gutter, highlighter, ruler, hover card, popovers, search, start chooser, Messages popover, file and include tabs), `reference/` (browser, dock card, markdown with tables), `outline/`, `problems.rs`, `example_list.rs`; Assemble: `text_segment/` (Listing, `.data` view, failure view), `report.rs`, `symbols/` (Labels & Variables), `layout_map.rs` (Memory layout), `encoding.rs`; Run: `code_view/` (rows, story banner and crumb, hint engine), `machine/`, `pipeline/`, `devices.rs` (+ `bitmap.rs`, `keyboard.rs`), `inspector/`, `registers/` (GPR grid, FPU, CP0 cards and notes, edit popover), `memory/` (table, edit card, binary rows), `stack/`, `variables.rs`, `console/`, `messages.rs` + `log.rs`; shared: `live.rs` (live snapshots) |
+| Windows | `dialogs/` (syscall dialogs 50–59, unsaved prompt, Welcome, Keyboard shortcuts, About), `settings_ui/` (Settings), `reference_window.rs`, `breakpoint_list/` (`BreakpointBook`, `BreakpointStore`, Breakpoints window), `statistics.rs`, `range_dialog.rs` (Memory range), `export_sheet.rs` (export preview), `include_viewer/` (Included file window and the shared include body) |
+| Design system | `theme.rs` (tokens), `appearance.rs` (egui visuals), `fonts.rs` + `build.rs` (font hook), `clock.rs` (local time), `wb/` (the kit, §9.3) |
+| Other | `commands.rs` (`Command`, `UiState`, `AsmState`), `shortcuts.rs`, `settings.rs`, `persist.rs`, `files.rs`, `export.rs`, `format.rs`, `args.rs`, `examples.rs`, `icon.rs` |
+| Tests only | `panels/testing/` (the shared panel harnesses, `TestCtx`, the readability `audit`, `scenarios`), `app/tests/` (the app `Harness`), `theme_audit/` (three-theme render audits), `shots.rs` (headless screenshots), `docs_shots.rs` (README screenshots) |
+
+Panels are structs with `new()` and `ui(&mut self, ui, cx: &mut PanelCtx)`.
+They read the machine and document directly for local concerns (editing a
+register while paused) and push an `Action` for anything the shell
+coordinates; one-shot navigation requests go through `Nav` (`editor_line`,
+`text_addr`, `memory_addr`, `reference`, `pipeline_select`, `stack_addr`,
+`open_messages_popover`, …). Every Run surface reads `cx.run_view`
+(`RunView`: the last stop, the newest recorded step, breakpoint ticks, the
+goal in progress, the repeating exception, `live`, and `snapshot_gen`,
+which changes only when observable state changes and at most `SNAPSHOT_HZ`
+(4) times a second while running, D65), so caches are keyed by it and never
+rebuilt on a plain repaint.
+
+### 9.3 Tokens, themes, fonts and the kit
+
+* **Tokens** (`theme.rs`): `Palette` holds every semantic colour, stroke and
+  shadow (surfaces `canvas`, `panel`, `raised`, `field`; inks `ink`, `muted`,
+  `faint`, `label`; `accent`, `ok`, `warn`, `error` and their tints;
+  highlight fills `cur_bg`, `hi_bg`, `changed_bg`, `bad_bg`; syntax colours;
+  window tokens `scrim_soft`, `scrim`, `scrim_strong`, `on_scrim`,
+  `control_border`, `shadow_context`; …) for three themes: **Light**
+  (Blueprint), **Dark** (warm graphite) and **Phosphor** (green on black;
+  highlight fills are inverted, so text on them uses `cur_ink` / `hi_ink`
+  #050805 with syntax colours off, `wb::table::row_ink`). Code gets colours
+  only from `theme::palette(ui)` (alias `tokens`, `Tokens`) and
+  `palette_ctx(ctx)`; `ThemeId::from_visuals` tells the theme of a style. No
+  `Color32` literal exists outside `theme.rs`.
+* **Contrast**: every text token reaches 4.5 : 1 against its theme's panel,
+  canvas and field (`faint` only against panel and canvas), except six
+  documented pairs that the placement rules keep off screen (`faint` only on
+  panel and canvas; Light `label` / `ok` / `warn` never on field; Dark
+  `error` never on field). Theme tests check the tokens.
+  `panels::testing::audit::assert_readable` checks painted frames: every
+  text run reaches `MIN_CONTRAST` 2.2 : 1 against what is under it (D63),
+  and the placement rules by token identity; disabled text and dimmed
+  regions are exempt. Every surface's tests render it in all three themes
+  through the audit (`theme_audit/` covers the kit, the workbench chrome,
+  each stage, the windows and a glyph sweep).
+* **Visuals** (`appearance.rs`): one egui `Style` per theme built from the
+  palette (widget fills and strokes, selection, the dark `wb::tooltip`
+  look), applied with the text sizes when the settings change.
+  `ctx.set_theme` selects Light or Dark egui visuals; Phosphor is the Dark
+  slot with the Phosphor palette. The canvas grid is drawn behind the docks
+  (`wb::canvas::grid`); Phosphor adds a 120 px vignette and scanlines drawn
+  above every layer, modals included (`wb::canvas::scanlines`). The CSS
+  text glow of the boards is not rendered (D7).
+* **Storing Phosphor** (D60): `ThemePref` keeps its three serialized
+  variants (Light, Dark, System). Phosphor is stored as `theme: Dark` plus
+  `Settings.phosphor: true` (serde default false), so an older build reads
+  the file as Dark instead of failing to decode the settings. Code uses
+  `ThemeChoice { Light, Dark, System, Phosphor }` through
+  `Settings::theme_choice()` / `set_theme_choice()` and
+  `Command::SetTheme(ThemeChoice)`. View ▸ Theme and the Settings ▸ Display
+  theme cards (System as a split Light/Dark card) set it.
+* **Fonts** (`fonts.rs`, `build.rs`): `fonts::install(ctx)` runs before the
+  first pass (and in every test harness that renders) and registers named
+  families for the weights the type roles use (`sans-500`, `sans-600`,
+  `sans-700`, `mono-500`, `mono-600`). `build.rs` sets
+  `cfg(mips_plex_fonts)` only when all seven files of `fonts::PLEX_FILES`
+  are in `crates/mips-gui/assets/fonts` (Plex Sans 400/500/600/700 and Plex
+  Mono 400/500/600, release 1.1.0, with `OFL.txt`), and reruns when that
+  folder changes. They are bundled, so the app renders IBM Plex. To change
+  or re-add them, put the seven TTFs in that folder (the README there lists
+  the files and their roles); without them the named families are copies of
+  egui's fonts, so the weights look like 400. Glyphs the fonts lack
+  (▾ ▸ ● ▲ ✕ ✓ ◀ ▶ ❚ ⤢ → ← ⮩ ⮪ ◐ ⏳ ⇧ …) are never typed: `wb::icons`
+  paints them, and running text uses `wb::text::label_with_glyphs`;
+  `wb::text::missing_glyphs` finds unsupported characters in a test.
+* **Sizes**: board px are at the default 14 pt. Chrome scales with
+  `wb::metrics::chrome_scale` = `clamp(font_size / 14, 0.85, 1.6)`; at 14 pt
+  text is 1.12 × the board px, so every fixed width that holds text goes
+  through `wb::metrics::text_w(ui, px, mono)`.
+* **The `wb` kit** (`wb/`): `text` (type roles `TypeRole`, `rich`,
+  `label_with_glyphs`), `icons` (`Icon`, painted glyphs), `button` (Primary,
+  Secondary, Ghost, Pause, Ok, Mini, dialog kinds, `checkbox16`, `radio14`,
+  `key_chip`), `tabs` (`stage_tabs`, `segmented`), `chip` (`ChipKind`),
+  `banner` and notices (`wb::Role` tinted strips, `wb::Tone` text colours),
+  `table` (row fills and states, `dashed_rule`, `row_ink`), `input`
+  (`text_field_h`), `focus` (the focus ring, `track` once per frame),
+  `tooltip`, `section`, `menu` (menu rows for the app menu, More ▾, the Speed
+  menu and context menus), `window` (`ModalSpec`, `MODAL_ORDER`,
+  `tool_window`, `tool_window_resizing`), `bitfields` (the shared field-box
+  widget of Encoding and Inspector), `canvas` (grid, scanlines), `metrics`,
+  `space` (spacing scale) and `gallery` (a test-only page of every
+  component). Widgets restyle one `Ui` with `*ui.visuals_mut() = …`, never
+  `ui.set_visuals`.
+
+### 9.4 Header, status bar, history bar
+
+* **Header** (`header.rs`, 56 px): the MIPS/LAB logo (opens the app menu),
+  the stage tabs, a divider, the stage's controls, a hint, and on the right
+  Breakpoints (Run), Settings (gear) and Help ("?", the Reference window).
+  * Write: New, Open…, Save, Undo, Redo, Find, **Assemble F3**, and a hint.
+  * Assemble (`assemble_stage::header`): Assemble / Re-assemble F3, Export
+    dump…, Back to edit and the primary (Start run F5; with a stale build,
+    Re-assemble & run F5, or Run old build F5 when auto-assemble is off,
+    D22), and a hint ("or Step F7 to begin one instruction at a time", the
+    warning count, or why an old build runs).
+  * Run (`run_controls::run_controls`, output frozen): ◀ Back F8, Step F7,
+    Over F10, Out F11, Reset F12, the primary (▶ Run F5, Continue F5,
+    ❚❚ Pause F6, or ↻ Run again F5 once halted, D4), `Speed {n}/s ▾` (presets
+    1, 2, 5, 10, 30, 100, 1,000, 10,000 instr/s and Max) and
+    `Breakpoints {n}`. Disabled buttons say why on hover.
+  * The header fits its width (`header::fit`): it measures every part with
+    the active fonts and takes the first arrangement that fits, starting
+    from the layout mode's (Medium shortens Speed and Breakpoints; Compact
+    moves Out, Reset, Speed and Breakpoints into **More ▾**; then hints and
+    labels shorten). Controls never overlap, down to 960 px at 24 pt.
+* **Status bar** (`status_bar.rs`, 34 px × scale, caps): a lead (coloured
+  dot and state word), items and a right-hand hint, built per stage by
+  `status_bar::line_for`. Write: EDITING, the file, NOT ASSEMBLED or CHANGED
+  SINCE {hh:mm} (the build the source changed since), and the next key.
+  Assemble: ASSEMBLED / FAILED / STALE with the error and warning counts
+  (the Report's count: assembler warnings plus unused labels; R92) and the
+  entry point. Run: the SS §8.2 table (`status_bar/run.rs`), e.g. PAUSED ·
+  PC · STEP n · DELAY SLOTS OFF, BREAKPOINT … HIT 6 TIMES · F5 CONTINUES TO
+  THE NEXT HIT, RUNNING, WAITING FOR INPUT, FINISHED, EXCEPTION, REWOUND.
+  The newest notice shows on the right for a few seconds. In Run, STEP n
+  opens Statistics and the PC focuses the Machine tab.
+* **History bar** (`history_bar.rs`, Run only, 30 px): the recorded steps
+  on a track, the knob at the current step, the recorded future hatched
+  after a rewind, a tick per breakpoint hit, and a label (`step 175 · ticks
+  = breakpoint hits · drag to rewind`). Pressing or dragging rewinds
+  (`Action::RewindTo`, at most one seek per frame); the rewound banner's
+  "Jump to latest" (`Action::JumpToLatest`) goes back to the newest step.
+
+### 9.5 App menu, toasts and windows
+
+* **App menu** (`menus.rs`, under the logo): one panel with five columns,
+  FILE · EDIT · RUN · VIEW · HELP, holding every command with its shortcut
+  (`Ctrl+⇧+S` with a painted ⇧). Items that do not apply are greyed, not
+  hidden, and say why on hover. FILE: New, Open…, Open Recent (inline, More…,
+  Clear recent files; a missing file is greyed and removed from Recent when
+  opening it fails), Examples ▸ by category, Save, Save As…, Export ▸ (seven
+  exports in three groups), Exit. EDIT: Undo, Redo, Cut, Copy, Paste, Find,
+  Replace, Go to line…, Toggle comment (outside Write they act on the editor
+  and switch to Write, D58). RUN: Assemble, Run / Continue / Run again,
+  Pause, Step, Back, Step over, Step out, Reset, Run to cursor, Toggle
+  breakpoint, Breakpoints…, Clear all breakpoints, Program arguments…,
+  Branch delay slots. VIEW: Console / Machine dock / Registers dock, Go to
+  panel ▸ (every tab, grouped by stage), Statistics…, Reset layout, Larger /
+  Smaller / Reset text size, Theme ▸ (Light, Dark, Follow system, Phosphor),
+  Settings…. HELP: Getting started, Reference, Keyboard shortcuts, Welcome
+  tips, About MIPS/LAB. Keyboard: Up/Down within a column, Left/Right between
+  columns (Right enters a submenu), Enter, Esc. The menu bar, the toolbar
+  row and the Settings quick-toggle menu of the first build are gone (D9).
+* **Notifications** (`notify.rs`, `toasts.rs`): every note the shell gives
+  goes through `Notifier::note`, which updates the status bar and, by the
+  policy of D3 / WN §4.3, may show a card. Success, Warning and Error notes
+  become cards (a few routine warnings stay in the status bar); Info only
+  for discrete events (New file, Paused, Reset, Reached the cursor line,
+  Paused at breakpoint, Layout reset, session restore, stage yanks). Cards
+  stack bottom-right over the workspace, newest at the bottom, at most 3
+  (a fourth drops the oldest non-error card); Info, Success and Warning
+  cards live 6 s, **errors stay until dismissed** (a later successful
+  assembly dismisses "Assembly failed"), Undo cards 10 s with a timer bar,
+  session-restore cards 10 s; hovering pauses the timer, and cards under a
+  modal or the Reference window are held with their timers paused. A card
+  equal to the newest one restarts it. Actions: **Open Messages** (in Write
+  the editor's "files opened this session" popover, D25; elsewhere the
+  Messages tab), **Undo** (Clear all breakpoints, Reset layout, Restore
+  defaults), **Show** (a stage), **Go to console**, **Dismiss**. The toast
+  layer is `Order::Middle`, kept on top of that order every frame, so it is
+  above the docks and tool windows and below menus, popovers and modals.
+* **Windows** (`app/windows.rs`; every window's `show` takes one
+  `dialogs::WindowCtx` and returns its own events). Modals (`wb::window`,
+  `MODAL_ORDER` = `Order::Tooltip`, on a scrim) block the shell's shortcuts
+  (`modal_open()`, D61): the unsaved-changes prompt (Save / Don't save /
+  Cancel on New, Open, Examples and Exit; it counts the changed lines),
+  the syscall dialogs, Settings (`Order::Foreground` so its dropdowns draw
+  above it), Welcome, Keyboard shortcuts, About and the Export sheet. The
+  Reference window (soft scrim) and the tool windows (Breakpoints,
+  Statistics, Included file, Memory range) keep every shortcut live. Every
+  window opens inside the workspace, below the header.
+  * **Settings** (`settings_ui/`): a 900 × 700 modal with the pages Machine,
+    Program arguments, Assembler, Editor and Display, with previews (an argv
+    table, the editor, the theme cards, a pseudo-instruction expansion on
+    hover); it can open on a page and option (`Action::OpenSettingsAt`),
+    says when a change reassembles or resets the program, and Restore
+    defaults (keeping recent files and the Welcome toggle) offers Undo.
+    Program arguments are one line split by `config::split_program_args`
+    (§4.7) and shown with `join_program_args`. The Step-back history hint
+    says each step costs about 0.75 KB (§4.7). The Machine page has the
+    opt-in keyboard queue cap (16 keys, D31).
+  * **Reference window** (`reference_window.rs`, 1160 × 770): the
+    Reference browser (search, topics, instructions by category,
+    pseudo-instructions, directives, syscalls, registers, exceptions,
+    rendered markdown with tables) with history buttons; Esc clears the
+    search, then closes.
+  * **Breakpoints** (`breakpoint_list/window.rs`): every breakpoint with an
+    enable dot, address, label + offset, source line, statement and hit
+    count; the row of the current stop is hot; Disable all; Clear all with
+    Undo; it resizes vertically only.
+  * **Statistics** (`statistics.rs`): instructions executed and the
+    instruction mix (ALU, loads, stores, branches, jumps, syscalls, floating
+    point, other) with percentages and bars, branches taken, memory
+    accesses, exceptions and interrupts (live, restored by step-back), and
+    the pipeline model's cycles and CPI over the trace window with a bar
+    splitting the cycles into issue, fill, stalls and flushed slots; Copy as
+    text.
+  * **Export** (`export_sheet.rs`): File ▸ Export, the Export menu and the
+    Report's "Export dump…" open a preview sheet before the Save dialog: the
+    seven exports (text segment as hex words / binary text / raw bytes; data
+    segment dump; Memory range…; Registers…; listing), a preview of the file
+    and a stale banner with "Assemble F3" when the loaded program is older
+    than the source. Exporting never reassembles or resets: it uses the
+    loaded program; with none loaded, the program-only exports assemble a
+    copy of the source without loading it; memory and register exports need
+    a loaded program. The data dump covers every data declaration
+    (`Program::data_ranges()`) plus the heap allocated with sbrk and the
+    stack in use; the register dump has GPRs, PC, HI, LO, FPRs as float and
+    double pairs, the FP condition flags and CP0 with decoded fields.
+  * **Memory range** (`range_dialog.rs`): start and end as an address (bare
+    digits are hex), a label or a `$register`, optionally ± an offset; the
+    end may be `+length`; prefilled from the rows the Memory tab shows
+    (`nav.memory_view`); quick picks, radio formats (hex + ASCII dump, words,
+    raw bytes), errors on the offending field and a preview.
+  * **Included file** (`include_viewer/`): a read-only view of an
+    `.include`d file (line numbers, the editor's highlighter, the PC line,
+    breakpoints toggled from its gutter, that file's diagnostics, Follow
+    PC), opened by a `GotoSource` into an included file outside Write and
+    when execution stops in one. The same body draws the editor's read-only
+    include tabs.
+  * **Syscall dialogs** (50–59): modal windows for `IoRequest` dialog kinds,
+    answered with `machine.respond_dialog`; while typing, a hint predicts
+    the `$a1` status the syscall will return, using the syscalls' own
+    parsers (`parse_dialog_int`, `parse_f32`, `parse_f64`; for 54 the length
+    in characters, one Latin-1 byte each). Answers are replayed after
+    step-back (§4.7).
+  * **Welcome** on first run (toggle "Show tips when the simulator starts"
+    in Settings ▸ Display; Help ▸ Welcome tips reopens it), **Keyboard shortcuts** (every shortcut, including the
+    Stages section and the editor's keys; its Licenses link opens About),
+    **About MIPS/LAB**.
+
+### 9.6 The stages' surfaces
+
+* **Write**. The Editor (`panels/editor/`) is an `egui::TextEdit` with a
+  syntax-highlighting layouter (mnemonics, pseudo mnemonics, directives,
+  registers, numbers, strings, chars, comments, labels, macro params;
+  colours from the palette), cached by revision; an identifier directly
+  followed by ':' is a label definition even when it is a mnemonic (§5.1).
+  Around it: file tabs (the main file, then read-only tabs for each
+  `.include`d file), a gutter with line numbers, breakpoint dots
+  (`ToggleBreakpointAtLine`), the PC line and diagnostic marks, squiggles
+  under the token a diagnostic points at, an overview ruler, a long-line
+  marker, a single-row find/replace with match case, whole word and
+  regular expressions (`regex-lite`), go to line with a hint, Tab inserts
+  spaces, auto-indent, Ctrl+/ toggles `#` comments, and a footer (Ln, Col,
+  MIPS32 assembly, tab width, problem count). Hovering a word shows a hover
+  card (the docs summary, the register's conventional use and a
+  "preserved" verdict only when `RegisterDoc::convention()` gives one,
+  plus "on this line" diagnostics); clicking a squiggle opens the error
+  popover with its quick fix. F1 opens the Reference card of the word at
+  the caret; on a label, macro or `.eqv` constant the program defines it
+  jumps to the definition. A blank document shows a start chooser (a
+  template or an example to start from). Problems come from `doc.problems()`: the last
+  assembly of this revision or the live check, which assembles the text on
+  a worker thread 350 ms after the last change and runs the lints
+  (`live_check.rs`, `lints.rs`: unused data labels, the delay-slot check as
+  one grouped card while delay slots are off, `$k0`/`$k1` writes outside
+  `.ktext`). Quick fixes come from "did you mean" in assembler messages
+  (`quickfix.rs`) and apply as one undo step. The dock: **Reference** (the
+  card for the caret's word, pinned by F1, with Insert template and
+  did-you-mean), **Outline** (sections and labels; the one holding the
+  caret is hot), **Problems** (cards with locations and fixes), **Examples**
+  (opened through the unsaved prompt as a copy, D17). Every change calls
+  `doc.mark_edited()`; `nav.editor_line` scrolls to a line.
+* **Assemble**. The **Listing** (`panels/text_segment/`): `.text`, `.data`
+  and (when the program has kernel text) `.ktext` segments; ADDRESS, CODE,
+  BASIC, LINE, SOURCE columns; pseudo-instruction parts shown or folded
+  ("Show pseudo expansions"); Hex / binary code; a stale banner and the
+  dock-wide stale strip when the source changed since the build (with the
+  changed-line hunks of `text_diff.rs`); a warnings strip; a footer; the
+  failure view after a failed assembly (with Locate file… for a missing
+  include). Selecting a row drives **Encoding** (bit fields, format,
+  operation with this line's operands, little-endian bytes, the whole
+  expansion; a data word read six ways). **Report** (`build_report.rs`):
+  the status card, counts (instructions, data bytes, labels, pseudo-ops,
+  procedures, includes), the instruction mix, message cards (folded after
+  the last whole card, "… and N more messages · Show all") and the call to
+  action. **Labels & Variables** (`Tab::Symbols`): every label with
+  address, type, value, segment, global and line; type is `code` for text
+  labels, else the declaration at its address from `Program::data_items`
+  (§5.6: `.word ×3`, `.asciiz`, `.double`, `.space 32`); values are read
+  as declared (integers, `→name` for a word holding a label's address,
+  floats, quoted strings, `.space` as text, words or hex); a failed attempt
+  shows its labels from `AsmReport::symbols`. **Memory layout**: the eight
+  regions (MMIO, .kdata, .ktext, stack, heap, .data, $gp / .extern, .text)
+  with addresses and notes, the handler line ("no handler — exceptions stop
+  the program", D29), bitmap overlaps and "deepest recursion seen: {n}
+  frames ({label})" (D28). A failed assembly keeps the last good build
+  loaded (D18): `doc.kept_build_at` makes the failure view and the Report
+  say "your last good build ({hh:mm}) is untouched".
+* **Run**. The **Code view** (`panels/code_view/`): the source of the
+  loaded build (snapshotted at assembly), the PC row, breakpoints in the
+  gutter, per-line hints of what each line did the last time it ran and
+  `next →` for the PC line (from `Machine::preview_next`), `(last time)`
+  for older values, a counts mode (`exec_count`), a crumb (`main ▸ fact ×3 ▸
+  line 89`) and at most one story banner from the run situation (paused at
+  a breakpoint with Disable / Remove, exception with no handler, handler
+  loop after 100 repeats, bad jump, rewound, end of history, silent
+  division by zero, …); follow-PC scrolling, a context menu (Inspect this
+  instruction, Set / Clear breakpoint, Run to here, Show in Memory, Show in
+  Pipeline, copy address / machine code / basic instruction / source).
+  **Machine**: the data path of the next instruction (PC → Instr → Regs →
+  ALU → Data mem, lit by what it uses), the write-back bracket, an alert,
+  and the memory segments with the bus line at the bottom; each part links
+  to its Reference topic. **Pipeline**: a compact timeline with a pager, the
+  hazard sentence and a CPI foot; Show in Pipeline selects the newest row
+  with a PC (D27). **Devices**: the bitmap display and the keyboard &
+  display side by side (settings mode for unit, display size and base;
+  chips `{n} keys queued`, or with the cap `{n} / 16 queued` and `RX overrun
+  · {n} keys lost`; an overlap warning when the display overlaps program
+  data). **Inspector**: the card of the selected or current instruction
+  (fields, format, operation, operand values, branch target and whether it
+  is taken, memory address), the decoder playground and the Number
+  converter. **Registers** (a 4-column grid with change, bad and warning
+  outlines and notes, edit popover), **FPU** (singles, doubles of even
+  pairs, condition flags), **CP0** (banner, BadVAddr / Status / Cause / EPC
+  cards with bit chips and state notes; badge ● or ◐), **Memory** (Words /
+  Bytes / Words + Binary views, jump chips, Go to with format, the edit
+  card, recent writes, `$sp`/`$fp`/`$gp` and label notes, BadVAddr outline;
+  writes `nav.memory_view`), **Stack** (the words from `$sp` up, grouped
+  into frames from the core call stack with the saved slots named, repeated
+  frames folded, a runaway-recursion banner at ≥ 1,000 frames; badge ▲),
+  **Variables** (the program's data labels as declared with live values,
+  expansion, Watch and Show as, D24), **Console** (wrapped output with
+  control-character tokens and folded repeats, the trimmed strip, the input
+  bar with type-ahead, its prompt and validation for ReadInt / ReadFloat /
+  ReadDouble, single-key ReadChar, a multi-line paste queue, D45; Load
+  input… with ⟳, Copy, Save…, Clear; a footer with the halt status) and
+  **Messages** (the log with kind chips, time, kind and location columns,
+  grouped repeats `×N`, at most 10,000 entries with a cap strip, click →
+  `GotoSource`). Values changed by the last step are outlined; while
+  paused, registers and memory can be edited (`Machine::edit_registers`
+  / `edit_memory`), and Back undoes the edit.
+
+### 9.7 Run model
+
+* **Run loop** (`run_loop.rs`, on the UI thread): at Max speed
+  `Machine::run(10_000)` repeatedly for about 12 ms per frame, then
+  `request_repaint()`; at a paced speed it credits `dt × speed` and steps
+  one instruction at a time (`request_repaint_after`). A `sleep` syscall
+  pauses for its duration. Breakpoints are checked before every instruction
+  except the first of a command. Step over / Step out (§4.7 goals) run at
+  maximum speed whatever the speed setting, check `goal_reached` before
+  every executed instruction, and stop at breakpoints, input waits and
+  halts; Pause, Back and Reset cancel them. Machine events are drained into
+  the Messages log every frame (`DivByZero` as a Warning).
+* **Run situation** (`run_state.rs`): `classify` turns the machine, the run
+  view and the loop into `RunSituation { phase, last, overlays, step }`
+  once per frame (`Phase`: Idle, Ready, Running { goal, sleeping },
+  Waiting, Paused, Finished { code, exit2 }, DroppedOff, Stopped(Stop);
+  `LastStop`: why the machine is where it is; overlays: in the exception
+  handler, a handler loop, rewound, …); the header, the status bar,
+  the Code view's banner and crumb, the Machine tab and the console read
+  it. `HANDLER_LOOP_MIN` = 100 repeats of the same exception (= RB's
+  `STUCK_REPEATS`, D59); the stuck-handler diagnostic is logged once the run
+  stops.
+* **Rewind and replay** (`app/run.rs`): the newest step reached is a
+  high-water mark. Back and history-bar seeks move behind it ("rewound");
+  Step, Continue and forward seeks replay the same recorded future (dialog
+  answers included). Seeks ignore breakpoints and stop before file syscalls
+  13–16 with "Replay stopped before a file syscall — Step (F7) runs it
+  again." (D32, D33). A load, reset, assembly or debugger edit drops the
+  recorded future (`on_timeline_reset`, `on_state_edited`).
+* **Run again** (D4): F5 on a halted program is Reset + Run
+  (`UiState::can_run()` is true when halted).
+* **Breakpoints** (`app/breakpoints.rs`, `breakpoint_list.rs`) are kept by
+  source line (file, line, word of the expansion): across reassembly, also
+  after a failed one; when another file is opened (remembered per file
+  path, at most 50 files); and across restarts (in the session). The
+  `BreakpointBook` is the single source: enabled breakpoints go to the
+  machine, disabled ones are kept apart (never stop execution) and stored
+  too; hit counts are counted per address, cleared on load, assemble and
+  Reset, and not rewound by Back (D12). Clear all breakpoints also forgets
+  the remembered lines, with Undo.
+* **Assembling** (`app/assemble.rs`): `assemble_report(&doc.text, &AsmOptions
+  { allow_pseudo, delay_slots, file_name, base_dir })`; the `BuildReport`
+  goes to `doc.last_build` after every assembly, success or failure. On
+  success `machine.set_config(..)` (with `working_dir = doc.dir()`),
+  `machine.load(..)`, the breakpoints map back to addresses and the Code
+  view's sources are captured; on failure the last good build stays loaded
+  (D18). Run and Step assemble first when the source changed and
+  auto-assemble is on. `.include`d files have their modification times
+  recorded; when one changes on disk (checked about once a second while a
   program is loaded, and before Run, Step, Reset, F9 and exports) the
-  program counts as out of date (`Document::needs_assemble`: editor banner,
-  auto-assemble) and a warning is logged once. A GotoSource into an included
-  file (Messages, Text Segment, Labels, Breakpoints) and execution stopping
-  in one open the read-only **Included file** window (line numbers, syntax
-  highlighting, the PC line, breakpoints toggled from its gutter, that
-  file's errors and warnings, Follow PC); the loaded program is never
-  unloaded for it.
-* **Syscall dialogs** (50–59): modal windows for `IoRequest` dialog kinds;
-  answer with `machine.respond_dialog`. While typing, a hint predicts the
-  `$a1` status the syscall will return, using the syscalls' own parsers
-  (`parse_dialog_int`, `parse_f32`, `parse_f64`; for 54 the length in
-  characters, one Latin-1 byte each).
-* **Settings window**: machine (delay slots, start at main, program
-  arguments, self-modifying code, history limit, file I/O), assembler (allow
-  pseudo), editor (font sizes, tab width, line numbers), display (theme,
-  register names, change highlighting, register and memory value formats;
-  the memory formats are the Memory panel's, Double included). Program
-  arguments are one line split by `config::split_program_args` (§4.7:
-  blanks separate, single or double quotes group, backslashes are literal
-  except before a quote; an unclosed quote is shown and the previous
-  arguments are kept) and shown with `join_program_args`; they are stored in
-  `MachineConfig::program_args` and passed at the next load or Reset (the
-  window says when the loaded program received other ones). The history hint
-  says each step costs about 0.7 KB (matching §4.7).
-* **Welcome window** on first run with quick-start tips (toggle in settings).
-* Keyboard shortcuts as listed above (F3, F5–F12: F10 Step Over, F11 Step
-  Out) plus Ctrl+N/O/S, Ctrl+Shift+S, Ctrl+F, Ctrl+H, Ctrl+G, Ctrl+/ (toggle
-  comment, handled by the editor).
-* Apply theme and font sizes (body + monospace) to the egui style.
+  program counts as out of date and a warning is logged once.
+* **Files** (`app/files.rs`, `files.rs`): rfd dialogs (`*.asm *.s *.mips`),
+  the unsaved prompt on New / Open / Examples / Exit (the close request is
+  intercepted with `ViewportCommand::CancelClose`), recent files, dropped
+  files (with a drop hint), the window title with the file and a modified
+  marker. Files are decoded with `syscalls::decode_text` (UTF-8 with or
+  without a BOM, or UTF-16 with one, converted with a logged warning; text
+  that looks like UTF-16 without a mark or is not valid UTF-8 is logged
+  too); the line ending found (LF or CRLF) is kept when saving.
 
-### 9.2 Editor & Messages (EDITOR agent)
-* `egui::TextEdit::multiline` with a syntax-highlighting layouter (mnemonics,
-  pseudo mnemonics, directives, registers, numbers, strings, chars, comments,
-  labels, macro params; colours from `theme::Palette`), cached by revision.
-  An identifier directly followed by ':' is a label definition even when it
-  is a mnemonic (`b:`, `abs:`, §5.1).
-* Gutter with line numbers, breakpoint dots (click → `ToggleBreakpointAtLine`),
-  current-PC line marker/highlight (when the program is loaded from this
-  document and the PC maps to file 0), error/warning markers with tooltips
-  from `doc.diagnostics`.
-* Find/replace bar (Ctrl+F / Ctrl+H; next/prev, match case, replace, replace
-  all), go to line (Ctrl+G), auto-indent, Tab inserts spaces, Ctrl+/ toggles
-  `#` comments. Hover a mnemonic → tooltip with its summary from `docs`
-  (registers: their conventional use, and a "preserved" verdict only when
-  `RegisterDoc::convention()` gives one). F1 opens the Reference page of the
-  instruction / directive / register at the caret; on a label, macro or
-  `.eqv` constant the program defines, it jumps to the definition
-  (`Action::GotoSource`) and says what the name is; any other word fills the
-  Reference search.
-* Banner "Source changed since last assemble" when a program is loaded and
-  `doc.needs_assemble()`.
-* Consume `nav.editor_line` (scroll to it, place the cursor; a line of an
-  included file is shown in the shell's Included file window, §9.1).
-* Call `doc.mark_edited()` on every change.
-* Messages panel: entries coloured by kind with icons, click → `GotoSource`,
-  filter by kind, clear, copy all; auto-scroll on new entries. Repeated
-  runtime events (the same exception cause at the same PC, or the same
-  runtime note) are one entry with an "x N" count; the log keeps at most the
-  newest 10,000 entries and says how many older ones were dropped.
+### 9.8 Persistence
 
-### 9.3 Text segment, Inspector, Labels (EXECVIEW agent)
-* Text segment: virtualised table (`egui_extras::TableBuilder` or
-  `ScrollArea::show_rows`) of all `program.text` entries (user then kernel,
-  with section headers): breakpoint toggle, label (if one is defined at the
-  address), address, machine code (hex; optional binary column), basic
-  (disassembly with label names for targets; register names per
-  `settings.reg_names`), source (line number + statement; continuation words
-  of an expansion are indented/marked). Current PC row highlighted with an
-  arrow, auto-scroll when it moves (toggle "follow PC"). Click selects (sets
-  `nav.inspect_addr`), double-click → `GotoSource`, context menu (toggle
-  breakpoint, run to here, show in memory, show source, reference for this
-  instruction). Consumes `nav.text_addr`. Placeholder text when nothing is assembled.
-* Inspector: for `nav.inspect_addr` (or the current PC when "follow PC"):
-  address, hex, binary, disassembly, format (R/I/J/…), a coloured bit-field
-  diagram from `isa::field_layout` (name, bit range, binary, value, meaning),
-  docs summary + `render_operation`, live operand values from the registers,
-  branch target and whether it would be taken now, memory address for
-  loads/stores. When no instruction was assembled at the shown address, the
-  note follows `Machine::is_executable` (the fetch rule, §4.2): the word runs
-  next (self-modifying code on: any mapped word, zero = nop), execution drops
-  off the end (a zero word at the end of the user program), or the next step
-  stops the program. Plus a **decoder playground**: type a hex word → decode,
-  or type one assembly line → assemble (via `assemble` in a scratch program)
-  and show its encoding(s); and a **Number converter** mode: type a value
-  (decimal, hex, binary, 'characters' (Latin-1), a real number, or a
-  hex/binary pattern of more than 32 bits = a double's bits; a 'read as'
-  selector overrides the automatic choice) and see the 32-bit word as hex,
-  nibble-grouped binary, signed, unsigned, bytes in memory, characters and
-  float reading; the IEEE-754 single fields (sign, exponent with bias 127,
-  fraction with implied 1, kind, value) with clickable bits, the exact stored
-  value and whether the typed number is stored exactly; and the double
-  encoding (bias 1023, high/low words) likewise.
-* **Labels & Variables** (tab title; `Tab::Symbols`): filterable table of
-  symbols (name, address, type, value, segment, global, line). Type is
-  `code` for .text/.ktext labels; for a data label it is the declaration at
-  its address from `Program::data_items` (§5.6; unlabelled declarations of
-  the same kind that directly follow, and `.ascii` followed by `.asciiz`,
-  belong to it): `.word ×3`, `.asciiz`, `.double`, `.space 32`; `label` when
-  nothing is declared there. Value is the **current** memory contents read
-  as declared: integers in decimal (a word holding a label's address shows
-  `→name`), floats/doubles, strings quoted with escapes (Latin-1, §6.2),
-  `.space` as text when it holds text, as words when word-aligned, else hex
-  bytes. It is shortened to the column and highlighted when
-  `run.recent_writes`/`machine.last_writes` touch it; the tooltip lists every
-  element (index, address, value, raw hex). Code labels show their first
-  instruction. The filter matches names, `0x` addresses, directives
-  (`.word`) and `code` (plus a "Variables (data labels)" filter); sort by
-  type; "Copy value" in the context menu. Click → `ShowInText` /
-  `ShowInMemory` by segment; double-click → `GotoSource`.
+eframe storage keys (`persist.rs`). Every stored struct uses serde defaults,
+so older files load and newer fields start at their default.
 
-### 9.4 Registers & Memory (STATE agent)
-* Registers: tabs **Integer** (32 GPRs: number, name, value; plus PC, HI, LO),
-  **Floating point** (`$f0..$f31` raw hex + float; doubles for even pairs;
-  condition flags 0–7), **Coprocessor 0** (BadVAddr, Status, Cause, EPC with
-  decoded bit fields: IE, EXL, UM, IM bits; BD, IP bits, ExcCode + name).
-  Value format selector (`settings.reg_format`); changed values (vs
-  `run.prev_cpu`) highlighted; double-click to edit when not running
-  (`format::parse_value`); tooltips with all formats and the register's
-  conventional use (`docs::gpr_docs`).
-* Memory: segment quick-jump buttons (.data, .extern/$gp, heap, stack/$sp,
-  .text, .kdata, MMIO), go-to box (address or label), virtualised rows of
-  16 bytes over a large window (page up/down), word columns in
-  `settings.mem_format` (hex/decimal/unsigned/binary/float/ASCII), or
-  **Double** (two 8-byte IEEE-754 doubles per 16-byte row, low word first;
-  selecting Double sets `mem_format` to Float, and choosing any other format,
-  here or in the Settings window, turns it off; remembered across sessions),
-  or byte view, ASCII column, recently written bytes highlighted
-  (`run.recent_writes`, `machine.last_writes`), markers for `$sp`, `$fp`,
-  `$gp` and labelled addresses, hover tooltip (int/unsigned/binary/float/
-  ASCII/disassembly, plus the double formed with the other word of its
-  8-byte-aligned pair), click to edit a word when not running (in the Double
-  format: a double, or a `0x` 64-bit pattern, written to both words). A
-  **stack view** mode lists words from `$sp` upward with offsets (`$sp+0`,
-  `$sp+4`, …) and `$fp`. Consumes `nav.memory_addr`, and every frame it is
-  drawn writes (does not consume) `nav.memory_view` = `[start, end)` of the
-  rows it shows, which prefills File ▸ Export ▸ Memory range….
+| Key | Holds |
+|---|---|
+| `mips.settings` | `Settings` (theme + `phosphor` (D60), text sizes, `MachineConfig` incl. `key_queue_cap`, assembler options, formats, speed, bitmap and pipeline options, recent files, `live_check`, `lint_hints`, `listing_show_expansions`, `show_welcome`, …) |
+| `mips.session` | `Session`: the file path, the text when it is not safely on disk (untitled or unsaved) with `dirty` and `draft_at`, the example name, the line ending, `breakpoints` and `disabled_breakpoints` by source line |
+| `mips.breakpoints` | `BreakpointStore`: breakpoints per file path (at most 50 files), with `disabled` |
+| `mips.wb.write`, `mips.wb.assemble`, `mips.wb.run`, `mips.wb.run_compact` | one `StageLayout` each: the `DockState<Tab>`, `user_sized`, `hidden_groups`, `hidden_tabs` (field-level defaults; no struct-level default) |
+| `mips.wb.meta` | `WbMeta { version: WB_LAYOUT_VERSION (1), legacy_layout_seen }` |
 
-### 9.5 Reference, Console, Bitmap, Keyboard (DEVICES agent)
-* Reference: search box + navigation list (Topics, Instructions by category,
-  Pseudo-instructions, Directives, Syscalls, Registers, Exceptions) and a
-  detail view; renders the lightweight markdown of topics; instruction pages
-  show syntax, format, encoding fields, operation, example, notes; "copy
-  example" button; register pages show a "Preserved" verdict only when
-  `RegisterDoc::convention()` gives one. Consumes `nav.reference`; a
-  `Search` target opens a page only when the text names it (each word a key
-  or most of one), otherwise the search box shows the filtered list and the
-  page stays.
-* Console: monospace output (`machine.console`; display rows are indexed
-  incrementally on logical offsets, so printing, stepping back and dropped
-  output each cost about one row; auto scroll). When the console has dropped
-  old output (`Console::dropped_bytes()`; it keeps the newest 4 MiB, §6.2), a
-  note above the output says "N earlier bytes not shown". Toolbar: Copy,
-  Save… (writes the output shown to a .txt file, default
-  `<stem>_output.txt`), Clear, Load input… (queues the lines of a text file
-  — decoded like a source file — as console input, one line per read; ⟳
-  queues the same file again, e.g. after a reset). Input line: Enter →
-  `SubmitInput`; pasting text with line breaks submits every line in order
-  (CRLF normalised, a final line break adds no empty line; while
-  ReadInt/ReadFloat/ReadDouble waits only the first line is validated).
-  Shows `IoRequest::prompt()` and validates ints/floats when the machine
-  waits on `ReadInt`/`ReadFloat`/`ReadDouble`; in `ReadChar` mode a single
-  key submits; when no program is loaded or it has finished, the input line
-  is replaced by a readable explanation. A footer shows the halt status.
-* Bitmap display: MARS-style; settings `settings.bitmap` (unit size, display
-  size, base address presets: static data `0x10010000`, `$gp` `0x10008000`,
-  heap `0x10040000`, MMIO `0xffff0000`, custom); each unit = word
-  `0x00RRGGBB`; texture refreshed when `machine.mem.generation()` changes;
-  nearest-neighbour scaling to fit; hover shows unit coordinates, address, colour.
-* Keyboard & display: display area (`devices.display_text()`), a key-capture
-  area that sends typed characters to `devices.push_key` (Enter → `'\n'`),
-  live receiver/transmitter control bits, pending-key count, clear display,
-  short help explaining the four addresses.
+* Each stage layout decodes on its own: a missing one (while others are
+  stored) or one that fails to decode or cannot be repaired by the
+  normalisation gets its default, with a one-time `StageReset` note.
+* **Legacy `mips.dock`**: the old single-dock layout is only checked for
+  presence and never written again. When no `mips.wb.*` key exists but
+  `mips.dock` does, every stage gets its default and the one-time note
+  "Panel layout reset for the new Write · Assemble · Run workbench. View ▸
+  Reset layout restores it any time." is shown (D15). `mips.dock` is left
+  untouched, so an older build still finds its layout.
+* On start the session is restored: the file is reopened (a card says so;
+  if it is gone, a card says why and the path leaves Recent), or the
+  unsaved draft is restored with a card ("from {hh:mm}"). Restore cards are
+  held while Welcome is open and live 10 s after it closes.
+
+### 9.9 Keyboard shortcuts (`shortcuts.rs`)
+
+| Keys | Action |
+|---|---|
+| F3 | Assemble |
+| F5 | Run / Continue; Run again when the program has finished (D4) |
+| F6 | Pause |
+| F7 | Step |
+| F8 | Back (step back) |
+| F9 | Toggle breakpoint (editor line in Write, selected row in the Listing or Code view, else the PC) |
+| F10 / F11 | Step over / Step out |
+| F12 | Reset |
+| Ctrl+1 / Ctrl+2 / Ctrl+3 | Show Write / Assemble / Run (D8) |
+| Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S | New, Open, Save, Save as |
+| Ctrl+F, Ctrl+H, Ctrl+G, Ctrl+/ | Find, Replace, Go to line, Toggle comment (from any stage: they switch to Write, D62) |
+| Ctrl+Z / Ctrl+Y, Ctrl+X / C / V | Editor undo / redo, cut / copy / paste |
+| F1 | Reference for the word at the caret (Write dock card; the Reference window elsewhere, D10) |
+
+The shell's shortcuts (`shortcuts::SHELL`) match their modifiers exactly
+(Shift+F5 is not Run) and are consumed before the panels draw. Modals block
+them (D61); the Reference window and the tool windows do not. Help ▸
+Keyboard shortcuts lists everything, including a Stages section and the
+editor's own keys.
+
+### 9.10 Tests and screenshots
+
+* Shared, frozen harnesses: `panels/testing/` (`TestCtx`, the panel
+  harnesses `paint`, `regs`, `editor`, `reference`, `audit`, `scenarios`)
+  and the app `Harness` in `app/tests/mod.rs` (`Harness::new()` starts with
+  Welcome closed; `with_welcome()` opens it). Pure logic (classifiers,
+  stage models, text builders) has table-driven tests.
+* Performance checks never assert wall-clock time in the normal run; they
+  are `#[ignore]` benches that print numbers (`large_documents_stay_fast`
+  stays a normal test). The core benchmark (§4.7) must stay ≥ 5 M
+  instructions/s.
+* **Shots** (`shots.rs`, test-only): `Shot` renders the real `MipsApp`
+  headlessly with egui_kittest + wgpu at 1 px per point and saves PNGs to
+  `target/shots/<package>/`. Shot tests are `#[ignore]` and named
+  `shots_<package>_…`; run them one at a time (wgpu crashes when they run
+  in parallel): `cargo test -p mips-gui --lib -- --ignored shots_<package>_
+  --test-threads=1`. `docs_shots.rs` renders the README screenshots
+  (`shots_docs_*`), which are copied into `docs/screenshots/`.
+* The gate for every change: `cargo build --workspace`, `cargo test
+  --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo fmt --all -- --check`.
+
+### 9.11 Core additions for the workbench
+
+The overhaul added to mips-core only what the GUI needs to show, without
+changing execution results or the CLI's output (details in §4.7, §5.6, §6):
+
+* the shadow **call stack** (`call_stack`, `CallFrame`, `FrameKind`,
+  `call_stack_dropped`) and **deepest call** (`deepest_call`, `DeepestCall`);
+* **execution counts** (`exec_count`, `exec_counts`);
+* a side-effect-free **preview** of the next instruction (`preview_next`,
+  `Preview`, `RegSlot`, `MemPreview`);
+* **undoable debugger edits** (`edit_registers` with `RegTarget`,
+  `edit_memory`);
+* **dialog replay** after step-back (`replay_answers`,
+  `clear_dialog_replay`);
+* the **division-by-zero event** `MachineEvent::DivByZero { pc }` and
+  `last_div_by_zero()` (D49);
+* the opt-in **keyboard queue cap** (`MachineConfig::key_queue_cap`,
+  `Devices::KEY_QUEUE_CAP` = 16, `dropped_keys`, `queued_keys`; D31);
+* the console's **dropped lines** count (`Console::dropped_lines`);
+* the assembler's **symbols and data items on failure**
+  (`AsmReport::{symbols, data_items}`);
+* **pipe tables** in the docs markdown and the "Who saves what" table (D53).
 
 ---
 
@@ -1215,7 +1609,7 @@ theme_audit); the readability audit checks the colours actually painted
     error that says "turn on pseudo-instructions").
   * **Keys**: `--keys TEXT` (escapes as for `--input`; one Latin-1 byte per
     character) is queued with `devices.push_key` after load, as if typed in
-    the Keyboard & Display panel (§6.1). At the step limit, a program that
+    the GUI's Keyboard & Display (§6.1). At the step limit, a program that
     polled the keyboard (loads from 0xffff0000–0xffff0007 in the trace) with
     no key left gets a note naming `--keys`.
   * **Input** is handed to the machine one line at a time (`--input` escapes

@@ -14,6 +14,8 @@ pub mod clock;
 pub mod commands;
 pub mod dialogs;
 pub mod docking;
+#[cfg(test)]
+mod docs_shots;
 pub mod document;
 pub mod examples;
 pub mod export;

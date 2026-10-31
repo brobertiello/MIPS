@@ -181,7 +181,7 @@ pub(super) const FLOATING_POINT: &str = r##"Integers cannot represent fractions 
 
 ## The FPU registers
 
-The FPU has 32 registers, `$f0` to `$f31`, each 32 bits, shown on the Floating point tab of the Registers panel.
+The FPU has 32 registers, `$f0` to `$f31`, each 32 bits, shown on the FPU tab of the Run stage.
 
 - A **single-precision** value (a float, about 7 significant digits) fits in one register.
 - A **double-precision** value (a double, about 16 significant digits) needs 64 bits and occupies an even/odd pair, for example `$f2` and `$f3`. Double instructions always name the even register.
@@ -190,7 +190,7 @@ The FPU has 32 registers, `$f0` to `$f31`, each 32 bits, shown on the Floating p
 
 ## How a float is stored
 
-A single-precision number has 1 sign bit, an 8-bit exponent stored with a bias of 127, and a 23-bit fraction; the value is (-1) to the power sign, times 1.fraction in binary, times 2 to the power (exponent - 127). For example 1.5 is 1.1 in binary times 2 to the power 0, so the sign is 0, the exponent field is 127 (0111 1111) and the fraction is 100...0, giving the word 0x3fc00000. Doubles use an 11-bit exponent with a bias of 1023 and a 52-bit fraction. Special patterns represent zero, plus and minus Infinity, and NaN ("not a number", for example the result of 0/0). The Number converter mode of the Instruction Inspector takes a real number such as 0.1 and shows its sign, exponent and fraction bits, and the value that is really stored (0.1 is not stored exactly).
+A single-precision number has 1 sign bit, an 8-bit exponent stored with a bias of 127, and a 23-bit fraction; the value is (-1) to the power sign, times 1.fraction in binary, times 2 to the power (exponent - 127). For example 1.5 is 1.1 in binary times 2 to the power 0, so the sign is 0, the exponent field is 127 (0111 1111) and the fraction is 100...0, giving the word 0x3fc00000. Doubles use an 11-bit exponent with a bias of 1023 and a 52-bit fraction. Special patterns represent zero, plus and minus Infinity, and NaN ("not a number", for example the result of 0/0). The Number converter mode of the Inspector takes a real number such as 0.1 and shows its sign, exponent and fraction bits, and the value that is really stored (0.1 is not stored exactly).
 
 ## Getting values into the FPU
 
@@ -264,7 +264,7 @@ main:   li   $v0, 4
         syscall
 ```
 
-Step through it and watch the Floating point tab: the double registers are shown as pairs, with each register's raw bits next to its value.
+Step through it and watch the FPU tab: the double registers are shown as pairs, with each register's raw bits next to its value.
 
 ## Rounding surprises
 
@@ -362,7 +362,7 @@ main:   count_to($t0, 5)
         done
 ```
 
-Assemble it and look at the Text Segment: each use of a macro has been replaced by its lines, with parameters substituted, and each of those instructions carries the line number of the macro call it came from. The label `again` became a different label in each expansion (here `again_M0` and `again_M3`: the number counts every macro expansion in the program, including the `print_str` and `print_int` uses in between), so the two loops do not get mixed up. If an error occurs inside a macro, the message says which macro expansion it came from.
+Assemble it and look at the Listing: each use of a macro has been replaced by its lines, with parameters substituted, and each of those instructions carries the line number of the macro call it came from. The label `again` became a different label in each expansion (here `again_M0` and `again_M3`: the number counts every macro expansion in the program, including the `print_str` and `print_int` uses in between), so the two loops do not get mixed up. If an error occurs inside a macro, the message says which macro expansion it came from.
 
 ## Macros calling macros, and overloading
 
