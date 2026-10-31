@@ -135,6 +135,85 @@ fn every_window_renders() {
         });
         out.textures_delta.clear();
     }
+    // Deliberately extended in INTEGRATION (WN §16): the export sheet for
+    // each kind, Breakpoints with a disabled row, and a toast of each kind.
+    let mut h = Harness::with_source(PROGRAM);
+    h.act(Action::Assemble);
+    for kind in ExportKind::ALL {
+        h.app.shell.windows.export_sheet.open(Some(kind));
+        h.frames(2);
+        assert!(h.app.shell.windows.export_sheet.open, "{kind:?}");
+        h.app.shell.windows.export_sheet.close();
+    }
+    h.act(Action::ToggleBreakpointAtLine(SourceLoc::new(0, 3)));
+    h.act(Action::ToggleBreakpointAtLine(SourceLoc::new(0, 5)));
+    let addr = *h.app.machine.breakpoints.iter().next().unwrap();
+    h.act(Action::SetBreakpointEnabled(addr, false));
+    h.act(Action::ShowBreakpoints);
+    h.frames(2);
+    assert!(h.app.shell.windows.breakpoints.open);
+    assert_eq!(h.app.shell.breakpoints.disabled_count(), 1, "a disabled row");
+    h.app.shell.windows.breakpoints.open = false;
+    let undo = NoticeAction::Undo(crate::notify::UndoToken::Breakpoints(Box::default()));
+    let all = [
+        NoticeBuilder::new(NoticeKind::Info, "Paused at breakpoint").detail("untitled.asm line 5 · hit 3 times"),
+        NoticeBuilder::new(NoticeKind::Success, "Exported fact_text.hex").detail("342 bytes"),
+        NoticeBuilder::new(NoticeKind::Warning, "Nothing to export yet:")
+            .detail("assemble (F3) and run the program first."),
+        NoticeBuilder::new(NoticeKind::Error, "Assembly failed: 3 errors")
+            .detail("(see Messages)")
+            .action(NoticeAction::OpenMessages),
+        NoticeBuilder::new(NoticeKind::Info, "Removed 4 breakpoints").action(undo),
+        crate::dialogs::restored_draft_notice("fact.asm", Some("10:41".into())),
+        crate::dialogs::reopen_failed_notice(r"D:\USB\old_labs\lab2.asm", None),
+    ];
+    for notice in all {
+        h.app.shell.notifier.push(h.time, notice.toast());
+        h.frames(2);
+    }
+    assert_eq!(h.app.shell.notifier.toasts().len(), crate::notify::MAX_CARDS);
+}
+
+/// R43, R72: every modal window draws above the toast layer, so the cards
+/// never cover a modal (and wait under it, `toasts_covered`).
+#[test]
+fn every_modal_draws_above_the_toasts() {
+    type Open = fn(&mut Harness);
+    const DIALOG: &str = "main:   li $v0, 50\n        la $a0, q\n        syscall\n        .data\nq: .asciiz \"?\"\n";
+    let modals: [(&str, Open); 8] = [
+        ("welcome", |h| h.app.shell.windows.show_welcome = true),
+        ("unsaved prompt", |h| h.app.shell.windows.pending = Some(PendingOp::New)),
+        ("settings", |h| h.app.shell.windows.settings_ui.open(None, None)),
+        ("shortcuts", |h| h.app.shell.windows.show_shortcuts = true),
+        ("about", |h| h.app.shell.windows.show_about = true),
+        ("export sheet", |h| h.app.shell.windows.export_sheet.open(None)),
+        ("reference window", |h| h.app.shell.windows.reference_window.open(None)),
+        ("syscall dialog", |h| {
+            *h = Harness::with_source(DIALOG);
+            h.app.settings.run_speed = 0;
+            h.act(Action::Run);
+        }),
+    ];
+    for (name, open) in modals {
+        let mut h = Harness::with_source(PROGRAM);
+        open(&mut h);
+        let error = NoticeBuilder::new(NoticeKind::Error, "Assembly failed: 1 error").detail("(see Messages)");
+        h.app.shell.notifier.push(h.time, error.toast());
+        h.frames(3);
+        assert!(h.app.toasts_covered(), "{name}");
+        let cards = h.ctx.memory(|m| m.area_rect(crate::toasts::layer_id())).expect("the cards are drawn");
+        let top = h.ctx.layer_id_at(cards.center()).expect("a layer over the cards");
+        assert_ne!(top.id, crate::toasts::layer_id(), "{name}: the modal covers the cards");
+        assert!(top.order > crate::toasts::LAYER_ORDER, "{name}: {top:?}");
+    }
+    // Without a modal the cards are on top of the workspace and the tool windows.
+    let mut h = Harness::with_source(PROGRAM);
+    h.app.shell.windows.statistics.open = true;
+    h.app.shell.notifier.push(h.time, NoticeBuilder::new(NoticeKind::Info, "Reset").toast());
+    h.frames(3);
+    assert!(!h.app.toasts_covered());
+    let cards = h.ctx.memory(|m| m.area_rect(crate::toasts::layer_id())).expect("the cards are drawn");
+    assert_eq!(h.ctx.layer_id_at(cards.center()).map(|l| l.id), Some(crate::toasts::layer_id()));
 }
 
 /// A main file that calls a helper in an `.include`d file.
@@ -189,12 +268,14 @@ fn included_files_are_shown_and_their_changes_noticed() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// GotoSource in an `.include`d file opens the Included file window in
-/// place, in every stage (SS §5.7); the program stays loaded.
+/// GotoSource in an `.include`d file: in Write the editor's include tab at
+/// that line (WA §7.1, R57), in Assemble and Run the Included file window in
+/// place (SS §5.7); the program stays loaded. Deliberately updated in
+/// INTEGRATION: Write used to open the window too.
 #[test]
 fn goto_source_in_an_included_file_opens_its_window() {
     let (dir, mut h) = include_project("goto");
-    for stage in Stage::ALL {
+    for stage in [Stage::Assemble, Stage::Run] {
         h.app.shell.windows.include_viewer.open = false;
         h.act(Action::SwitchStage(stage));
         h.act(Action::GotoSource(SourceLoc::new(1, 3)));
@@ -203,6 +284,14 @@ fn goto_source_in_an_included_file_opens_its_window() {
         assert_eq!(h.app.workbench.stage, stage, "the stage stays");
         assert!(h.app.machine.program.is_some());
     }
+    h.app.shell.windows.include_viewer.open = false;
+    h.act(Action::SwitchStage(Stage::Write));
+    h.app.handle_action(&h.ctx.clone(), &eframe::Frame::_new_kittest(), Action::GotoSource(SourceLoc::new(1, 3)));
+    assert_eq!(h.app.nav.editor_line, Some(SourceLoc::new(1, 3)), "for the editor's include tab");
+    assert!(!h.app.shell.windows.include_viewer.open, "no window in Write");
+    h.frames(2);
+    assert_eq!(h.app.nav.editor_line, None, "the editor opened its include tab");
+    assert_eq!(h.app.workbench.stage, Stage::Write);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -631,6 +631,7 @@ mod tests {
             func: Some("msort".into()),
             start_count: 0,
             from_main: false,
+            call_depth: 0,
         };
         let st = bar_state(&BarInputs { goal: Some(&goal), ..inputs(Live, InputMode::TypeAhead) });
         assert_eq!(st.note, "⮩ stepping over jal msort · nothing is waiting");

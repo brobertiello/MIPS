@@ -1,9 +1,13 @@
 //! Toast cards (WN §4.2, SS §9.2–9.3): the notifier's cards stacked over the
 //! workspace, bottom-right, above the status bar (and the history bar in Run).
 //!
-//! One `egui::Area` (`mips-toasts`, `Order::Foreground`) holds the stack:
-//! newest at the bottom, 10 px apart, 24 px from the workspace's right edge
-//! and `anchor.gap` above its bottom. Cards are `min(380, workspace − 48)`
+//! One `egui::Area` (`mips-toasts`) holds the stack: newest at the bottom,
+//! 10 px apart, 24 px from the workspace's right edge and `anchor.gap` above
+//! its bottom. The layer is `Order::Middle`, kept on top of that order every
+//! frame: above the dock, the tool windows, floating tabs and the console
+//! drawer, and below everything at `Foreground` and up: menus, popovers and
+//! every modal window, whose own popups egui draws at `Foreground` (WN §4.2
+//! "modals draw above the toast layer", R43, R72). Cards are `min(380, workspace − 48)`
 //! wide (380 board px of text, so it grows with the text size, PLAN §0 rule 7).
 //!
 //! A card: padding 10 × 12, gap 10, an 18 px icon disc with a painted glyph,
@@ -62,6 +66,9 @@ const BAR_H: f32 = 3.0;
 /// Fade and slide-in time (seconds) and distance (px).
 const FADE_SECS: f64 = 0.15;
 const SLIDE: f32 = 12.0;
+
+/// The order of the toast layer: below menus, popovers and modals.
+pub const LAYER_ORDER: Order = Order::Middle;
 
 /// The id of the toast layer.
 pub fn layer_id() -> Id {
@@ -377,7 +384,7 @@ pub fn show(ctx: &egui::Context, notifier: &mut Notifier, anchor: ToastAnchor, n
     let corner = pos2(anchor.workspace.right() - RIGHT * s, anchor.workspace.bottom() - anchor.gap);
     let stack = Align2::RIGHT_BOTTOM.anchor_size(corner, vec2(width, total));
     let mut input = Input::default();
-    egui::Area::new(layer_id()).order(Order::Foreground).fixed_pos(stack.min).constrain(false).fade_in(false).show(
+    egui::Area::new(layer_id()).order(LAYER_ORDER).fixed_pos(stack.min).constrain(false).fade_in(false).show(
         ctx,
         |ui| {
             ui.set_min_size(stack.size());
@@ -390,6 +397,7 @@ pub fn show(ctx: &egui::Context, notifier: &mut Notifier, anchor: ToastAnchor, n
             }
         },
     );
+    ctx.move_to_top(egui::LayerId::new(LAYER_ORDER, layer_id()));
     if cards.iter().any(|c| c.age < FADE_SECS) {
         ctx.request_repaint();
     }

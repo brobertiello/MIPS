@@ -348,3 +348,28 @@ fn note_applies_the_policy() {
     assert_eq!(n.toasts().len(), 1);
     assert_eq!(n.status_note(0.0).map(|s| s.text), Some("Stepped over the call (3 instructions)".to_string()));
 }
+
+/// While held (a modal covers the toasts), no card's timer runs; afterwards
+/// each card lives the rest of its time (R70, R75).
+#[test]
+fn held_timers_wait_for_the_modal_to_close() {
+    let mut n = Notifier::default();
+    n.tick(0.0, None);
+    let info = n.push(0.0, NoticeBuilder::new(NoticeKind::Info, "Paused").toast());
+    let undo =
+        n.push(0.0, NoticeBuilder::new(NoticeKind::Info, "Settings restored to defaults").toast().action(undo()));
+    n.hold_timers(true);
+    for t in 1..=60 {
+        n.tick(f64::from(t), None);
+    }
+    assert_eq!(card_ids(&n), vec![info, undo], "nothing expires under a modal");
+    n.hold_timers(false);
+    n.tick(65.0, None);
+    assert_eq!(card_ids(&n), vec![info, undo], "the 6 s card still shows 5 s after the modal closed");
+    n.tick(66.5, None);
+    assert_eq!(card_ids(&n), vec![undo], "and is gone after 6 s");
+    n.tick(69.0, None);
+    assert_eq!(card_ids(&n), vec![undo], "the Undo card keeps its 10 s");
+    n.tick(70.5, None);
+    assert!(card_ids(&n).is_empty());
+}

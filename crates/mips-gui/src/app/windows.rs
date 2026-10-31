@@ -12,7 +12,7 @@ use crate::commands::Command;
 use crate::dialogs::{self, PendingOp, PromptChoice, PromptCtx, SyscallDialog, WelcomeChoice, WindowCtx};
 use crate::export_sheet::{ExportSheet, ExportSheetEvent};
 use crate::include_viewer::{IncludeViewer, ViewerEvent};
-use crate::panels::{Action, RefTarget, Tab};
+use crate::panels::{Action, Tab};
 use crate::range_dialog::{RangeDialog, RangeRequest};
 use crate::reference_window::{ReferenceWindow, ReferenceWindowEvent};
 use crate::settings_ui::{LoadedState, SettingsUi};
@@ -75,6 +75,15 @@ impl MipsApp {
             || w.export_sheet.open
     }
 
+    /// A window drawn above the toast layer is open (R43, R72): every modal
+    /// of [`Self::modal_open`] and the Reference window. The shell holds the
+    /// cards' timers meanwhile, so a card shown under it (the session-restore
+    /// cards under Welcome, the Undo card of Settings ▸ Restore defaults)
+    /// still lives its full time once it closes.
+    pub(in crate::app) fn toasts_covered(&self) -> bool {
+        self.modal_open() || self.shell.windows.reference_window.open
+    }
+
     /// Draw every open window through one [`WindowCtx`], then handle their events.
     pub(in crate::app) fn show_windows(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         self.sync_breakpoint_lines();
@@ -89,9 +98,28 @@ impl MipsApp {
         };
         let now = ctx.input(|i| i.time);
         let mut ev = WindowEvents::default();
+        // A settings change that reassembled the program is told in the
+        // Settings window while it stays open (R70).
+        if !self.shell.windows.settings_ui.open {
+            self.shell.last_reassemble_reason = None;
+        }
         let MipsApp { machine, doc, settings, log, run_view, actions, shell, workbench, .. } = self;
-        let Shell { windows, notifier, commands, loaded_args, breakpoints, frame_ui, anchors, workspace, .. } = shell;
-        let loaded = LoadedState { program_args: loaded_args.as_deref(), last_reassemble_reason: None };
+        let Shell {
+            windows,
+            notifier,
+            commands,
+            loaded_args,
+            breakpoints,
+            frame_ui,
+            anchors,
+            workspace,
+            last_reassemble_reason,
+            ..
+        } = shell;
+        let loaded = LoadedState {
+            program_args: loaded_args.as_deref(),
+            last_reassemble_reason: last_reassemble_reason.clone(),
+        };
         let mut wcx = WindowCtx {
             machine,
             doc,
@@ -159,15 +187,10 @@ impl MipsApp {
         if let Some(req) = ev.range {
             self.export_range(ctx, frame, req);
         }
-        // Getting started and the Reference open the Reference window in every stage (D10).
-        match ev.welcome {
-            Some(WelcomeChoice::GettingStarted) => {
-                self.actions.push(Action::OpenReferenceWindow(Some(RefTarget::Topic("getting-started".to_string()))))
-            }
-            Some(WelcomeChoice::OpenExample(i)) => self.shell.commands.push(Command::Act(Action::OpenExample(i))),
-            Some(WelcomeChoice::Reference) => self.actions.push(Action::OpenReferenceWindow(None)),
-            Some(WelcomeChoice::OpenExamples) => self.shell.commands.push(Command::Act(Action::Focus(Tab::Examples))),
-            Some(WelcomeChoice::Start) | None => {}
+        // Welcome emits Open an example… (the Write dock's Examples tab) and
+        // Start; it no longer emits the legacy choices (R75).
+        if ev.welcome == Some(WelcomeChoice::OpenExamples) {
+            self.shell.commands.push(Command::Act(Action::Focus(Tab::Examples)));
         }
         if let Some(event) = ev.export {
             self.handle_export_event(ctx, frame, event);

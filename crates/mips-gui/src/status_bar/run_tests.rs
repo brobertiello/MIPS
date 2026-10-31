@@ -364,6 +364,7 @@ pub(super) fn board_cases() -> Vec<Case> {
         func: Some("main".to_string()),
         start_count: 1_000,
         from_main: true,
+        call_depth: 0,
     });
     cases.push(case(
         "WbRunStepOutMain",

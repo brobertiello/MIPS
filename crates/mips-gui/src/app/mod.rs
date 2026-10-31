@@ -35,21 +35,23 @@ pub mod windows;
 use self::windows::WindowsState;
 use crate::appearance::{self, StyleKey};
 use crate::breakpoint_list::{BreakpointBook, BreakpointStore};
+use crate::build_report::Outcome;
 use crate::commands::{AsmState, Command, EditorCommand, FontChange, SettingToggle, ShellWindow, UiState};
 use crate::dialogs::PendingOp;
 use crate::document::Document;
-use crate::examples::default_program;
+use crate::examples::{EXAMPLES, default_program};
 use crate::files::LineEnding;
 use crate::header::{self, HeaderAnchors, HeaderCtx, StageInputs};
 use crate::history_bar::{self, HistoryBarCtx};
 use crate::menus::MenuCtx;
-use crate::notify::{NoticeAction, NoticeBuilder, NoticeKind, Notifier, Ttl, UndoToken};
-use crate::panels::{Action, Chrome, LogKind, MessageLog, Nav, PanelCtx, Panels, RunInfo, Tab, console};
+use crate::notify::{self as notices, NoticeAction, NoticeBuilder, NoticeKind, Notifier, SEE_MESSAGES, UndoToken};
+use crate::panels::log::LogSource;
+use crate::panels::{Action, Chrome, LogEntry, LogKind, MessageLog, Nav, PanelCtx, Panels, RunInfo, Tab, console};
 use crate::persist::{self, KEY_BREAKPOINTS, KEY_SESSION, LayoutNote, Session};
 use crate::reports;
 use crate::run_controls::run_controls;
 use crate::run_loop::{RunLoop, StepKind, speed_label};
-use crate::run_state::{RunView, SnapshotKey};
+use crate::run_state::{LastStop, RunView, SnapshotKey};
 use crate::settings::Settings;
 use crate::shortcuts::{self, ShellKey};
 use crate::status_bar::{self, Note, NoteKind, StatusClick, StatusKind};
@@ -66,9 +68,6 @@ use std::time::{Instant, SystemTime};
 /// Window title suffix.
 const APP_TITLE: &str = "MIPS Assembly Simulator";
 
-/// How long the "Layout reset" Undo toast lives (SS §9.4).
-const UNDO_SECONDS: f64 = 10.0;
-
 /// How far the toast stack sits above the bottom chrome (design px, scaled;
 /// SS §9.3, WN §4.2): 12 over the Run stage's history bar, 16 over the
 /// status bar in Write and Assemble.
@@ -82,13 +81,6 @@ pub const LEGACY_LAYOUT_NOTE: &str =
 /// `"<file> - MIPS Assembly Simulator"`.
 pub fn window_title(doc_title: &str) -> String {
     format!("{doc_title} - {APP_TITLE}")
-}
-
-/// The stage tabs drawn greyed (SS §6.6): Assemble and Run while the document
-/// is blank, Run also after a failed assembly. Greyed tabs stay clickable.
-pub fn greyed_stages(state: &UiState) -> [bool; 3] {
-    let failed = matches!(state.asm, AsmState::Failed { .. });
-    [false, state.doc_empty, state.doc_empty || failed]
 }
 
 /// The commands that execute the program: given in Write or Assemble, they
@@ -173,6 +165,14 @@ pub struct Shell {
     /// The settings as last applied (`apply_settings_changes`): taken at the
     /// start of each frame, and again whenever changes are applied mid-frame.
     pub settings_seen: Settings,
+    /// The sticky "Assembly failed" card, dismissed when a later assembly
+    /// succeeds or another document becomes current (R44).
+    pub asm_failed_notice: Option<u64>,
+    /// Why a settings change last reassembled the program, for the Settings
+    /// window's notice while it stays open (`LoadedState`, R70).
+    pub last_reassemble_reason: Option<String>,
+    /// The stuck-handler diagnostic was logged for the current exception streak.
+    pub stuck_reported: bool,
 }
 
 impl Shell {
@@ -209,6 +209,9 @@ impl Shell {
             snapshot_key: None,
             run_command: None,
             settings_seen: Settings::default(),
+            asm_failed_notice: None,
+            last_reassemble_reason: None,
+            stuck_reported: false,
         }
     }
 }
@@ -284,7 +287,8 @@ impl MipsApp {
                     .push(LogKind::Info, format!("The {} layout could not be read and was reset.", stage.label())),
                 LayoutNote::LegacyReset => {
                     app.log.push(LogKind::Info, LEGACY_LAYOUT_NOTE);
-                    // Shown once at startup (SS §5.8 rule 3).
+                    // Shown once at startup (SS §5.8 rule 3); like the restore
+                    // cards, it waits while Welcome covers it.
                     app.shell.notifier.push(0.0, NoticeBuilder::new(NoticeKind::Info, LEGACY_LAYOUT_NOTE).toast());
                 }
             }
@@ -320,10 +324,49 @@ impl MipsApp {
         self.shell.notifier.note(now, kind, &text.into());
     }
 
-    /// Show a notice built in full (a toast with an action, an Undo, …).
-    pub(in crate::app) fn notify(&mut self, ctx: &egui::Context, notice: NoticeBuilder) {
+    /// Show a notice built in full (a toast with an action, an Undo, …); returns its id.
+    pub(in crate::app) fn notify(&mut self, ctx: &egui::Context, notice: NoticeBuilder) -> u64 {
         let now = ctx.input(|i| i.time);
-        self.shell.notifier.push(now, notice);
+        self.shell.notifier.push(now, notice)
+    }
+
+    /// Log a message from `source` at `loc` (RB §10.1): a location in an
+    /// `.include`d file carries that file's display path. Returns the
+    /// entry's index (for `MessageLog::reveal`).
+    pub(in crate::app) fn log_at(
+        &mut self,
+        source: LogSource,
+        kind: LogKind,
+        text: impl Into<String>,
+        loc: Option<SourceLoc>,
+    ) -> usize {
+        let mut entry = LogEntry::new(kind, text, loc).from_source(source);
+        if let Some(path) = loc.filter(|l| l.file != 0).and_then(|l| self.file_path_label(l.file)) {
+            entry = entry.with_file(path);
+        }
+        self.log.push_entry(entry);
+        self.log.entries.len() - 1
+    }
+
+    /// The display path of source file `file`: its path when known, else
+    /// its name (the loaded program's files, else the last assembly's).
+    pub(in crate::app) fn file_path_label(&self, file: u16) -> Option<String> {
+        let i = usize::from(file);
+        let program = self.machine.program.as_ref().map(|p| p.files.as_slice()).filter(|f| f.len() > i);
+        let f = program.unwrap_or(&self.shell.source_files).get(i)?;
+        Some(f.path.as_ref().map_or_else(|| f.name.clone(), |p| p.display().to_string()))
+    }
+
+    /// The name of source file `file` of the loaded program (or of the last assembly).
+    pub(in crate::app) fn file_name_of(&self, file: u16) -> String {
+        let i = usize::from(file);
+        self.machine
+            .program
+            .as_ref()
+            .and_then(|p| p.files.get(i))
+            .map(|f| f.name.clone())
+            .or_else(|| self.shell.file_names.get(i).cloned())
+            .unwrap_or_else(|| if file == 0 { self.display_name() } else { "an included file".to_string() })
     }
 
     /// 1-based line and column of the editor's text cursor, once known.
@@ -469,11 +512,13 @@ impl MipsApp {
         }
     }
 
-    /// Show a source line: in the editor for the main file (switching to
-    /// Write), in the read-only "Included file" window for an `.include`d one
-    /// (the program stays loaded, the stage stays).
+    /// Show a source line (SS §5.7, WA §7.1): a line of the main file in the
+    /// editor (switching to Write); a line of an `.include`d file in Write in
+    /// the editor's include tab (`nav.editor_line`, which the editor opens),
+    /// elsewhere in the read-only "Included file" window (the program stays
+    /// loaded, the stage stays).
     fn goto_source(&mut self, ctx: &egui::Context, loc: SourceLoc) {
-        if loc.file == 0 {
+        if loc.file == 0 || self.workbench.stage == Stage::Write {
             self.workbench.focus(Tab::Editor);
             self.nav.editor_line = Some(loc);
             return;
@@ -483,14 +528,7 @@ impl MipsApp {
             self.shell.windows.include_viewer.open_at(loc);
             return;
         }
-        let name = self
-            .machine
-            .program
-            .as_ref()
-            .and_then(|p| p.files.get(loc.file as usize))
-            .map(|f| f.name.clone())
-            .or_else(|| self.shell.file_names.get(loc.file as usize).cloned())
-            .unwrap_or_else(|| "an included file".to_string());
+        let name = self.file_name_of(loc.file);
         self.note(ctx, NoteKind::Info, format!("That is line {} of {name} (an .include'd file).", loc.line));
     }
 
@@ -502,9 +540,9 @@ impl MipsApp {
             Command::ResetLayout => {
                 let before = self.workbench.snapshot();
                 self.workbench.reset(None);
+                // An Undo card: it lives 10 s by the notifier's rule (SS §9.4).
                 let undo = NoticeAction::Undo(UndoToken::Layout(Box::new(before)));
-                let notice = NoticeBuilder::new(NoticeKind::Info, "Layout reset").toast().action(undo);
-                self.notify(ctx, notice.ttl(Ttl::Secs(UNDO_SECONDS)));
+                self.notify(ctx, NoticeBuilder::new(NoticeKind::Info, "Layout reset").toast().action(undo));
             }
             Command::ToggleTab(tab) => self.workbench.toggle_tab(tab),
             // View ▸ Console / Machine dock / Registers dock show the stage they change (SS §7.2).
@@ -554,6 +592,11 @@ impl MipsApp {
     /// A toast's action button was pressed.
     fn handle_notice_action(&mut self, ctx: &egui::Context, frame: &eframe::Frame, action: NoticeAction) {
         match action {
+            // D25: in Write the editor's Messages popover, elsewhere the Messages tab.
+            NoticeAction::OpenMessages if self.workbench.stage == Stage::Write => {
+                self.workbench.focus(Tab::Editor);
+                self.nav.open_messages_popover = true;
+            }
             NoticeAction::OpenMessages => self.handle_action(ctx, frame, Action::Focus(Tab::Messages)),
             NoticeAction::Undo(token) => self.undo(ctx, token),
             NoticeAction::Dismiss => {}
@@ -632,9 +675,13 @@ impl MipsApp {
         let what = changes.join("; ");
         self.on_timeline_reset();
         if self.assemble(ctx, false) {
-            self.log.push(LogKind::Info, format!("{what}: the program was reassembled and reset."));
+            let text = format!("{what}: the program was reassembled and reset.");
+            self.log.push_from(LogSource::Assemble, LogKind::Info, text);
+            // The Settings window says so while it stays open (R70).
+            self.shell.last_reassemble_reason = Some(what);
         } else {
-            self.log.push(LogKind::Info, format!("{what}: reassembling found errors (see above)."));
+            let text = format!("{what}: reassembling found errors (see above).");
+            self.log.push_from(LogSource::Assemble, LogKind::Info, text);
         }
     }
 
@@ -687,21 +734,39 @@ impl MipsApp {
         }
     }
 
-    /// The state of the last assembly, from today's document fields.
-    fn asm_state(&self) -> AsmState {
+    /// The state of the last assembly. A failed last build is Failed even
+    /// while an older build stays loaded (D18, R28).
+    pub(in crate::app) fn asm_state(&self) -> AsmState {
         let doc = &self.doc;
+        let missing =
+            |d: &[mips_core::Diagnostic]| d.iter().any(|d| d.message.starts_with("cannot read included file"));
+        if let Some(build) = doc.last_build.as_deref().filter(|b| b.outcome == Outcome::Failed) {
+            let errors = build.diagnostics.iter().filter(|d| d.is_error()).count();
+            let warnings = build.diagnostics.len() - errors;
+            let missing_include = !build.include_failures.is_empty() || missing(&build.diagnostics);
+            return AsmState::Failed { errors, warnings, missing_include };
+        }
         let errors = doc.diagnostics.iter().filter(|d| d.is_error()).count();
         let warnings = doc.diagnostics.len() - errors;
         match doc.assembled_revision {
             Some(_) if doc.needs_assemble() => AsmState::Stale { edits: doc.stale_hunks().len() },
             Some(_) => AsmState::Ok { warnings },
-            None if errors > 0 => AsmState::Failed {
-                errors,
-                warnings,
-                missing_include: doc.diagnostics.iter().any(|d| d.message.starts_with("cannot read included file")),
-            },
+            None if errors > 0 => AsmState::Failed { errors, warnings, missing_include: missing(&doc.diagnostics) },
             None => AsmState::NotAssembled,
         }
+    }
+
+    /// What the status bar says while the unsaved-changes prompt is open
+    /// (R28): "opening {name}" for a file or an example, else the
+    /// operation's verb ("creating a new file", "quitting").
+    pub(in crate::app) fn pending_prompt(&self) -> Option<String> {
+        let op = self.shell.windows.pending.as_ref()?;
+        let name = match op {
+            PendingOp::OpenPath(path) => Some(crate::files::display_name(path)),
+            PendingOp::OpenExample(i) => EXAMPLES.get(*i).map(|e| e.file_name.to_string()),
+            _ => None,
+        };
+        Some(name.map_or_else(|| op.verb().to_string(), |name| format!("opening {name}")))
     }
 
     fn ui_state(&self, ctx: &egui::Context, now: Instant) -> UiState {
@@ -752,7 +817,7 @@ impl MipsApp {
             breakpoints: &self.shell.breakpoints,
             note: self.shell.frame_note.as_ref(),
             editor_hint: self.panels.editor.status_hint(),
-            pending_prompt: self.shell.windows.pending.as_ref().map(|op| op.verb().to_string()),
+            pending_prompt: self.pending_prompt(),
             file_label: self.display_name(),
             now,
             unsaved_edits: self.doc.unsaved_edits(),
@@ -763,21 +828,38 @@ impl MipsApp {
         }
     }
 
-    /// Stage and tab routing after an assembly (SS §5.7, WA §6.1); `assemble()`
-    /// itself never focuses a tab.
+    /// Stage, tab and notice reactions after an assembly (SS §5.7, WA §6.1);
+    /// `assemble()` itself never focuses a tab.
     ///
     /// * explicit success → Assemble when "show the Listing after assembling"
     ///   is on (or Assemble is shown already), with the Report in front when
     ///   there are warnings;
     /// * explicit failure → Assemble with the Report (the failure view);
     /// * automatic success → stay;
-    /// * automatic failure → stay, with an Error notice that opens Messages.
+    /// * automatic failure → stay.
+    ///
+    /// Every failure shows the sticky Error card "Assembly failed: {n}
+    /// error(s) (see Messages)" with **Open Messages**; a later success
+    /// dismisses it (R44).
     pub(in crate::app) fn after_assemble(&mut self, ctx: &egui::Context, outcome: AssembleOutcome) {
-        if !outcome.ok
-            && let Some(go) = &mut self.shell.run_command
-        {
-            // A run command whose automatic assembly failed stays where it was given.
-            *go = false;
+        if outcome.ok {
+            if let Some(id) = self.shell.asm_failed_notice.take() {
+                self.shell.notifier.dismiss(id);
+            }
+        } else {
+            if let Some(go) = &mut self.shell.run_command {
+                // A run command whose automatic assembly failed stays where it was given.
+                *go = false;
+            }
+            let s = if outcome.errors == 1 { "" } else { "s" };
+            let text = format!("Assembly failed: {} error{s} {SEE_MESSAGES}", outcome.errors);
+            let now = ctx.input(|i| i.time);
+            let id = self.shell.notifier.note(now, NoticeKind::Error, &text);
+            // One failure card: a failure with another error count replaces
+            // the previous card (an equal one was restarted in place).
+            if let Some(old) = self.shell.asm_failed_notice.replace(id).filter(|&old| old != id) {
+                self.shell.notifier.dismiss(old);
+            }
         }
         match (outcome.explicit, outcome.ok) {
             (true, true) => {
@@ -792,83 +874,97 @@ impl MipsApp {
                 self.workbench.switch(Stage::Assemble);
                 self.workbench.focus(Tab::Report);
             }
-            (false, true) => {}
-            (false, false) => {
-                let s = if outcome.errors == 1 { "" } else { "s" };
-                let title = format!("Assembly failed: {} error{s}", outcome.errors);
-                let notice = NoticeBuilder::new(NoticeKind::Error, title)
-                    .detail("(see Messages)")
-                    .toast()
-                    .action(NoticeAction::OpenMessages);
-                self.notify(ctx, notice);
-            }
+            (false, _) => {}
         }
     }
 
     /// Every stage, tab and notice reaction to a stop or an input wait (SS
-    /// §5.7, D66); `app/run.rs` never focuses a tab.
+    /// §5.7, D66, WN §4.3); `app/run.rs` never focuses a tab and gives no
+    /// notice for these events.
     ///
     /// * In Run: stay; a breakpoint brings the Code view to the front, a
     ///   runtime error the Messages tab, an input wait the Console's input
-    ///   (in Compact the drawer opens through `set_input_waiting`).
+    ///   (in Compact the drawer opens through `set_input_waiting`); the
+    ///   notice follows the toast policy.
     /// * In Assemble: show Run, then as in Run.
-    /// * In Write: never leave the editor; a notice offers **Show** (Run) or,
-    ///   for an input wait, **Go to console**.
+    /// * In Write: never leave the editor; the notice is a card offering
+    ///   **Show** (Run) or, for an input wait, **Go to console**.
     ///
     /// The stops of a run command given in Write or Assemble count as stops
     /// in Run, since that command shows Run.
     pub(in crate::app) fn after_stop(&mut self, ctx: &egui::Context, ev: StopEvent) {
         let stage = if self.shell.run_command == Some(true) { Stage::Run } else { self.workbench.stage };
-        match stage {
-            Stage::Run => self.stop_in_run(ctx, ev),
-            Stage::Assemble => {
-                self.workbench.switch(Stage::Run);
-                self.stop_in_run(ctx, ev);
+        if stage == Stage::Write {
+            if let Some(notice) = self.stop_notice(ev) {
+                self.notify(ctx, notice);
             }
-            Stage::Write => self.stop_in_write(ctx, ev),
+            return;
         }
-    }
-
-    fn stop_in_run(&mut self, ctx: &egui::Context, ev: StopEvent) {
+        self.workbench.switch(Stage::Run);
         match ev {
             StopEvent::Breakpoint { .. } => self.workbench.focus(Tab::Code),
             StopEvent::RuntimeError => self.workbench.focus(Tab::Messages),
             StopEvent::InputWait => self.focus_console_input(ctx),
-            StopEvent::Halted => self.workbench.switch(Stage::Run),
+            StopEvent::Halted => {}
         }
-    }
-
-    fn stop_in_write(&mut self, ctx: &egui::Context, ev: StopEvent) {
-        if let Some(notice) = self.stop_notice(ev) {
+        if let Some(notice) = self.stop_notice_in(ev, Stage::Run) {
             self.notify(ctx, notice);
         }
     }
 
-    /// The notice for a stop while the user is in Write (SS §5.7): **Show**
-    /// switches to Run; an input wait offers **Go to console** (once per wait).
+    /// The notice for a stop while the user is in Write (SS §5.7): a card
+    /// whose **Show** switches to Run; an input wait offers **Go to console**
+    /// (once per wait; stepping again while it waits says it in the status bar).
     pub(in crate::app) fn stop_notice(&self, ev: StopEvent) -> Option<NoticeBuilder> {
-        let show = NoticeAction::ShowStage(Stage::Run);
+        self.stop_notice_in(ev, Stage::Write)
+    }
+
+    /// The notice for a stop seen in `stage` (Write, or Run for Assemble and
+    /// Run): the texts of WN §4.3 ("Paused at breakpoint" + "{file} line {n}
+    /// · hit {k} times", "Reached the cursor line", the halt message,
+    /// "Runtime error" + "(see Messages)", the input-wait note).
+    pub(in crate::app) fn stop_notice_in(&self, ev: StopEvent, stage: Stage) -> Option<NoticeBuilder> {
         let notice = match ev {
-            StopEvent::Breakpoint { .. } => NoticeBuilder::new(NoticeKind::Info, "Paused at breakpoint").action(show),
-            StopEvent::RuntimeError => {
-                NoticeBuilder::new(NoticeKind::Error, "Runtime error").detail("(see Messages)").action(show)
+            StopEvent::Breakpoint { .. } if matches!(self.run_view.last, LastStop::RunTo { .. }) => {
+                NoticeBuilder::new(NoticeKind::Info, "Reached the cursor line").toast()
             }
+            StopEvent::Breakpoint { addr } => {
+                NoticeBuilder::new(NoticeKind::Info, "Paused at breakpoint").detail(self.breakpoint_place(addr)).toast()
+            }
+            StopEvent::RuntimeError => notices::classify(NoticeKind::Error, &format!("Runtime error {SEE_MESSAGES}")),
             StopEvent::Halted => {
                 let (kind, text) = match &self.machine.status {
                     Status::Halted(halt) => reports::halt_message(halt),
                     _ => (LogKind::Success, "The program finished.".to_string()),
                 };
                 let kind = if kind == LogKind::Success { NoticeKind::Success } else { NoticeKind::Warning };
-                NoticeBuilder::new(kind, text).action(show)
+                notices::classify(kind, &text)
             }
             StopEvent::InputWait => {
-                // Once per wait (stepping again while it waits says it in the status bar).
-                let req = self.machine.pending_request().filter(|_| !self.shell.was_waiting)?;
-                let text = reports::input_wait_note(req);
-                NoticeBuilder::new(NoticeKind::Warning, text).action(NoticeAction::GoToConsole)
+                let req = self.machine.pending_request()?;
+                let note = notices::classify(NoticeKind::Warning, &reports::input_wait_note(req));
+                return Some(if stage == Stage::Write && !self.shell.was_waiting {
+                    note.toast().action(NoticeAction::GoToConsole)
+                } else {
+                    note.status_only()
+                });
             }
         };
-        Some(notice.toast())
+        Some(if stage == Stage::Write { notice.toast().action(NoticeAction::ShowStage(Stage::Run)) } else { notice })
+    }
+
+    /// Where a breakpoint stop is, for its card: "fact.asm line 34 · hit 3 times".
+    fn breakpoint_place(&self, addr: u32) -> String {
+        let hits = self.shell.breakpoints.hits(addr);
+        let times = if hits == 1 {
+            "1 time".to_string()
+        } else {
+            format!("{} times", crate::run_loop::group_thousands(u64::from(hits)))
+        };
+        match self.machine.program.as_ref().and_then(|p| p.text_at(addr)).map(|e| e.loc) {
+            Some(loc) => format!("{} line {} · hit {times}", self.file_name_of(loc.file), loc.line),
+            None => format!("0x{addr:08x} · hit {times}"),
+        }
     }
 
     /// The header, the status bar and (Run) the history bar (SS §4.1, §4.4 steps 5–7).
@@ -888,7 +984,9 @@ impl MipsApp {
             inputs: &inputs,
             stage,
             mode,
-            greyed: greyed_stages(state),
+            // SS §6.6: Assemble and Run greyed while the document is blank, Run
+            // also after a failed assembly; greyed tabs stay clickable.
+            greyed: header::stage_greying(&self.doc),
             write: &write,
             assemble: &assemble,
             run: &run,
@@ -1037,6 +1135,8 @@ impl eframe::App for MipsApp {
 
         // 4. This frame's state.
         let time = ctx.input(|i| i.time);
+        // Cards under a modal wait for it to close (R70, R75).
+        self.shell.notifier.hold_timers(self.toasts_covered());
         self.shell.notifier.tick(time, None);
         self.shell.frame_ui = self.ui_state(&ctx, now);
         self.shell.frame_note = self.shell.notifier.status_note(time);

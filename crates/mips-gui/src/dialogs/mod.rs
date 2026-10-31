@@ -24,9 +24,6 @@ use crate::workbench::Stage;
 use eframe::egui::Rect;
 use mips_core::Machine;
 
-/// Width of dialog text before it wraps.
-pub const DIALOG_WIDTH: f32 = 420.0;
-
 /// Everything a window may read or change while drawing (WN §17). Each window
 /// keeps its own open state and exposes `show(&mut self, ctx, &mut WindowCtx)`
 /// returning its own event type, which `app/windows.rs` handles.

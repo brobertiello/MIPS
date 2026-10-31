@@ -587,6 +587,9 @@ fn settings_modal(ui: &mut Ui, _marks: &Marks) {
         caption_above: None,
         close_on_backdrop: false,
         title_h: 48.0,
+        order: window::MODAL_ORDER,
+        close_button: true,
+        auto_height: false,
     };
     let mut toggles = [false, true, false, false];
     let mut io = [true, true, false];

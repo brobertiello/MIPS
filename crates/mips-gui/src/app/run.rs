@@ -9,19 +9,20 @@
 
 use super::{MipsApp, StopEvent};
 use crate::files;
+use crate::panels::log::LogSource;
 use crate::panels::{Action, LogEntry, LogKind, RepeatKey};
 use crate::reports;
 use crate::run_loop::{ActiveGoal, StepKind, Tick};
 use crate::run_state::{
-    self, BACK_REFUSED_FOR, BackRefusal, GoalKind, LastStop, REPLAY_FILE_NOTE, SEEK_STEPS_PER_FRAME, SnapshotKey,
-    SourceSnapshot, classify,
+    self, BACK_REFUSED_FOR, BackRefusal, GoalKind, LastStop, REPLAY_FILE_NOTE, SEEK_STEPS_PER_FRAME, STUCK_REPEATS,
+    SnapshotKey, SourceSnapshot, classify,
 };
 use crate::status_bar::NoteKind;
 use crate::workbench::Stage;
 use eframe::egui;
 use mips_core::assembler::AsmReport;
 use mips_core::isa::registers::RA;
-use mips_core::{Goal, Halt, MachineEvent, RunOutcome, SourceLoc, Status, StepOutcome};
+use mips_core::{ExceptionCause, Goal, Halt, MachineEvent, RunOutcome, SourceLoc, Status, StepOutcome};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
@@ -40,6 +41,18 @@ enum Restart {
 impl MipsApp {
     pub(in crate::app) fn describe_pc(&self, addr: u32) -> String {
         reports::describe_addr(self.machine.program.as_deref(), addr)
+    }
+
+    /// The source line of the instruction at `addr`, if it is in the program.
+    fn loc_at(&self, addr: u32) -> Option<SourceLoc> {
+        self.machine.program.as_deref().and_then(|p| p.text_at(addr)).map(|e| e.loc)
+    }
+
+    /// Log a run message at the line of the instruction at `addr` (RB §10.1:
+    /// source Run); returns its index.
+    fn log_run(&mut self, kind: LogKind, text: impl Into<String>, addr: u32) -> usize {
+        let loc = self.loc_at(addr);
+        self.log_at(LogSource::Run, kind, text, loc)
     }
 
     pub(in crate::app) fn stop_running(&mut self) {
@@ -118,7 +131,7 @@ impl MipsApp {
             Some(StepKind::Out) => " (the step out did not finish)",
             None => "",
         };
-        self.log.push(LogKind::Info, format!("Paused before {at}{during_text}."));
+        self.log_run(LogKind::Info, format!("Paused before {at}{during_text}."), pc);
         self.note(ctx, NoteKind::Info, "Paused");
         self.run_view.last = LastStop::UserPause { during };
         self.nav.text_addr = Some(pc);
@@ -130,10 +143,17 @@ impl MipsApp {
     /// Run stage is shown: its code view already shows every file.
     pub(in crate::app) fn follow_included_stop(&mut self) {
         let file = self.machine.source_loc_at_pc().map(|l| l.file);
+        // The loaded program's files: after a failed assembly that kept an
+        // older build (D18), the last assembly's file list is not the one
+        // the PC runs in (R28).
+        let has_path = |f: u16| {
+            let program = self.machine.program.as_deref();
+            program.and_then(|p| p.files.get(usize::from(f))).is_some_and(|f| f.path.is_some())
+        };
         if self.workbench.stage != Stage::Run
             && let Some(loc) = self.machine.source_loc_at_pc().filter(|l| l.file > 0)
             && self.shell.last_stop_file != Some(loc.file)
-            && self.shell.source_files.get(loc.file as usize).is_some_and(|f| f.path.is_some())
+            && has_path(loc.file)
         {
             self.shell.windows.include_viewer.open_at(loc);
         }
@@ -169,7 +189,6 @@ impl MipsApp {
             Status::WaitingForInput(req) => {
                 if req.is_console() {
                     self.after_stop(ctx, StopEvent::InputWait);
-                    self.note(ctx, NoteKind::Warning, reports::input_wait_note(&req));
                 }
                 match kind {
                     // The waiting syscall is not a call: an ordinary step, finished once input arrives.
@@ -211,10 +230,11 @@ impl MipsApp {
             StepKind::Out => "Stepping out of the current function…".to_string(),
         };
         if kind == StepKind::Out && self.machine.cpu.reg(RA) == 0 {
-            self.log.push(
+            self.log_run(
                 LogKind::Info,
                 "Step Out: $ra is 0, so no function called the code running now; it runs until the program \
                  ends, a breakpoint or Pause (F6).",
+                pc,
             );
         }
         self.note(ctx, NoteKind::Info, text);
@@ -228,17 +248,21 @@ impl MipsApp {
         let n = self.machine.stats.instructions.saturating_sub(goal.start_count);
         let count = format!("{} instruction{}", crate::run_loop::group_thousands(n), if n == 1 { "" } else { "s" });
         let next = self.describe_pc(pc);
-        match goal.kind {
+        // The result is logged at the call's line and shown in Messages (RB §10.1).
+        let index = match goal.kind {
             StepKind::Over => {
                 let from = self.describe_pc(goal.from);
-                self.log.push(LogKind::Info, format!("Stepped over the call at {from} ({count}). Next: {next}."));
+                let text = format!("Stepped over the call at {from} ({count}). Next: {next}.");
                 self.note(ctx, NoteKind::Info, format!("Stepped over the call ({count})"));
+                self.log_run(LogKind::Info, text, goal.from)
             }
             StepKind::Out => {
-                self.log.push(LogKind::Info, format!("Stepped out: the function returned ({count}). Next: {next}."));
+                let text = format!("Stepped out: the function returned ({count}). Next: {next}.");
                 self.note(ctx, NoteKind::Info, format!("Returned to the caller ({count})"));
+                self.log_run(LogKind::Info, text, pc)
             }
-        }
+        };
+        self.log.reveal(index);
         let callee = self.shell.runner.track.goal_callee.take();
         self.run_view.last = LastStop::GoalDone { kind: goal.kind.into(), from: goal.from, count: n, callee };
         self.nav.text_addr = Some(pc);
@@ -270,7 +294,6 @@ impl MipsApp {
             Status::WaitingForInput(req) => {
                 if req.is_console() {
                     self.after_stop(ctx, StopEvent::InputWait);
-                    self.note(ctx, NoteKind::Warning, reports::input_wait_note(&req));
                 }
                 self.shell.runner.step_pending = true;
             }
@@ -373,7 +396,7 @@ impl MipsApp {
         self.after_load();
         self.on_timeline_reset();
         let start = self.describe_pc(self.machine.cpu.pc);
-        self.log.push(LogKind::Info, format!("Program reset. Execution will start at {start}."));
+        self.log.push_from(LogSource::Run, LogKind::Info, format!("Program reset. Execution will start at {start}."));
         self.nav.text_addr = Some(self.machine.cpu.pc);
         Restart::Reset
     }
@@ -473,8 +496,7 @@ impl MipsApp {
                 let at = self.describe_pc(addr);
                 if run_to == Some(addr) && !self.machine.breakpoints.contains(&addr) {
                     self.shell.runner.paused_at_breakpoint = None;
-                    self.log.push(LogKind::Info, format!("Reached {at} (run to cursor)."));
-                    self.note(ctx, NoteKind::Info, "Reached the cursor line");
+                    self.log_run(LogKind::Info, format!("Reached {at} (run to cursor)."), addr);
                     self.run_view.last = LastStop::RunTo { addr };
                 } else {
                     let during = match goal.map(|g| g.kind) {
@@ -482,8 +504,12 @@ impl MipsApp {
                         Some(StepKind::Out) => ", before the function being stepped out of returned",
                         None => "",
                     };
-                    self.log.push(LogKind::Info, format!("Paused at breakpoint {at}{during}."));
-                    self.note(ctx, NoteKind::Info, "Paused at breakpoint");
+                    // The same breakpoint again: counted on its line (×3).
+                    let text = format!("Paused at breakpoint {at}{during}.");
+                    let loc = self.loc_at(addr);
+                    self.log.push_repeating(RepeatKey::Note(text.clone()), || {
+                        LogEntry::new(LogKind::Info, text, loc).from_source(LogSource::Run)
+                    });
                     self.shell.breakpoints.record_hit(addr);
                     let hit = self.shell.breakpoints.hits(addr);
                     self.run_view.last = LastStop::Breakpoint { addr, hit };
@@ -515,25 +541,27 @@ impl MipsApp {
                 MachineEvent::ExceptionVectored { cause, pc, message } => {
                     let last = self.run_view.last_exception;
                     self.run_view.last_exception = Some(run_state::note_exception(last, cause, pc, true));
-                    let program = self.machine.program.as_deref();
+                    let loc = self.loc_at(pc);
                     self.log.push_repeating(RepeatKey::Exception(cause, pc), || {
                         let text = reports::exception_message(cause, pc, &message);
-                        LogEntry::new(LogKind::Runtime, text, program.and_then(|p| p.text_at(pc)).map(|e| e.loc))
+                        LogEntry::new(LogKind::Runtime, text, loc).from_source(LogSource::Run)
                     });
                 }
                 MachineEvent::Halted(halt) => self.report_halt(ctx, &halt),
                 MachineEvent::Info(text) => {
-                    self.log
-                        .push_repeating(RepeatKey::Note(text.clone()), || LogEntry::new(LogKind::Runtime, text, None));
+                    self.log.push_repeating(RepeatKey::Note(text.clone()), || {
+                        LogEntry::new(LogKind::Runtime, text, None).from_source(LogSource::Run)
+                    });
                 }
                 // A silent division by zero (D49): one warning at its line,
                 // merged while it repeats. The overlay reads
                 // `Machine::last_div_by_zero`, never this text.
                 MachineEvent::DivByZero { pc } => {
                     let text = div_by_zero_warning(pc);
-                    let loc = self.machine.program.as_deref().and_then(|p| p.text_at(pc)).map(|e| e.loc);
-                    self.log
-                        .push_repeating(RepeatKey::Note(text.clone()), || LogEntry::new(LogKind::Warning, text, loc));
+                    let loc = self.loc_at(pc);
+                    self.log.push_repeating(RepeatKey::Note(text.clone()), || {
+                        LogEntry::new(LogKind::Warning, text, loc).from_source(LogSource::Run)
+                    });
                 }
             }
         }
@@ -553,35 +581,29 @@ impl MipsApp {
         self.stop_running();
         self.track_newest();
         let (kind, text) = reports::halt_message(halt);
-        match reports::halt_location(halt, self.machine.program.as_deref()) {
-            Some(loc) => self.log.push_at(kind, text.clone(), loc),
-            None => self.log.push(kind, text.clone()),
-        }
+        let loc = reports::halt_location(halt, self.machine.program.as_deref());
+        let index = self.log_at(LogSource::Run, kind, text, loc);
         if let Halt::Error(e) = halt {
             if let Some(cause) = e.cause {
                 let last = self.run_view.last_exception;
                 self.run_view.last_exception = Some(run_state::note_exception(last, cause, e.pc, false));
             }
+            // The Messages tab selects and expands the error (RB §10.1).
+            self.log.reveal(index);
             self.after_stop(ctx, StopEvent::RuntimeError);
             self.nav.text_addr = Some(e.pc);
-            self.note(ctx, NoteKind::Error, "Runtime error - see Messages");
         } else {
             self.after_stop(ctx, StopEvent::Halted);
-            let note_kind = if kind == LogKind::Warning { NoteKind::Warning } else { NoteKind::Success };
-            self.note(ctx, note_kind, text);
         }
     }
 
     /// The program just blocked on input (a step or run returned `NeedsInput`):
     /// for a console read, focus the Console's input line and say what is
-    /// expected (once per wait). Dialog requests show their own window.
+    /// expected (`after_stop`). Dialog requests show their own window.
     pub(in crate::app) fn announce_input_wait(&mut self, ctx: &egui::Context) {
         let Some(req) = self.machine.pending_request().cloned() else { return };
         if req.is_console() {
             self.after_stop(ctx, StopEvent::InputWait);
-            if !self.shell.was_waiting {
-                self.note(ctx, NoteKind::Warning, reports::input_wait_note(&req));
-            }
         }
         self.shell.was_waiting = true;
     }
@@ -690,7 +712,7 @@ impl MipsApp {
         self.nav.text_addr = Some(self.machine.cpu.pc);
         self.follow_included_stop();
         if file_syscall {
-            self.log.push(LogKind::Info, REPLAY_FILE_NOTE);
+            self.log.push_from(LogSource::Run, LogKind::Info, REPLAY_FILE_NOTE);
             self.note(ctx, NoteKind::Warning, REPLAY_FILE_NOTE);
         }
         ctx.request_repaint();
@@ -738,6 +760,26 @@ impl MipsApp {
             self.run_view.snapshot_gen = self.run_view.snapshot_gen.wrapping_add(1);
         }
         self.run_view.situation = classify(&self.machine, &self.run_view, &self.shell.runner, now);
+        self.report_stuck_handler();
+    }
+
+    /// A handler keeps returning to the instruction that fires again: once
+    /// the run stops, say so in Messages, once per streak, as an Error with
+    /// the kind label "Exception" (RB §10.1). Not while it runs, so the
+    /// repeated exception stays one counted entry.
+    fn report_stuck_handler(&mut self) {
+        let stuck = self.run_view.last_exception.filter(|e| e.handled && e.repeats >= STUCK_REPEATS);
+        let Some(e) = stuck else {
+            self.shell.stuck_reported = false;
+            return;
+        };
+        if self.shell.stuck_reported || self.run.running {
+            return;
+        }
+        self.shell.stuck_reported = true;
+        let mnemonic = crate::panels::code_view::story::mnemonic(&self.machine, e.pc);
+        let entry = LogEntry::new(LogKind::Error, stuck_diagnostic(e.cause, &mnemonic), self.loc_at(e.pc));
+        self.log.push_entry(entry.from_source(LogSource::Run).with_label(STUCK_LABEL));
     }
 
     /// The program was assembled, loaded or reset (or the reassembling
@@ -833,6 +875,20 @@ impl MipsApp {
         }
         self.run_view.sources = Arc::new(SourceSnapshot { files: sources });
     }
+}
+
+/// The kind-column label of the stuck-handler diagnostic (RB §10.1).
+pub const STUCK_LABEL: &str = "Exception";
+
+/// The Messages error once a handler has returned to the same faulting
+/// instruction [`STUCK_REPEATS`] times (RB §10.1): "Arithmetic overflow in
+/// add — your handler returns to the same add every time (EPC not advanced)".
+pub fn stuck_diagnostic(cause: ExceptionCause, mnemonic: &str) -> String {
+    let what = cause.description();
+    let mut chars = what.chars();
+    let what: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
+    let mn = if mnemonic.is_empty() { "instruction" } else { mnemonic };
+    format!("{what} in {mn} \u{2014} your handler returns to the same {mn} every time (EPC not advanced)")
 }
 
 /// The Messages warning for a silent division by zero at `pc` (D49).

@@ -2,7 +2,7 @@
 //! loading a program, the close request and dropped files.
 
 use super::MipsApp;
-use crate::dialogs::{PendingOp, PromptChoice};
+use crate::dialogs::{PendingOp, PromptChoice, reopen_failed_notice, restored_draft_notice};
 use crate::document::{Document, UNTITLED};
 use crate::examples::{EXAMPLES, default_program};
 use crate::files::{self, LineEnding, SourceText};
@@ -11,10 +11,14 @@ use crate::panels::{Action, LogKind, Tab};
 use crate::persist::Session;
 use crate::status_bar::NoteKind;
 use crate::theme::palette_ctx;
+use crate::wb::text::{self as wb_text, TypeRole};
 use eframe::egui::{self, Id, LayerId};
 use mips_core::Status;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+
+/// The text over the window while a file is dragged over it.
+pub const DROP_HINT: &str = "Drop an assembly file to open it";
 
 /// File-dialog filter for assembly sources.
 const ASM_FILTER: (&str, &[&str]) = (files::ASM_FILTER_NAME, &files::ASM_EXTENSIONS);
@@ -33,6 +37,12 @@ fn opened_document(src: SourceText, path: PathBuf) -> Document {
 }
 
 impl MipsApp {
+    /// Bring back the last session's document (WN §4.4, SS §9.5): a draft
+    /// (with the card "Restored your unsaved draft of **{name}** from
+    /// {hh:mm} …"), or the file it had open (a file that cannot be read gives
+    /// the card "Couldn’t reopen **{path}** …", and a file that is gone also
+    /// leaves Recent). The cards are pushed now; while Welcome covers them
+    /// their timers wait (`toasts_covered`), so their 10 s start when it closes.
     pub(in crate::app) fn restore_session(&mut self, session: Option<Session>) {
         let Some(s) = session else {
             self.load_default_program();
@@ -60,6 +70,8 @@ impl MipsApp {
                     LogKind::Info,
                     format!("Restored your unsaved changes to {name} from the last session."),
                 );
+                let time = s.draft_at.and_then(crate::clock::hh_mm);
+                self.shell.notifier.push(0.0, restored_draft_notice(&name, time));
             }
         } else if let Some(path) = s.file.clone() {
             match files::read_source(&path) {
@@ -74,11 +86,18 @@ impl MipsApp {
                     }
                 }
                 Err(e) => {
+                    let why = files::describe_io_error(&e);
                     self.log.push_from(
                         LogSource::File,
                         LogKind::Warning,
-                        format!("Could not reopen {}: {}.", path.display(), files::describe_io_error(&e)),
+                        format!("Could not reopen {}: {why}.", path.display()),
                     );
+                    let shown = path.display().to_string();
+                    let gone = e.kind() == std::io::ErrorKind::NotFound;
+                    if gone {
+                        self.settings.recent_files.retain(|p| p != &path);
+                    }
+                    self.shell.notifier.push(0.0, reopen_failed_notice(&shown, (!gone).then_some(why.as_str())));
                     self.load_default_program();
                 }
             }
@@ -106,6 +125,10 @@ impl MipsApp {
     pub(in crate::app) fn replace_document(&mut self, doc: Document, example: Option<String>, line_ending: LineEnding) {
         self.stop_running();
         self.remember_breakpoints();
+        // Another document: the old one's sticky "Assembly failed" card goes (R44).
+        if let Some(id) = self.shell.asm_failed_notice.take() {
+            self.shell.notifier.dismiss(id);
+        }
         self.doc = doc;
         self.doc.crlf = line_ending == LineEnding::CrLf;
         self.shell.example_name = example;
@@ -117,6 +140,9 @@ impl MipsApp {
         self.machine.breakpoints.clear();
         self.shell.breakpoints.addrs.clear();
         self.shell.breakpoints.lines = self.doc.path.as_deref().map(|p| self.shell.bp_store.get(p)).unwrap_or_default();
+        // The new file's disabled breakpoints at once, not at the next sync (R76).
+        let disabled = self.doc.path.as_deref().map(|p| self.shell.bp_store.get_disabled(p)).unwrap_or_default();
+        self.shell.breakpoints.adopt(self.doc.id, disabled);
         if self.machine.status != Status::Idle {
             self.machine.unload();
         }
@@ -350,20 +376,22 @@ impl MipsApp {
         }
     }
 
+    /// While a file is dragged over the window: the canvas tint over
+    /// everything (modals included) and the hint in `accent` (SS §13).
     pub(in crate::app) fn paint_drop_hint(&self, ctx: &egui::Context) {
         if ctx.input(|i| i.raw.hovered_files.is_empty()) {
             return;
         }
         let p = palette_ctx(ctx);
         let rect = ctx.content_rect();
-        let painter = ctx.layer_painter(LayerId::new(egui::Order::Foreground, Id::new("mips-drop-hint")));
-        painter.rect_filled(rect, 0.0, ctx.global_style().visuals.extreme_bg_color.gamma_multiply(0.85));
+        let painter = ctx.layer_painter(LayerId::new(egui::Order::Debug, Id::new("mips-drop-hint")));
+        painter.rect_filled(rect, 0.0, p.canvas.gamma_multiply(0.9));
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
-            "Drop an assembly file to open it",
-            egui::FontId::proportional(24.0),
-            p.info,
+            DROP_HINT,
+            wb_text::font_ctx(ctx, TypeRole::H1),
+            p.accent,
         );
     }
 }

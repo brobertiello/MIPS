@@ -87,10 +87,10 @@ pub fn install(ctx: &egui::Context) {
 }
 
 /// Names every public item of PLAN §3 C1–C20, so a renamed or removed contract
-/// fails to compile (the C21 app hooks are covered by their call sites).
-/// CORE-A / CORE-B add `Machine::deepest_call`, `DeepestCall`,
-/// `Devices::{KEY_QUEUE_CAP, dropped_keys}`, `MachineConfig::key_queue_cap` and
-/// the `AsmReport` symbol fields themselves in wave 2.
+/// fails to compile (the C21 app hooks are covered by their call sites),
+/// including the CORE-A / CORE-B additions (`Machine::deepest_call`,
+/// `DeepestCall`, `Devices::{KEY_QUEUE_CAP, dropped_keys}`,
+/// `MachineConfig::key_queue_cap`, `AsmReport::{symbols, data_items}`; R22).
 ///
 /// The `use … as _` lines are the check itself (a path that does not resolve
 /// fails to compile), so they are allowed to be otherwise unused.
@@ -273,7 +273,7 @@ fn contracts_are_reachable() {
     use crate::assemble_stage::{header as _, run_available as _, stale_strip as _, status as _};
     use crate::menus::{MenuCtx as _, app_menu as _, export_menu as _, tab_description as _};
     use crate::status_bar::{StatusClick as _, StatusItem as _, StatusLead as _, StatusLine as _, StatusRole as _};
-    use crate::status_bar::{line_for as _, show as _, show_legacy as _, status_caps as _};
+    use crate::status_bar::{line_for as _, show as _, status_caps as _};
     use crate::write_stage::{assemble_available as _, header as _, status as _};
 
     // C14 notifications
@@ -323,6 +323,12 @@ fn contracts_are_reachable() {
     let _ = (Machine::exec_counts, Machine::edit_registers, Machine::edit_memory, Machine::last_div_by_zero);
     let _ = MachineEvent::DivByZero { pc: 0 };
     let _ = mips_core::io::Console::dropped_lines;
+    // CORE-A / CORE-B additions (R22).
+    use mips_core::DeepestCall as _;
+    let _ = (Machine::deepest_call, mips_core::mmio::Devices::KEY_QUEUE_CAP, mips_core::mmio::Devices::dropped_keys);
+    let _ = mips_core::MachineConfig::default().key_queue_cap;
+    let report = mips_core::assembler::assemble_report("", &mips_core::AsmOptions::default());
+    let _ = (&report.symbols, &report.data_items);
 
     // C18 per-panel hooks
     use panels::{code_view, console, devices, editor, machine, registers};

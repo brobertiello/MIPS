@@ -272,6 +272,9 @@ fn settings_spec() -> ModalSpec<'static> {
         caption_above: Some("Press Esc to close"),
         close_on_backdrop: true,
         title_h: 0.0,
+        order: window::MODAL_ORDER,
+        close_button: true,
+        auto_height: false,
     }
 }
 

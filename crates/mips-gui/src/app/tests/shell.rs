@@ -2,7 +2,6 @@
 //! modal rule (D61), the frame chrome and the window title.
 
 use super::*;
-use crate::commands::{AsmState, UiState};
 use crate::notify::{NoticeAction, NoticeBuilder, NoticeKind, Surface, UndoToken};
 use crate::workbench::Stage;
 
@@ -581,8 +580,10 @@ fn stops_in_write_notify_instead_of_switching() {
             _ => {
                 assert!(h.app.machine.pending_request().is_some());
                 assert!(h.status_note().is_some_and(|n| n.kind == NoteKind::Warning));
-                // Once per wait: the notice was given when the wait began.
-                assert!(h.app.stop_notice(event).is_none());
+                // Once per wait: the card was given when the wait began; stepping
+                // again while it waits says it in the status bar only.
+                let again = h.app.stop_notice(event).expect("a status note");
+                assert!(again.surface == Surface::StatusOnly && again.action.is_none());
                 h.app.shell.was_waiting = false;
                 let n = h.app.stop_notice(event).expect("a notice");
                 assert!(matches!(n.action, Some(NoticeAction::GoToConsole)));
@@ -702,7 +703,9 @@ fn status_bar_says_when_the_program_has_ended() {
 }
 
 /// Toast actions run through the shell: Show switches the stage, Open
-/// Messages focuses Messages, Go to console the console input, Assemble assembles.
+/// Messages focuses Messages (in Write: the editor's Messages popover, D25),
+/// Go to console the console input, Assemble assembles. Deliberately
+/// updated in INTEGRATION: Open Messages in Write used to leave Write.
 #[test]
 fn notice_actions_are_routed() {
     let mut h = Harness::with_source(PROGRAM);
@@ -716,7 +719,15 @@ fn notice_actions_are_routed() {
     press(&mut h, NoticeAction::ShowStage(Stage::Write));
     assert_eq!(h.app.workbench.stage, Stage::Write);
     press(&mut h, NoticeAction::OpenMessages);
-    assert!(h.app.workbench.is_active(Tab::Messages));
+    assert_eq!(h.app.workbench.stage, Stage::Write, "Open Messages in Write stays in Write");
+    assert!(h.app.workbench.is_active(Tab::Editor));
+    h.frame();
+    let popover = crate::panels::editor::messages_popover::MessagesPopover::id();
+    assert!(!h.app.nav.open_messages_popover, "the editor took the request");
+    assert!(h.ctx.memory(|m| m.areas().visible_layer_ids()).iter().any(|l| l.id == popover), "the popover is open");
+    h.app.workbench.switch(Stage::Run);
+    press(&mut h, NoticeAction::OpenMessages);
+    assert!(h.app.workbench.is_active(Tab::Messages), "elsewhere the Messages tab");
     h.app.workbench.switch(Stage::Write);
     press(&mut h, NoticeAction::GoToConsole);
     assert!(h.app.workbench.is_active(Tab::Console));
@@ -762,15 +773,21 @@ fn undo_tokens_restore_what_they_captured() {
 }
 
 /// Greyed stage tabs (SS §6.6) and the header's chrome: one header, one
-/// status bar, the history bar only in Run.
+/// status bar, the history bar only in Run. Deliberately updated in
+/// INTEGRATION: the shell greys the tabs with the header's document model
+/// (`header::stage_greying`) instead of its own copy.
 #[test]
 fn stage_tabs_grey_and_the_frame_has_its_bands() {
-    let base = UiState::default();
-    let ok = UiState { doc_empty: false, asm: AsmState::Ok { warnings: 0 }, ..base.clone() };
-    assert_eq!(greyed_stages(&ok), [false, false, false]);
-    assert_eq!(greyed_stages(&base), [false, true, true], "blank document");
-    let failed = UiState { asm: AsmState::Failed { errors: 1, warnings: 0, missing_include: false }, ..ok.clone() };
-    assert_eq!(greyed_stages(&failed), [false, false, true], "failed assembly");
+    let greyed = |src: &str, assemble: bool| {
+        let mut h = Harness::with_source(src);
+        if assemble {
+            h.act(Action::Assemble);
+        }
+        header::stage_greying(&h.app.doc)
+    };
+    assert_eq!(greyed(PROGRAM, true), [false, false, false]);
+    assert_eq!(greyed("  \n", false), [false, true, true], "blank document");
+    assert_eq!(greyed("main:   bogus\n", true), [false, false, true], "failed assembly");
 
     let mut h = Harness::with_source(PROGRAM);
     let m = crate::wb::metrics::metrics_ctx(&h.ctx);
