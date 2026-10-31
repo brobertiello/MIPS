@@ -6,9 +6,12 @@
 //! board px × chrome scale, shrunk to fit the window ([`clamp_window`]).
 //!
 //! * [`modal`]: an `egui::Modal` on a scrim (soft, normal or strong), with an
-//!   optional caption printed on the scrim above the window. It closes on Esc
-//!   (when it is the top modal and no popup is open), on its ✕, and on a
-//!   backdrop click where the spec allows it; the caller acts on the reason.
+//!   optional caption printed on the scrim above the window, at the spec's
+//!   layer order ([`MODAL_ORDER`] by default: above the toast layer, R43). It
+//!   closes on Esc (when it is the top modal and no popup is open), on its ✕
+//!   (unless the spec hides it), and on a backdrop click where the spec allows
+//!   it; the caller acts on the reason. It is `size` tall, or as tall as its
+//!   content (at most `size`) with `auto_height`.
 //! * [`tool_window`]: a movable `egui::Window` without egui's title bar. The
 //!   kit's title bar stays non-interactive except for its buttons, so it is
 //!   the drag handle. Esc closes it while it (or a child) has keyboard focus.
@@ -52,7 +55,18 @@ pub struct ModalSpec<'a> {
     pub caption_above: Option<&'a str>,
     pub close_on_backdrop: bool,
     pub title_h: f32,
+    /// The layer the modal and its scrim draw on: [`MODAL_ORDER`] (above the
+    /// toast layer, WN §4.2, R43) unless a caller needs another.
+    pub order: egui::Order,
+    /// Draw the title bar's ✕ (default true).
+    pub close_button: bool,
+    /// As tall as the content, at most `size.y` (default false: `size.y`).
+    pub auto_height: bool,
 }
+
+/// The default layer of a modal: above the toast layer (`Order::Foreground`),
+/// so modals cover the cards (WN §4.2, R43, R72).
+pub const MODAL_ORDER: egui::Order = egui::Order::Tooltip;
 
 /// Title bar height of a modal when the spec gives none (px).
 pub const MODAL_TITLE_H: f32 = 48.0;
@@ -93,24 +107,25 @@ pub fn close_button(ui: &mut Ui) -> Response {
 }
 
 /// The title bar inside a window frame: title, subtitle, extras and ✕ over a
-/// 1 px `rule`. Returns whether the ✕ was clicked.
+/// 1 px `rule` (`size`: width × height; `close`: draw the ✕). Returns
+/// whether the ✕ was clicked.
 fn title_bar(
     ui: &mut Ui,
-    width: f32,
-    height: f32,
+    size: Vec2,
     pad_x: f32,
     title: (&str, TypeRole),
     subtitle: Option<&str>,
+    close: bool,
     title_extras: impl FnOnce(&mut Ui),
 ) -> bool {
     let p = palette(ui);
     let s = metrics(ui).s;
-    let (bar, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().hline(bar.x_range(), bar.bottom() - p.rule.width / 2.0, p.rule);
     let inner = bar.shrink2(vec2(pad_x, 0.0));
     let mut right = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)));
     right.spacing_mut().item_spacing.x = 8.0 * s;
-    let closed = close_button(&mut right).clicked();
+    let closed = close && close_button(&mut right).clicked();
     title_extras(&mut right);
     let extras_left = right.min_rect().left();
     let room = (extras_left - inner.left() - 12.0 * s).max(1.0);
@@ -158,8 +173,12 @@ pub fn modal<R>(
     let size = clamp_window(ctx, spec.size * s);
     let title_h = if spec.title_h > 0.0 { spec.title_h } else { MODAL_TITLE_H } * s;
     let mut close_clicked = false;
-    let shown =
-        egui::Modal::new(spec.id).backdrop_color(scrim_color(spec.scrim, &p)).frame(Frame::NONE).show(ctx, |ui| {
+    let area = egui::Modal::default_area(spec.id).order(spec.order);
+    let shown = egui::Modal::new(spec.id)
+        .area(area)
+        .backdrop_color(scrim_color(spec.scrim, &p))
+        .frame(Frame::NONE)
+        .show(ctx, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             if let Some(caption) = spec.caption_above.filter(|c| !c.is_empty()) {
                 let laid =
@@ -170,17 +189,25 @@ pub fn modal<R>(
             window_frame(&p)
                 .show(ui, |ui| {
                     let inner = size - Vec2::splat(2.0 * p.frame.width);
-                    ui.set_min_size(inner);
-                    ui.set_max_size(inner);
+                    if spec.auto_height {
+                        ui.set_min_width(inner.x);
+                        ui.set_max_size(inner);
+                    } else {
+                        ui.set_min_size(inner);
+                        ui.set_max_size(inner);
+                    }
                     close_clicked = title_bar(
                         ui,
-                        inner.x,
-                        title_h,
+                        vec2(inner.x, title_h),
                         18.0 * s,
                         (spec.title, TypeRole::WindowTitle),
                         spec.subtitle,
+                        spec.close_button,
                         title_extras,
                     );
+                    if spec.auto_height {
+                        return ui.scope(body).inner;
+                    }
                     let top = ui.min_rect().top() + title_h;
                     let rect = Rect::from_min_max(pos2(ui.min_rect().left(), top), ui.min_rect().left_top() + inner);
                     body_in(ui, rect, body)
@@ -268,11 +295,11 @@ pub fn tool_window<R>(
             ui.set_width(inner_w);
             close_clicked = title_bar(
                 ui,
-                inner_w,
-                title_h,
+                vec2(inner_w, title_h),
                 14.0 * s,
                 (spec.title, TypeRole::ToolTitle),
                 spec.subtitle,
+                true,
                 title_extras,
             );
             ui.scope(|ui| {

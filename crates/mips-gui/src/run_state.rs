@@ -206,6 +206,10 @@ pub struct GoalInfo {
     pub start_count: u64,
     /// Stepping out of code no function called (`$ra` = 0).
     pub from_main: bool,
+    /// Call frames on the stack when the command was given (R41): the Step
+    /// Over crumb shows exactly these, also when the call stepped over
+    /// recurses through the same call site.
+    pub call_depth: usize,
 }
 
 /// The last exception taken, with how often it repeated in a row.
@@ -442,6 +446,7 @@ pub fn goal_info(machine: &Machine, kind: GoalKind, run_to: Option<u32>) -> Goal
         func,
         start_count: machine.stats.instructions,
         from_main: kind == GoalKind::Out && machine.cpu.reg(RA) == 0,
+        call_depth: machine.call_stack().iter().filter(|f| f.kind == FrameKind::Call).count(),
     }
 }
 

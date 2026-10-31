@@ -8,6 +8,7 @@ use crate::files;
 use crate::lints;
 use crate::live_check::LiveKey;
 use crate::menus;
+use crate::notify::{self as notices, NoticeAction};
 use crate::panels::LogKind;
 use crate::panels::editor::highlight::{TokenKind, classify_line};
 use crate::panels::editor::{self, edits::TextEditOp};
@@ -116,11 +117,12 @@ impl MipsApp {
                 self.shell.breakpoints.lines = breakpoint_list::to_lines(&program, &self.machine.breakpoints);
                 self.after_load();
                 self.doc.assembled_revision = Some(self.doc.revision);
-                self.log.push(LogKind::Success, summary);
+                self.log.push_from(LogSource::Assemble, LogKind::Success, summary);
                 if fresh && restored > 0 {
                     let s = if restored == 1 { "" } else { "s" };
                     let list = menus::BREAKPOINTS_LABEL.trim_end_matches('…');
-                    self.log.push(
+                    self.log.push_from(
+                        LogSource::Assemble,
                         LogKind::Info,
                         format!(
                             "{restored} breakpoint{s} set again on the same lines as before (Run › {list} lists them)."
@@ -128,7 +130,12 @@ impl MipsApp {
                     );
                 }
                 for d in &warnings {
-                    self.log.push_at(LogKind::Warning, reports::format_diagnostic(d, &names), d.loc);
+                    self.log_at(
+                        LogSource::Assemble,
+                        LogKind::Warning,
+                        reports::format_diagnostic(d, &names),
+                        Some(d.loc),
+                    );
                 }
                 let warning_count = warnings.len();
                 // With warnings, the listing preselects the first warning's row.
@@ -159,10 +166,11 @@ impl MipsApp {
                     }
                 }
                 let errors = diags.iter().filter(|d| d.is_error()).count();
-                self.log.push(LogKind::Error, reports::assemble_failure(&name, errors, diags.len() - errors));
+                let summary = reports::assemble_failure(&name, errors, diags.len() - errors);
+                self.log.push_from(LogSource::Assemble, LogKind::Error, summary);
                 for d in &diags {
                     let kind = if d.is_error() { LogKind::Error } else { LogKind::Warning };
-                    self.log.push_at(kind, reports::format_diagnostic(d, &names), d.loc);
+                    self.log_at(LogSource::Assemble, kind, reports::format_diagnostic(d, &names), Some(d.loc));
                 }
                 if let Some(first) = diags.iter().find(|d| d.is_error() && d.loc.file == 0) {
                     self.nav.editor_line = Some(first.loc);
@@ -170,8 +178,7 @@ impl MipsApp {
                 let missing_include = diags.iter().any(|d| d.message.starts_with("cannot read included file"));
                 let warnings = diags.len() - errors;
                 self.doc.diagnostics = diags;
-                let s = if errors == 1 { "" } else { "s" };
-                self.note(ctx, NoteKind::Error, format!("Assembly failed: {errors} error{s} (see Messages)"));
+                // The "Assembly failed" card comes from `after_assemble`.
                 AssembleOutcome { explicit, ok: false, errors, warnings, missing_include }
             }
         };
@@ -208,11 +215,8 @@ impl MipsApp {
     pub(in crate::app) fn locate_include(&mut self, ctx: &egui::Context, loc: SourceLoc) {
         if loc.file != 0 {
             let name = self.shell.file_names.get(usize::from(loc.file)).cloned().unwrap_or_default();
-            self.log.push_at(
-                LogKind::Info,
-                format!("That .include is on line {} of {name}: open {name} to change its path.", loc.line),
-                loc,
-            );
+            let text = format!("That .include is on line {} of {name}: open {name} to change its path.", loc.line);
+            self.log_at(LogSource::Assemble, LogKind::Info, text, Some(loc));
             return;
         }
         let mut dialog = rfd::FileDialog::new()
@@ -237,7 +241,7 @@ impl MipsApp {
             (line as usize).checked_sub(1).and_then(|i| self.doc.text.split('\n').nth(i)).and_then(include_path_span);
         let Some(chars) = span else {
             let text = format!("Line {line} has no .include \"\u{2026}\" to update.");
-            self.log.push_at(LogKind::Warning, text, loc);
+            self.log_at(LogSource::Edit, LogKind::Warning, text, Some(loc));
             return false;
         };
         let dir = self.doc.dir();
@@ -252,10 +256,7 @@ impl MipsApp {
         // Assembling may clear the log first, so the note comes after it.
         self.assemble(ctx, true);
         let text = format!("Updated the .include on line {line} to \u{201c}{rel}\u{201d}.");
-        self.log.push_from(LogSource::Edit, LogKind::Info, text);
-        if let Some(entry) = self.log.entries.last_mut() {
-            entry.loc = Some(loc);
-        }
+        self.log_at(LogSource::Edit, LogKind::Info, text, Some(loc));
         if dir.is_none() {
             self.log.push_from(LogSource::Edit, LogKind::Info, "Save the program to use a relative path.");
         }
@@ -272,7 +273,8 @@ impl MipsApp {
             } else {
                 "press F3 to assemble it again"
             };
-            self.log.push(
+            self.log.push_from(
+                LogSource::Assemble,
                 LogKind::Warning,
                 format!("{name} (an .include'd file) changed on disk since the program was assembled: {what}."),
             );
@@ -286,12 +288,16 @@ impl MipsApp {
             return self.assemble(ctx, false);
         }
         if self.machine.status == Status::Idle {
-            self.note(ctx, NoteKind::Warning, "Nothing to run yet: press F3 to assemble the program.");
+            // A card whose Assemble does what the text asks (WN §4.1).
+            let text = "Nothing to run yet: press F3 to assemble the program.";
+            let notice = notices::classify(NoteKind::Warning, text).toast().action(NoticeAction::Assemble);
+            self.notify(ctx, notice);
             return false;
         }
         if self.doc.needs_assemble() && !self.shell.stale_warned {
             self.shell.stale_warned = true;
-            self.log.push(
+            self.log.push_from(
+                LogSource::Assemble,
                 LogKind::Warning,
                 "The source changed since it was last assembled, so the old version is running. Press F3 to \
                  assemble your changes.",

@@ -218,17 +218,17 @@ struct FramePart {
 /// The call chain, outermost first: the labelled entry point, then every call
 /// frame (exception frames are skipped). `upto` keeps only the frames before
 /// the first one `upto` called (the call being stepped over).
-fn call_parts(cx: &StoryCtx, upto: Option<u32>) -> Vec<FramePart> {
+fn call_parts(cx: &StoryCtx, depth: Option<usize>) -> Vec<FramePart> {
     let Some(program) = program(cx) else { return Vec::new() };
     let mut parts = Vec::new();
     let entry = program.entry_point(cx.machine.config.start_at_main);
     if program.text_at(entry).is_some() && nearest_label(program, entry).is_some() {
         parts.push(FramePart { entry, a0: None });
     }
-    for frame in cx.machine.call_stack().iter().filter(|f| f.kind == FrameKind::Call) {
-        if upto.is_some_and(|site| frame.call_site == site) {
-            break;
-        }
+    // `depth`: only the frames that were on the stack when a Step Over began
+    // (R41; a recursive call can push frames with the same call site).
+    let frames = cx.machine.call_stack().iter().filter(|f| f.kind == FrameKind::Call);
+    for frame in frames.take(depth.unwrap_or(usize::MAX)) {
         parts.push(FramePart { entry: frame.entry, a0: Some(frame.args[0]) });
     }
     parts
@@ -345,7 +345,7 @@ pub fn crumb(cx: &StoryCtx) -> String {
             if *goal == Some(GoalKind::Over)
                 && let Some(g) = goal_info
             {
-                let frames = chain(program, &call_parts(cx, Some(g.from)));
+                let frames = chain(program, &call_parts(cx, Some(g.call_depth)));
                 return with_tail(base(&file, &frames, line_at(m, g.from)), &format!("stepping over {}", g.from_text));
             }
             if *goal == Some(GoalKind::Out)

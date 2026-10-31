@@ -259,6 +259,9 @@ pub struct Notifier {
     hovered: Option<u64>,
     /// The time of the last [`Notifier::tick`].
     last_tick: Option<f64>,
+    /// A modal covers the toast layer: every card's timer waits
+    /// ([`Notifier::hold_timers`]).
+    held: bool,
     triggered: Vec<NoticeAction>,
 }
 
@@ -397,14 +400,30 @@ impl Notifier {
         self.last_tick
     }
 
+    /// While `on`, every card's timer waits, as a hovered card's does: the
+    /// shell holds them while a modal window covers the toast layer, so a
+    /// card shown under it (the session-restore cards under Welcome, the
+    /// Undo card of Settings ▸ Restore defaults) lives its full time once
+    /// the modal closes (SS §9.5, R70, R75).
+    pub fn hold_timers(&mut self, on: bool) {
+        self.held = on;
+    }
+
     /// Advance time: drop expired cards and old notes. The `hovered` card
     /// (or the one the toast layer reported, [`Notifier::set_hovered`])
-    /// waits: its timer does not run.
+    /// waits: its timer does not run. While held ([`Notifier::hold_timers`])
+    /// no card's timer runs.
     pub fn tick(&mut self, now: f64, hovered: Option<u64>) {
         let hovered = hovered.or(self.hovered);
         let dt = self.last_tick.map_or(0.0, |t| (now - t).max(0.0));
         self.last_tick = Some(self.last_tick.map_or(now, |t| t.max(now)));
-        if let Some(id) = hovered.filter(|&id| self.cards.iter().any(|c| c.id == id && c.ttl.is_some())) {
+        let timed = |c: &&Notice| c.ttl.is_some();
+        let waiting: Vec<u64> = if self.held {
+            self.cards.iter().filter(timed).map(|c| c.id).collect()
+        } else {
+            self.cards.iter().filter(timed).filter(|c| Some(c.id) == hovered).map(|c| c.id).collect()
+        };
+        for id in waiting {
             match self.paused.iter_mut().find(|(p, _)| *p == id) {
                 Some((_, t)) => *t += dt,
                 None => self.paused.push((id, dt)),

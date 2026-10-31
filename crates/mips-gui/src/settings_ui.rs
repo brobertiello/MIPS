@@ -330,6 +330,12 @@ impl SettingsUi {
             caption_above: None,
             close_on_backdrop: false,
             title_h: window::MODAL_TITLE_H,
+            // Its dropdown chips open egui popups, which egui draws at
+            // Foreground: the window stays on that layer, which is above the
+            // toast layer (Middle, R43, R72).
+            order: egui::Order::Foreground,
+            close_button: true,
+            auto_height: false,
         };
         let (_, reason) = window::modal(ctx, spec, |_| {}, |ui| self.body(ui, page, wcx));
         if let Some(note) = before.change(&Reassembling::of(wcx.settings))

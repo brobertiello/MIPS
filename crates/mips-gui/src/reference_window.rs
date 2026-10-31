@@ -29,7 +29,7 @@ use crate::wb::window::{self, CloseReason, ModalSpec, Scrim};
 use crate::wb::{TypeRole, metrics};
 use crate::workbench::LayoutMode;
 use eframe::egui::text::TextWrapping;
-use eframe::egui::{self, Align, Color32, Id, Key, LayerId, Layout, Modifiers, Order, Rect, UiBuilder, pos2, vec2};
+use eframe::egui::{self, Align, Color32, Id, Key, LayerId, Layout, Modifiers, Rect, UiBuilder, pos2, vec2};
 use std::cell::RefCell;
 
 /// The window's egui id (WN §11).
@@ -106,7 +106,7 @@ impl ReferenceWindow {
         }
         self.shown = true;
         // The first Esc clears a non-empty search (while this window is the top modal).
-        let layer = LayerId::new(Order::Foreground, Id::new(WINDOW_ID));
+        let layer = LayerId::new(window::MODAL_ORDER, Id::new(WINDOW_ID));
         let on_top = ctx.memory(|m| m.top_modal_layer()) == Some(layer);
         if on_top
             && !self.browser.search_text().is_empty()
@@ -128,6 +128,9 @@ impl ReferenceWindow {
             caption_above: None,
             close_on_backdrop: true,
             title_h: TITLE_H,
+            order: window::MODAL_ORDER,
+            close_button: true,
+            auto_height: false,
         };
         let browser = RefCell::new(&mut self.browser);
         let mut body_rect = None;

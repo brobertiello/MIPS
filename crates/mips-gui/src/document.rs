@@ -454,12 +454,14 @@ impl Document {
         again
     }
 
-    /// The live checker of this document.
+    /// The live checker of this document (tests count its jobs).
+    #[cfg(test)]
     pub fn live_checker(&self) -> &LiveChecker {
         &self.checker
     }
 
     /// Replace the live checker (tests use [`LiveChecker::new_inline`]).
+    #[cfg(test)]
     pub fn set_live_checker(&mut self, checker: LiveChecker) {
         self.checker = checker;
     }

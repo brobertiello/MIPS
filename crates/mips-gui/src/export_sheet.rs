@@ -438,6 +438,9 @@ impl ExportSheet {
             caption_above: None,
             close_on_backdrop: false,
             title_h: window::MODAL_TITLE_H,
+            order: window::MODAL_ORDER,
+            close_button: true,
+            auto_height: false,
         };
         let (click, reason) = window::modal(ctx, spec, |_| {}, |ui| self.body(ui, &view));
         if reason != CloseReason::None {

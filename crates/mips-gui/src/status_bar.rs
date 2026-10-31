@@ -1,5 +1,5 @@
-//! The status bar at the bottom of the window (SS §8), and the colour-coded
-//! status chip shared with the toolbar.
+//! The status bar at the bottom of the window (SS §8) and the run state it
+//! names ([`StatusKind`], which `UiState` carries).
 //!
 //! [`line_for`] builds the [`StatusLine`] of a stage (Run: [`run::line`], the
 //! SS §8.2 table; Write and Assemble: their stage models), and [`show`] draws
@@ -13,14 +13,13 @@ mod render_tests;
 mod run_tests;
 
 use crate::header::StageInputs;
-use crate::run_loop::group_thousands;
 use crate::theme::{Palette, ThemeId, palette};
 use crate::wb::text::{self as wb_text, GlyphText, Weight};
 use crate::wb::{Icon, TypeRole, focus, icons, metrics};
 use crate::workbench::{LayoutMode, Stage};
 use crate::{assemble_stage, write_stage};
 use eframe::egui::text::TextWrapping;
-use eframe::egui::{self, Color32, CursorIcon, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Color32, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
 use mips_core::isa::{DisasmOptions, disassemble};
 use mips_core::layout::TEXT_BASE;
 use mips_core::{Halt, Machine, Status};
@@ -74,22 +73,6 @@ impl StatusKind {
         }
     }
 
-    /// Short label for the chip.
-    pub fn label(self) -> String {
-        match self {
-            StatusKind::Idle => "Idle".into(),
-            StatusKind::Ready => "Ready".into(),
-            StatusKind::Running => "Running".into(),
-            StatusKind::Sleeping => "Running (sleep)".into(),
-            StatusKind::WaitingForInput => "Waiting for input".into(),
-            StatusKind::Paused => "Paused".into(),
-            StatusKind::PausedAtBreakpoint => "Paused at breakpoint".into(),
-            StatusKind::Finished(code) => format!("Finished (exit code {code})"),
-            StatusKind::FinishedDroppedOff => "Finished (end of program)".into(),
-            StatusKind::Error => "Error".into(),
-        }
-    }
-
     /// Longer explanation (tooltip).
     pub fn explanation(self) -> &'static str {
         match self {
@@ -122,33 +105,6 @@ impl StatusKind {
             }
         }
     }
-
-    /// Chip colour from the theme palette.
-    pub fn color(self, p: &Palette) -> Color32 {
-        match self {
-            StatusKind::Idle => p.muted,
-            StatusKind::Ready | StatusKind::Paused => p.info,
-            StatusKind::Running | StatusKind::Sleeping => p.success,
-            StatusKind::WaitingForInput => p.warning,
-            StatusKind::PausedAtBreakpoint => p.breakpoint,
-            StatusKind::Finished(_) | StatusKind::FinishedDroppedOff => p.success,
-            StatusKind::Error => p.error,
-        }
-    }
-}
-
-/// A rounded, tinted label showing a status.
-pub fn status_chip(ui: &mut egui::Ui, kind: StatusKind) -> egui::Response {
-    let p = palette(ui);
-    let color = kind.color(&p);
-    egui::Frame::new()
-        .fill(color.gamma_multiply(0.18))
-        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.7)))
-        .corner_radius(8.0)
-        .inner_margin(egui::Margin::symmetric(8, 1))
-        .show(ui, |ui| ui.label(RichText::new(format!("• {}", kind.label())).color(color).strong()))
-        .response
-        .on_hover_text(kind.explanation())
 }
 
 /// A transient note shown in the status bar ("Breakpoint set at …").
@@ -169,33 +125,8 @@ pub enum NoteKind {
     Error,
 }
 
-impl NoteKind {
-    pub fn color(self, p: &Palette) -> Color32 {
-        match self {
-            NoteKind::Info => p.info,
-            NoteKind::Success => p.success,
-            NoteKind::Warning => p.warning,
-            NoteKind::Error => p.error,
-        }
-    }
-}
-
 /// How long a note stays visible.
 pub const NOTE_SECONDS: f64 = 6.0;
-
-/// Everything the status bar shows, gathered by the app each frame.
-#[derive(Clone, Debug, Default)]
-pub struct StatusBarInfo {
-    pub kind: Option<StatusKind>,
-    pub pc: Option<u32>,
-    pub instruction: Option<PcInstruction>,
-    pub executed: u64,
-    pub history: usize,
-    pub history_limit: usize,
-    pub file_title: String,
-    pub cursor: Option<(u32, u32)>,
-    pub note: Option<Note>,
-}
 
 /// What the status bar shows for the instruction at the PC.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,20 +146,6 @@ impl PcInstruction {
             PcInstruction::Code(text) => text,
             PcInstruction::EndOfProgram => "(end of program)",
             PcInstruction::NoInstruction => "(no instruction)",
-        }
-    }
-
-    /// Tooltip explaining the text.
-    pub fn tooltip(&self) -> &'static str {
-        match self {
-            PcInstruction::Code(_) => "The instruction at the PC (it executes on the next step).",
-            PcInstruction::EndOfProgram => {
-                "The program has finished: there is no next instruction. Press Reset (F12) to run it again."
-            }
-            PcInstruction::NoInstruction => {
-                "The PC does not point at an instruction the CPU can execute, so the next step stops with an \
-                 error."
-            }
         }
     }
 }
@@ -265,65 +182,6 @@ pub fn pc_instruction(machine: &Machine, reg_names: bool) -> Option<PcInstructio
 /// Hover text of the instruction count.
 pub const EXECUTED_TOOLTIP: &str = "Instructions executed since the program was loaded or reset. Click for the \
                                     instruction mix (View › Statistics).";
-
-/// Draw today's status bar contents (used until SHELL switches the frame loop
-/// to [`show`]; INTEGRATION deletes it). The file name and cursor position sit
-/// on the right; the left side (status, PC, counters, note) is truncated when
-/// the window is too narrow, so the two never overlap. Returns true when the
-/// instruction count was clicked (open the Statistics window).
-pub fn show_legacy(ui: &mut egui::Ui, info: &StatusBarInfo) -> bool {
-    let p = palette(ui);
-    let mut open_statistics = false;
-    egui::Sides::new().shrink_left().truncate().show(
-        ui,
-        |ui| {
-            if let Some(kind) = info.kind {
-                status_chip(ui, kind);
-            }
-            if let Some(pc) = info.pc {
-                ui.separator();
-                ui.label(RichText::new(format!("PC 0x{pc:08x}")).monospace())
-                    .on_hover_text("Program counter: the address of the next instruction to execute.");
-                if let Some(instr) = &info.instruction {
-                    let color = match instr {
-                        PcInstruction::Code(_) => p.syn_instruction,
-                        PcInstruction::EndOfProgram | PcInstruction::NoInstruction => p.muted,
-                    };
-                    ui.label(RichText::new(instr.text()).monospace().color(color)).on_hover_text(instr.tooltip());
-                }
-                ui.separator();
-                let executed = egui::Label::new(format!("{} executed", group_thousands(info.executed)))
-                    .sense(egui::Sense::click());
-                if ui.add(executed).on_hover_text(EXECUTED_TOOLTIP).clicked() {
-                    open_statistics = true;
-                }
-                ui.separator();
-                let history = if info.history_limit == 0 {
-                    "Undo off".to_string()
-                } else {
-                    format!("Undo {}", group_thousands(info.history as u64))
-                };
-                ui.label(history).on_hover_text(format!(
-                    "How many steps Step Back (F8) can undo (history limit: {}). Change the limit in Settings.",
-                    group_thousands(info.history_limit as u64)
-                ));
-            }
-            if let Some(note) = &info.note {
-                ui.separator();
-                ui.label(RichText::new(&note.text).color(note.kind.color(&p))).on_hover_text(&note.text);
-            }
-        },
-        |ui| {
-            if let Some((line, col)) = info.cursor {
-                ui.label(RichText::new(format!("Ln {line}, Col {col}")).monospace())
-                    .on_hover_text("Position of the text cursor in the editor.");
-                ui.separator();
-            }
-            ui.label(&info.file_title).on_hover_text("The file being edited (• = unsaved changes).");
-        },
-    );
-    open_statistics
-}
 
 // ---- The workbench status bar (PLAN §3 C13): the line model, the Run-state
 // table ([`run`]) and the rendering.
@@ -382,42 +240,6 @@ pub fn line_for(stage: Stage, inputs: &StageInputs) -> StatusLine {
         Stage::Assemble => assemble_stage::status(inputs),
         Stage::Run => run::line(inputs),
     }
-}
-
-/// Today's status data as a status line: the status chip, PC, step count and
-/// the note or file name. The Run stage no longer uses it; it stays only for
-/// the transitional Write / Assemble stage models until SHELL-HEADER replaces
-/// them (INTEGRATION deletes it with `show_legacy`).
-pub fn transitional_line(inputs: &StageInputs) -> StatusLine {
-    let kind = inputs.ui.status;
-    let role = match kind {
-        StatusKind::Idle => StatusRole::Fg,
-        StatusKind::Ready | StatusKind::Paused => StatusRole::Info,
-        StatusKind::Running | StatusKind::Sleeping | StatusKind::Finished(_) | StatusKind::FinishedDroppedOff => {
-            StatusRole::Ok
-        }
-        StatusKind::WaitingForInput | StatusKind::PausedAtBreakpoint => StatusRole::Warn,
-        StatusKind::Error => StatusRole::Error,
-    };
-    let lead = StatusLead { icon: Icon::Dot, text: status_caps(&kind.label()), role };
-    let mut items = Vec::new();
-    if inputs.machine.status != Status::Idle {
-        items.push(StatusItem {
-            text: format!("PC 0x{:08x}", inputs.machine.cpu.pc),
-            tooltip: Some("Program counter: the address of the next instruction to execute.".to_string()),
-            click: Some(StatusClick::Machine),
-        });
-        items.push(StatusItem {
-            text: format!("STEP {}", group_thousands(inputs.machine.stats.instructions)),
-            tooltip: Some(EXECUTED_TOOLTIP.to_string()),
-            click: Some(StatusClick::Statistics),
-        });
-    }
-    let (right, right_is_note) = match inputs.note {
-        Some(note) => (note.text.clone(), true),
-        None => (inputs.file_label.clone(), false),
-    };
-    StatusLine { lead: Some(lead), items, right, right_tooltip: None, right_is_note }
 }
 
 /// The text colour of a lead role (SS §8.1).
@@ -688,7 +510,7 @@ mod tests {
         m.cpu.pc = heap + 2;
         assert_eq!(pc_instruction(&m, true), Some(PcInstruction::NoInstruction), "a misaligned PC faults");
         for p in [PcInstruction::Code("nop".into()), PcInstruction::EndOfProgram, PcInstruction::NoInstruction] {
-            assert!(!p.text().is_empty() && !p.tooltip().is_empty());
+            assert!(!p.text().is_empty());
         }
         assert_eq!(PcInstruction::EndOfProgram.text(), "(end of program)");
         assert_eq!(PcInstruction::NoInstruction.text(), "(no instruction)");
@@ -709,17 +531,12 @@ mod tests {
         assert_eq!(status_caps(""), "");
     }
 
+    /// Deliberately reduced in INTEGRATION: the chip's labels and colours went
+    /// with the old status chip (R28); the explanations stay (lead tooltips).
     #[test]
-    fn labels_and_colours() {
-        assert_eq!(StatusKind::Finished(0).label(), "Finished (exit code 0)");
-        assert_eq!(StatusKind::PausedAtBreakpoint.label(), "Paused at breakpoint");
-        let p = crate::theme::DARK;
-        assert_eq!(StatusKind::Error.color(&p), p.error);
-        assert_eq!(StatusKind::Idle.color(&p), p.muted);
-        assert_eq!(StatusKind::PausedAtBreakpoint.color(&p), p.breakpoint);
+    fn every_status_kind_is_explained() {
         for k in [StatusKind::Idle, StatusKind::Ready, StatusKind::Running, StatusKind::Error] {
             assert!(!k.explanation().is_empty());
         }
-        assert_eq!(NoteKind::Warning.color(&p), p.warning);
     }
 }

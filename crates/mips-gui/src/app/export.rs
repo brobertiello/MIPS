@@ -11,9 +11,12 @@ use super::MipsApp;
 use crate::export::{self, ExportData, ExportKind, ListingOptions};
 use crate::export_sheet::ExportSheetEvent;
 use crate::files;
+use crate::notify::{NoticeBuilder, NoticeKind};
+use crate::panels::log::LogSource;
 use crate::panels::{Action, LogKind};
-use crate::range_dialog::RangeRequest;
+use crate::range_dialog::{self, RangeRequest};
 use crate::reports;
+use crate::run_loop::group_thousands;
 use crate::status_bar::NoteKind;
 use eframe::egui;
 use mips_core::Program;
@@ -100,18 +103,14 @@ impl MipsApp {
             }
         };
         if self.machine.program.is_some() && self.doc.needs_assemble() {
-            self.log.push(LogKind::Warning, reports::stale_export_warning(true));
+            self.log.push_from(LogSource::File, LogKind::Warning, reports::stale_export_warning(true));
         }
         let target = ExportTarget {
             what: format!("memory 0x{:08x}-0x{:08x} (as it is now)", req.start, req.end - 1),
             filter: req.format.filter_name(),
             extension: req.format.extension(),
-            file_name: format!(
-                "{}_memory_{:08x}.{}",
-                files::stem(&self.display_name()),
-                req.start,
-                req.format.extension()
-            ),
+            // The name the range window previews (R76).
+            file_name: range_dialog::preview_file_name(&self.display_name(), req.start, req.format),
         };
         self.save_export(ctx, frame, target, data);
     }
@@ -149,11 +148,16 @@ impl MipsApp {
         match files::write_atomic(&path, &data.into_bytes()) {
             Ok(()) => {
                 let what = &target.what;
-                self.log.push(LogKind::Success, format!("Exported {what} to {} ({size} bytes).", path.display()));
-                self.note(ctx, NoteKind::Success, format!("Exported {}", files::display_name(&path)));
+                let text = format!("Exported {what} to {} ({size} bytes).", path.display());
+                self.log.push_from(LogSource::File, LogKind::Success, text);
+                // WN §4.3: "Exported fact_text.hex" + "342 bytes".
+                let title = format!("Exported {}", files::display_name(&path));
+                let bytes = format!("{} byte{}", group_thousands(size as u64), if size == 1 { "" } else { "s" });
+                self.notify(ctx, NoticeBuilder::new(NoticeKind::Success, title).detail(bytes).toast());
             }
             Err(e) => {
-                self.log.push(
+                self.log.push_from(
+                    LogSource::File,
                     LogKind::Error,
                     format!("Could not write {}: {}.", path.display(), files::describe_io_error(&e)),
                 );
@@ -176,7 +180,8 @@ impl MipsApp {
             Some(program) => {
                 self.check_includes_now();
                 if self.doc.needs_assemble() {
-                    self.log.push(LogKind::Warning, reports::stale_export_warning(kind.uses_machine_state()));
+                    let warning = reports::stale_export_warning(kind.uses_machine_state());
+                    self.log.push_from(LogSource::File, LogKind::Warning, warning);
                 }
                 program
             }
@@ -188,7 +193,7 @@ impl MipsApp {
                 Some(program) => Arc::new(program),
                 None => {
                     let msg = "Nothing exported: the program does not assemble. Press F3 to see the errors.";
-                    self.log.push(LogKind::Warning, msg);
+                    self.log.push_from(LogSource::File, LogKind::Warning, msg);
                     self.note(ctx, NoteKind::Error, "Fix the assembly errors before exporting.");
                     return None;
                 }
@@ -203,7 +208,7 @@ impl MipsApp {
             }
             Ok(data) => Some(data),
             Err(msg) => {
-                self.log.push(LogKind::Warning, format!("Nothing exported: {msg}"));
+                self.log.push_from(LogSource::File, LogKind::Warning, format!("Nothing exported: {msg}"));
                 self.note(ctx, NoteKind::Warning, msg);
                 None
             }

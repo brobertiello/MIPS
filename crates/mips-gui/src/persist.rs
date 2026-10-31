@@ -10,6 +10,7 @@ use crate::workbench::layout::{self, DockKind};
 use crate::workbench::{LayoutMode, Stage, StageLayout, Workbench};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 /// Storage key for [`Settings`].
 pub const KEY_SETTINGS: &str = "mips.settings";
@@ -67,6 +68,10 @@ pub struct Session {
     /// The document's disabled breakpoints, by source line (WN §15; sessions
     /// stored before this field load with nothing disabled).
     pub disabled_breakpoints: Vec<SavedBreakpoint>,
+    /// When the draft (`text` with `dirty`) was kept, for the restore card's
+    /// "from {hh:mm}" (WN §4.4; sessions stored before this field load
+    /// without it, and the card leaves the time out).
+    pub draft_at: Option<SystemTime>,
 }
 
 impl Session {
@@ -83,6 +88,7 @@ impl Session {
             line_ending,
             breakpoints: Vec::new(),
             disabled_breakpoints: Vec::new(),
+            draft_at: (keep_text && doc.dirty).then(SystemTime::now),
         }
     }
 }
@@ -524,9 +530,10 @@ mod tests {
         let s = Session::capture(&doc, None, LineEnding::Lf, false);
         assert_eq!(s.text.as_deref(), Some("nop\n"));
         assert!(s.dirty);
+        assert!(s.draft_at.is_some(), "the draft's time, for the restore card");
         let s = Session::capture(&doc, None, LineEnding::Lf, true);
         assert_eq!(s.text, None);
-        assert!(!s.dirty);
+        assert!(!s.dirty && s.draft_at.is_none());
 
         // Untitled, unmodified example: the text is kept so it comes back.
         let doc = Document::new("li $v0, 10\n".into(), None);
