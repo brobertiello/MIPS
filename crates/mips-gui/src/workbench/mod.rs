@@ -551,7 +551,13 @@ impl Workbench {
     /// designed gap gets the px target of `mode` for the real `body`; either
     /// way the minimums of SS §5.3 hold.
     pub fn prepare(&mut self, body: Rect, mode: LayoutMode) {
+        // A read that already waits when the window narrows to Compact opens
+        // the drawer too: the docked console it was shown in is gone.
+        let entering = mode == LayoutMode::Compact && self.mode != LayoutMode::Compact;
         self.mode = mode;
+        if entering && self.input_waiting {
+            self.open_drawer_for_input();
+        }
         self.normalize_active();
         let kind = self.active_kind();
         let mode = self.mode_for(kind);
@@ -651,13 +657,19 @@ impl Workbench {
     /// Compact layout the console drawer opens when a read starts waiting.
     pub fn set_input_waiting(&mut self, waiting: bool) {
         if waiting && !self.input_waiting && self.mode == LayoutMode::Compact {
-            let compact = self.kind_layout(DockKind::RUN_COMPACT);
-            if !compact.hidden_groups.contains(&DockGroup::RunConsole) {
-                self.drawer_open = true;
-                self.drawer_tab = Tab::Console;
-            }
+            self.open_drawer_for_input();
         }
         self.input_waiting = waiting;
+    }
+
+    /// Open the console drawer on Console for a waiting read, unless View ▸
+    /// Console hid it.
+    fn open_drawer_for_input(&mut self) {
+        let compact = self.kind_layout(DockKind::RUN_COMPACT);
+        if !compact.hidden_groups.contains(&DockGroup::RunConsole) {
+            self.drawer_open = true;
+            self.drawer_tab = Tab::Console;
+        }
     }
 
     /// After the frame: a gap the user dragged marks its dock `user_sized`

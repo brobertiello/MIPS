@@ -565,6 +565,13 @@ fn drawer_opens_when_input_waits() {
     wide.prepare(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 748.0)), LayoutMode::Wide);
     wide.set_input_waiting(true);
     assert!(!wide.drawer_open, "no drawer in the Wide layout");
+    // A read that waits while the window narrows to Compact opens it too.
+    wide.prepare(Rect::from_min_size(Pos2::ZERO, Vec2::new(992.0, 640.0)), LayoutMode::Compact);
+    assert!(wide.drawer_open && wide.drawer_tab == Tab::Console, "narrowing while a read waits");
+    wide.drawer_open = false;
+    wide.set_input_waiting(true);
+    wide.prepare(Rect::from_min_size(Pos2::ZERO, Vec2::new(992.0, 640.0)), LayoutMode::Compact);
+    assert!(!wide.drawer_open, "closed again, it stays closed while the same read waits");
 }
 
 /// Pop out floats a tab at 70 % of the body; closing its window docks it
