@@ -368,6 +368,7 @@ pub fn bar_link(ui: &mut Ui, text: &str, enabled: bool, tip: &str) -> Response {
             ui.painter().hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0, color));
         }
     }
+    crate::wb::focus::ring(ui, &response);
     let response = if enabled { response.on_hover_cursor(CursorIcon::PointingHand) } else { response };
     response.on_hover_text(tip)
 }
@@ -385,6 +386,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
         let color = if response.hovered() { p.ink } else { p.muted };
         icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(9.0, 9.0) * s), icon, color);
     }
+    crate::wb::focus::ring(ui, &response);
     response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip)
 }
 
@@ -574,6 +576,7 @@ impl EditorPanel {
             let r = tab_rect(x, main_w);
             let response = ui.interact(r, id.with("main"), Sense::click());
             paint_tab(&painter, r, main_active, &p, s);
+            crate::wb::focus::ring(ui, &response);
             let color = if main_active { p.ink } else { p.muted };
             let pos = pos2(r.left() + pad, r.center().y - main_laid.size().y / 2.0);
             main_laid.paint(&painter, pos, color);
@@ -594,6 +597,7 @@ impl EditorPanel {
             let active = viewing.as_ref().is_some_and(|v| v.name == tab.name);
             let response = ui.interact(r, id.with(("include", i)), Sense::click());
             paint_tab(&painter, r, active, &p, s);
+            crate::wb::focus::ring(ui, &response);
             let color = if active { p.ink } else { p.muted };
             laid.paint(&painter, pos2(r.left() + pad, r.center().y - laid.size().y / 2.0), color);
             let tip = tab.path.as_ref().map_or_else(|| tab.name.clone(), |p| p.display().to_string());
@@ -614,6 +618,7 @@ impl EditorPanel {
                 painter.rect_filled(r.shrink2(vec2(0.0, 1.0)), 0.0, p.raised);
             }
             laid.paint(&painter, pos2(r.left() + pad, r.center().y - laid.size().y / 2.0), p.muted);
+            crate::wb::focus::ring(ui, &response);
             egui::Popup::menu(&response).frame(menu::menu_frame(&p)).gap(2.0).show(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for &i in &hidden {
@@ -1042,6 +1047,7 @@ impl EditorPanel {
             let response = put_text(&mut right, &laid, color, Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .on_hover_text("Show the Problems tab");
+            crate::wb::focus::ring(&right, &response);
             problems_click |= response.clicked();
         }
         if problems_click {

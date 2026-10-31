@@ -740,6 +740,9 @@ fn draw_row(ui: &mut Ui, cx: &RowCtx, sec: Sec, row: Row, rect: Rect, events: &m
         painter.rect_filled(rect, 0.0, p.raised);
     }
     dashed_rule(&painter, rect.top() + 1.0, rect.x_range(), p.dashed);
+    if clickable {
+        wb::focus::ring(ui, &response);
+    }
     let ink = row_ink(state, p);
     let edges = columns(ui, sec, rect);
     let mono = text::font(ui, TypeRole::Values);

@@ -332,7 +332,6 @@ impl TextSegmentPanel {
         self.segment = segment_of(Section::of(addr));
     }
 
-    /// The segment shown.
     /// The listing's dimmed table (out of date) as drawn last frame: exempt
     /// from the readability audit by design (WA §5.3.2).
     #[cfg(test)]
@@ -340,6 +339,7 @@ impl TextSegmentPanel {
         self.dimmed
     }
 
+    /// The segment shown.
     pub fn segment(&self) -> ListingSegment {
         self.segment
     }
@@ -1765,6 +1765,8 @@ fn code_row(ui: &mut Ui, v: &TableView, cols: &Columns, rect: Rect, index: usize
     if ui.is_rect_visible(rect) {
         paint_row(ui, rect, look, p);
         paint_gutter(ui, gutter, addr, v, gutter_response.hovered(), is_pc, look);
+        focus::ring(ui, &response);
+        focus::ring(ui, &gutter_response);
         let font = text::font(ui, TypeRole::CodeSmall);
         let fmt = |c: Color32| TextFormat::simple(font.clone(), c);
         let bold = |c: Color32| TextFormat::simple(text::font_weighted(ui, TypeRole::CodeSmall, Weight::SemiBold), c);
@@ -1977,7 +1979,6 @@ fn code_menu(
     });
 }
 
-/// The chrome scale of the ui a response belongs to.
 /// A menu's minimum width of `px` board px: it holds text, so it scales like
 /// `wb::metrics::text_w` (the menu's own style is the context's).
 pub fn menu_w(ctx: &egui::Context, px: f32) -> f32 {
@@ -1996,6 +1997,7 @@ fn data_row(ui: &mut Ui, v: &TableView, cols: &Columns, rect: Rect, index: usize
     let response = ui.interact(rect, ui.id().with(("listing-data", row.addr)), Sense::click());
     if ui.is_rect_visible(rect) {
         paint_row(ui, rect, look, p);
+        focus::ring(ui, &response);
         let font = text::font(ui, TypeRole::CodeSmall);
         let fmt = |c: Color32| TextFormat::simple(font.clone(), c);
         let bold = |c: Color32| TextFormat::simple(text::font_weighted(ui, TypeRole::CodeSmall, Weight::SemiBold), c);

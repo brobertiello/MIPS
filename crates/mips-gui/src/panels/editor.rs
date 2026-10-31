@@ -360,14 +360,14 @@ impl EditorPanel {
         }
     }
 
-    /// Queue a command (e.g. from the Edit menu). It is carried out the next
-    /// time the editor is drawn, so the shell should also focus the Editor tab.
     /// Where the code was drawn last frame (audits place the pointer on a token).
     #[cfg(test)]
     pub fn drawn_view(&self) -> Option<code_area::ViewInfo> {
         self.code.view
     }
 
+    /// Queue a command (e.g. from the Edit menu). It is carried out the next
+    /// time the editor is drawn, so the shell should also focus the Editor tab.
     pub fn request(&mut self, request: EditorRequest) {
         self.requests.push(request);
     }

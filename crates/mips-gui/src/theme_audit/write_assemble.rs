@@ -161,7 +161,7 @@ impl Rig {
     }
 }
 
-/// The editor of the editing scenario with the pointer resting on an `lw`:
+/// The editor of the editing scenario with the pointer resting on an `li`:
 /// the hover card is open.
 fn audit_hover(theme: ThemeChoice) -> Vec<String> {
     let mut rig = Rig::new(Scenario::WriteEditing, theme);
@@ -247,5 +247,6 @@ fn the_stage_audit_reports_foreign_colours_in_the_workspace() {
     assert!(!found.iter().any(|p| p.text.contains("in the header")), "{found:?}");
 }
 
+mod focus;
 mod narrow;
 mod shots;

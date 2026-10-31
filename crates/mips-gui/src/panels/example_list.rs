@@ -139,6 +139,7 @@ fn example_row(ui: &mut Ui, example: &Example) -> egui::Response {
         let laid = text::layout_glyphs(ui.ctx(), &runs, TextWrapping::truncate_at_width((width - tag_w).max(10.0)));
         laid.paint(painter, pos2(rect.left(), mid - laid.size().y / 2.0), p.ink);
     }
+    wb::focus::ring(ui, &response);
     response.on_hover_text(example.description).on_hover_cursor(CursorIcon::PointingHand)
 }
 
