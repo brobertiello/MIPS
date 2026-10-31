@@ -203,12 +203,15 @@ impl CyclePart {
     pub const ALL: [CyclePart; 4] = [CyclePart::Issue, CyclePart::Fill, CyclePart::Stalls, CyclePart::Flushed];
 
     /// Its data colour (WN §1.1): issue `accent`, fill `disabled`, stalls
-    /// `warn`, flushed `label`.
+    /// `warn`, flushed `label`. Phosphor's `label` (#E6FFEC) cannot be told
+    /// from its `accent` (#C8FFD4) in a 14 px bar, so flushed slots take
+    /// `muted` there (R74).
     pub fn color(self, p: &Palette) -> Color32 {
         match self {
             CyclePart::Issue => p.accent,
             CyclePart::Fill => p.disabled,
             CyclePart::Stalls => p.warn,
+            CyclePart::Flushed if p.is_phosphor() => p.muted,
             CyclePart::Flushed => p.label,
         }
     }
@@ -316,10 +319,29 @@ const OFFSET_PX: Vec2 = vec2(250.0, 32.0);
 /// Side padding of the window's content (px).
 const PAD_X: f32 = 18.0;
 
+/// The window's width in points: the board's 560 px scaled with the text
+/// (PLAN §0 rule 7), and wider when the footer measured that its captions
+/// need more (Phosphor's monospaced text), so both captions fit beside Copy
+/// as text (R74).
+pub fn window_width(ctx: &egui::Context) -> f32 {
+    let need = ctx.data(|d| d.get_temp::<f32>(footer_need_id())).unwrap_or(0.0);
+    crate::dialogs::text_width(ctx, WIDTH_PX).max(need)
+}
+
+/// Where the footer keeps the width it needs for both captions.
+fn footer_need_id() -> Id {
+    Id::new("mips-statistics").with("footer-need")
+}
+
 /// The window's first position: [`OFFSET_PX`] into the workspace, kept inside it.
 pub fn first_position(workspace: Rect, s: f32) -> Pos2 {
+    first_position_for(workspace, s, WIDTH_PX * s)
+}
+
+/// [`first_position`] for a window `width` points wide.
+pub fn first_position_for(workspace: Rect, s: f32, width: f32) -> Pos2 {
     let pos = workspace.left_top() + OFFSET_PX * s;
-    let x = pos.x.min(workspace.right() - WIDTH_PX * s).max(workspace.left());
+    let x = pos.x.min(workspace.right() - width).max(workspace.left());
     let y = pos.y.min(workspace.bottom() - 200.0 * s).max(workspace.top());
     pos2(x, y)
 }
@@ -408,18 +430,21 @@ impl StatisticsWindow {
         }
         let stats = view.machine.stats;
         let s = metrics::metrics_ctx(ctx).s;
+        let width = window_width(ctx);
+        let first = first_position_for(view.workspace, s, width);
         let spec = ToolSpec {
             id: Id::new("mips-statistics"),
             title: TITLE,
             subtitle: Some(SUBTITLE),
-            width: WIDTH_PX,
-            anchor: ToolAnchor::At(first_position(view.workspace, s)),
+            // `tool_window` scales the width by the chrome scale.
+            width: width / s,
+            anchor: ToolAnchor::At(first),
             resizable: false,
             title_h: TITLE_H_PX,
         };
         // The body scrolls when the workspace is too short for it (960 × 600).
         // From where the window is (it may have been moved) to 8 px above the workspace's bottom.
-        let top = ctx.memory(|m| m.area_rect(spec.id)).map_or(first_position(view.workspace, s).y, |r| r.top());
+        let top = ctx.memory(|m| m.area_rect(spec.id)).map_or(first.y, |r| r.top());
         let max_h = (view.workspace.bottom() - 8.0 * s - top - TITLE_H_PX * s - 4.0).max(120.0 * s);
         window::tool_window(
             ctx,
@@ -778,6 +803,10 @@ fn footer(ui: &mut Ui, stats: &Stats, pipe: &PipelineSummary) {
     let left = child.min_rect().right() + gap;
     let font = text::font(ui, TypeRole::Ui);
     let right_caption = galley(ui, OPTIONS_CAPTION, font.clone(), p.muted, None);
+    let whole = galley(ui, COPY_CAPTION, font.clone(), p.muted, None);
+    // The window's width for both captions on one line (read by `window_width` next frame).
+    let need = (left - rect.left()) + whole.size().x + 2.0 * gap + right_caption.size().x + pad.x + 2.0 * p.frame.width;
+    ui.ctx().data_mut(|d| d.insert_temp(footer_need_id(), need.ceil()));
     let caption = galley(ui, COPY_CAPTION, font, p.muted, Some((row.right() - left).max(1.0)));
     let painter = ui.painter();
     let cy = row.center().y;

@@ -499,7 +499,7 @@ fn menu_fits_at_960_wide() {
         if w == 960.0 {
             assert!((menu.width() - (w - MENU_EDGE)).abs() < 0.5, "{menu:?}");
         }
-        // Every row stays inside its column (labels are cut with "…", not spilled).
+        // Every row stays inside its column (wrapped into fewer columns, not spilled).
         for (label, _, _) in texts(&f.output) {
             if let Some(r) = row_rect(&label) {
                 assert!(r.right() <= menu.right() + 0.5, "{label}: {r:?}");
@@ -507,6 +507,63 @@ fn menu_fits_at_960_wide() {
         }
         let _ = frame(&ctx, &fx, (w, h), key(Key::Escape));
         let _ = frame(&ctx, &fx, (w, h), Vec::new());
+    }
+}
+
+/// The galleys painted inside `region` that were cut with "…".
+fn elided_in(output: &FullOutput, region: Rect) -> Vec<String> {
+    fn walk(shape: &egui::Shape, region: Rect, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) if t.galley.elided && region.contains(t.pos) => {
+                out.push(t.galley.text().to_owned());
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, region, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &output.shapes {
+        walk(&clipped.shape, region, &mut out);
+    }
+    out
+}
+
+/// R59: in a narrow window the app menu wraps into fewer columns (HELP under
+/// EDIT, then also VIEW under EDIT and HELP under FILE) instead of cutting
+/// labels with "…"; at 1440 it keeps its five columns.
+#[test]
+fn the_menu_wraps_into_fewer_columns_instead_of_cutting_labels() {
+    // The arrangement: the first whose stacks fit side by side.
+    let natural = [300.0, 200.0, 200.0, 180.0, 160.0];
+    assert_eq!(arrangement(1100.0, natural), [vec![0], vec![1], vec![2], vec![3], vec![4]]);
+    assert_eq!(arrangement(900.0, natural), [vec![0], vec![1, 4], vec![2], vec![3]]);
+    assert_eq!(arrangement(700.0, natural), [vec![0, 4], vec![1, 3], vec![2]]);
+    assert_eq!(arrangement(300.0, natural), [vec![0, 4], vec![1, 3], vec![2]], "the narrowest, cut");
+    assert_eq!(stack_widths(700.0, &[300.0, 200.0, 200.0], &[1.5, 1.0, 1.0]), [300.0, 200.0, 200.0]);
+    for body in [14.0, 18.0] {
+        let ctx = context(ThemeChoice::Light);
+        appearance::apply(&ctx, StyleKey { theme: ThemeChoice::Light, body, mono: body });
+        let mut fx = Fx::paused();
+        fx.settings.recent_files =
+            (0..3).map(|i| PathBuf::from(format!("/nowhere/a_long_file_name_{i}.asm"))).collect();
+        for (w, h) in [(1440.0, 900.0), (1280.0, 800.0), (1024.0, 768.0), (960.0, 600.0)] {
+            let f = open(&ctx, &fx, (w, h));
+            let menu = menu_rect(&ctx, &f.logo);
+            let cut = elided_in(&f.output, menu);
+            assert!(cut.is_empty(), "{w} px, {body} pt: labels cut with …: {cut:?}");
+            // Every column title is drawn once (at 18 pt the 600 px menu scrolls).
+            let painted = texts(&f.output);
+            for title in COLUMN_TITLES.iter().filter(|_| body == 14.0) {
+                assert_eq!(painted.iter().filter(|p| p.0 == *title).count(), 1, "{w} px, {body} pt: {title}");
+            }
+            if w == 1440.0 && body == 14.0 {
+                let ys: Vec<f32> =
+                    COLUMN_TITLES.iter().map(|t| painted.iter().find(|p| p.0 == *t).unwrap().1.top()).collect();
+                assert!(ys.iter().all(|y| (y - ys[0]).abs() < 0.5), "five columns side by side: {ys:?}");
+            }
+            let _ = frame(&ctx, &fx, (w, h), key(Key::Escape));
+            let _ = frame(&ctx, &fx, (w, h), Vec::new());
+        }
     }
 }
 

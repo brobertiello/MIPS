@@ -328,7 +328,7 @@ fn row_ui(ui: &mut Ui, row: &BreakpointRow, cols: &Columns, hot: bool, events: &
     }
     table::dashed_rule(painter, rect.bottom() - 0.5, rect.x_range(), p.cell_border);
 
-    // The ON dot: 12 px, 2 px `breakpoint` ring, filled while enabled (always at full opacity).
+    // The ON dot: 12 px, 2 px `bp` ring, filled while enabled (always at full opacity).
     let center = pos2(cols.on.0 + 6.0 * s, y);
     let stroke_w = 2.0 * s;
     if dot.hovered() || dot.has_focus() {
@@ -337,9 +337,9 @@ fn row_ui(ui: &mut Ui, row: &BreakpointRow, cols: &Columns, hot: bool, events: &
     // 12 px across including the anti-aliased edge; a filled dot is one shape (no seam).
     let outer = 5.5 * s;
     if row.enabled {
-        painter.circle_filled(center, outer, p.breakpoint);
+        painter.circle_filled(center, outer, p.bp);
     } else {
-        painter.circle(center, outer - stroke_w / 2.0, p.panel, Stroke::new(stroke_w, p.breakpoint));
+        painter.circle(center, outer - stroke_w / 2.0, p.panel, Stroke::new(stroke_w, p.bp));
     }
     focus::ring_part(ui, &dot, dot_rect);
 

@@ -12,7 +12,7 @@ use crate::persist::Session;
 use crate::status_bar::NoteKind;
 use crate::theme::palette_ctx;
 use crate::wb::text::{self as wb_text, TypeRole};
-use eframe::egui::{self, Id, LayerId};
+use eframe::egui;
 use mips_core::Status;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -384,7 +384,7 @@ impl MipsApp {
         }
         let p = palette_ctx(ctx);
         let rect = ctx.content_rect();
-        let painter = ctx.layer_painter(LayerId::new(egui::Order::Debug, Id::new("mips-drop-hint")));
+        let painter = ctx.layer_painter(super::overlay_layer());
         painter.rect_filled(rect, 0.0, p.canvas.gamma_multiply(0.9));
         painter.text(
             rect.center(),

@@ -199,11 +199,11 @@ fn the_more_menu_runs_its_rows() {
     }
     let (_, _, output) = frame(&ctx, &fx, Stage::Run, &run, 1024.0, Vec::new());
     let painted = painted_text(&output);
-    for row in ["Step Out", "F11", "Reset", "F12", "Speed: 30/s", "Breakpoints… (1)"] {
+    for row in [menus::STEP_OUT_LABEL, "F11", "Reset", "F12", "Speed: 30/s", "Breakpoints… (1)"] {
         assert!(painted.contains(row), "{row:?} in the More menu: {painted}");
     }
-    // Click "Step Out".
-    let row = text_center(&output, "Step Out").expect("the Step Out row");
+    // Click "Step out" (the app menu's label, R59).
+    let row = text_center(&output, menus::STEP_OUT_LABEL).expect("the Step out row");
     let (_, commands, _) = frame(&ctx, &fx, Stage::Run, &run, 1024.0, click_at(row));
     assert_eq!(commands, vec![Command::Act(Action::StepOut)]);
 }

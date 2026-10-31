@@ -257,8 +257,10 @@ pub fn hint_color(tone: Tone, p: &crate::theme::Palette) -> Color32 {
     if tone == Tone::Hi && p.is_phosphor() { p.label } else { tone.color(p) }
 }
 
-/// The names of the Run controls in `More ▾` (index = Back, Step, Over, Out, Reset).
-pub const RUN_MENU_NAMES: [&str; 5] = ["Back", "Step", "Step Over", "Step Out", "Reset"];
+/// The names of the Run controls in `More ▾` (index = Back, Step, Over, Out,
+/// Reset): the app menu's labels, so they read the same everywhere (R59).
+pub const RUN_MENU_NAMES: [&str; 5] =
+    [menus::BACK_LABEL, "Step", menus::STEP_OVER_LABEL, menus::STEP_OUT_LABEL, "Reset"];
 
 // ---------------------------------------------------------------- fitting
 

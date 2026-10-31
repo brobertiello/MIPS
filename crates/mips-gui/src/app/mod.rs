@@ -68,6 +68,35 @@ use std::time::{Instant, SystemTime};
 /// Window title suffix.
 const APP_TITLE: &str = "MIPS Assembly Simulator";
 
+/// The layer over everything (the drop hint, then Phosphor's scanlines):
+/// `Order::Debug`, above the modals at `Order::Tooltip` and their tooltips.
+pub fn overlay_layer() -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Debug, egui::Id::new("mips-overlay"))
+}
+
+/// The layer `wb::canvas::scanlines` paints on.
+const KIT_SCANLINE_LAYER: &str = "wb-scanlines";
+
+/// Phosphor's scanlines over every layer (R74): the kit paints them on the
+/// foreground layer, which the modals (`Order::Tooltip`) and their tooltips
+/// cover, so the shell moves that mesh onto [`overlay_layer`], which egui
+/// paints last. Nothing in the other themes.
+pub fn paint_scanlines(ctx: &egui::Context) {
+    wb::canvas::scanlines(ctx, ctx.content_rect());
+    let kit = egui::LayerId::new(egui::Order::Foreground, egui::Id::new(KIT_SCANLINE_LAYER));
+    ctx.graphics_mut(|g| {
+        let Some(list) = g.get_mut(kit) else { return };
+        let shapes: Vec<egui::epaint::ClippedShape> = list.all_entries().cloned().collect();
+        for i in 0..shapes.len() {
+            list.reset_shape(egui::layers::ShapeIdx(i));
+        }
+        let top = g.entry(overlay_layer());
+        for shape in shapes {
+            top.add(shape.clip_rect, shape.shape);
+        }
+    });
+}
+
 /// How far the toast stack sits above the bottom chrome (design px, scaled;
 /// SS §9.3, WN §4.2): 12 over the Run stage's history bar, 16 over the
 /// status bar in Write and Assemble.
@@ -1148,11 +1177,11 @@ impl eframe::App for MipsApp {
         self.show_chrome(ui, mode);
         self.show_body(ui, mode);
 
-        // 9–10. Windows, toasts, Phosphor's scanlines (over windows and popups) and the drop hint.
+        // 9–10. Windows, toasts, the drop hint and Phosphor's scanlines (over every layer, R74).
         self.show_windows(&ctx, frame);
         self.show_toasts(&ctx, time);
-        wb::canvas::scanlines(&ctx, ctx.content_rect());
         self.paint_drop_hint(&ctx);
+        paint_scanlines(&ctx);
 
         // 11. What the frame asked for, then the frame's upkeep.
         self.process(&ctx, frame);

@@ -135,7 +135,9 @@ pub fn tab_description(tab: Tab) -> &'static str {
         Tab::Memory => "Memory contents as words or bytes, in hex, decimal, binary, float or characters.",
         Tab::Console => "The program's input and output (syscalls).",
         Tab::Messages => "Assembler errors and warnings, and messages from running the program.",
-        Tab::Symbols => "Every label in the program and its address, with each data variable's type and current value.",
+        Tab::Symbols => {
+            "Every label in the program and its address, with each data variable's type and initial value as assembled."
+        }
         Tab::Reference => "The built-in MIPS reference: instructions, directives, syscalls and tutorials.",
         Tab::Pipeline => "How the executed instructions flow through a 5-stage pipeline.",
         Tab::Bitmap => "A memory-mapped bitmap display: each word is one coloured unit.",
@@ -615,23 +617,48 @@ pub fn app_menu(ui: &mut Ui, logo: &Response, cx: &MenuCtx, out: &mut Vec<Comman
 /// column gets its natural width scaled down alike, and long labels are cut
 /// with "…" (their full text is the tooltip).
 pub fn column_widths(width: f32, natural: [f32; 5]) -> [f32; 5] {
+    let w = stack_widths(width, &natural, &COLUMN_WEIGHTS);
+    std::array::from_fn(|i| w[i])
+}
+
+/// [`column_widths`] for any number of columns with their own `weights`.
+pub fn stack_widths(width: f32, natural: &[f32], weights: &[f32]) -> Vec<f32> {
+    let n = natural.len();
     let need: f32 = natural.iter().sum();
     if need >= width {
-        return natural.map(|n| n * width / need);
+        return natural.iter().map(|w| w * width / need).collect();
     }
-    let mut fixed = [false; 5];
+    let mut fixed = vec![false; n];
     loop {
-        let rest = width - (0..5).filter(|&i| fixed[i]).map(|i| natural[i]).sum::<f32>();
-        let weights: f32 = (0..5).filter(|&i| !fixed[i]).map(|i| COLUMN_WEIGHTS[i]).sum();
-        let share = |i: usize| if weights > 0.0 { rest * COLUMN_WEIGHTS[i] / weights } else { 0.0 };
-        let grow: Vec<usize> = (0..5).filter(|&i| !fixed[i] && natural[i] > share(i)).collect();
+        let rest = width - (0..n).filter(|&i| fixed[i]).map(|i| natural[i]).sum::<f32>();
+        let total: f32 = (0..n).filter(|&i| !fixed[i]).map(|i| weights[i]).sum();
+        let share = |i: usize| if total > 0.0 { rest * weights[i] / total } else { 0.0 };
+        let grow: Vec<usize> = (0..n).filter(|&i| !fixed[i] && natural[i] > share(i)).collect();
         if grow.is_empty() {
-            return std::array::from_fn(|i| if fixed[i] { natural[i] } else { share(i) });
+            return (0..n).map(|i| if fixed[i] { natural[i] } else { share(i) }).collect();
         }
         for i in grow {
             fixed[i] = true;
         }
     }
+}
+
+/// How the five columns are arranged, from the fullest: side by side; HELP
+/// under EDIT; HELP under FILE and VIEW under EDIT (R59). Each inner list is
+/// one stack of columns, top to bottom.
+const ARRANGEMENTS: [&[&[usize]]; 3] =
+    [&[&[0], &[1], &[2], &[3], &[4]], &[&[0], &[1, 4], &[2], &[3]], &[&[0, 4], &[1, 3], &[2]]];
+
+/// The arrangement of the columns in `width` (R59): the first of
+/// [`ARRANGEMENTS`] whose stacks fit their widest rows side by side, so a
+/// narrow window wraps the menu into fewer, taller columns (it scrolls when
+/// taller than the window) instead of cutting labels with "…". Only when
+/// even three stacks do not fit are labels cut.
+pub fn arrangement(width: f32, natural: [f32; 5]) -> Vec<Vec<usize>> {
+    let need =
+        |stacks: &[&[usize]]| -> f32 { stacks.iter().map(|s| s.iter().map(|&i| natural[i]).fold(0.0, f32::max)).sum() };
+    let pick = ARRANGEMENTS.iter().find(|a| need(a) <= width + 0.5).unwrap_or(&ARRANGEMENTS[ARRANGEMENTS.len() - 1]);
+    pick.iter().map(|s| s.to_vec()).collect()
 }
 
 /// The width a row needs to show its label and key uncut (mirrors the
@@ -659,34 +686,49 @@ fn natural_width(ui: &Ui, row: &MenuRow) -> f32 {
     w
 }
 
-/// The five columns side by side, with the 1 px rules between them.
+/// The width each column needs to show every row uncut (its title included).
+pub fn natural_widths(ui: &Ui, model: &[MenuColumn; 5]) -> [f32; 5] {
+    std::array::from_fn(|i| {
+        let title = MenuRow::new(model[i].title, RowKind::Title);
+        model[i].rows.iter().chain([&title]).map(|r| natural_width(ui, r)).fold(0.0, f32::max).ceil()
+    })
+}
+
+/// The columns side by side, with the 1 px rules between them; in a narrow
+/// window some are stacked under others ([`arrangement`]), with a rule
+/// between the stacked columns.
 fn columns(ui: &mut Ui, width: f32, model: &[MenuColumn; 5], cx: &MenuCtx, nav: &mut Nav, out: &mut Vec<Command>) {
     let p = palette(ui);
     let s = metrics(ui).s;
     let top = ui.cursor().min;
-    let natural: [f32; 5] = std::array::from_fn(|i| {
-        let title = MenuRow::new(model[i].title, RowKind::Title);
-        model[i].rows.iter().chain([&title]).map(|r| natural_width(ui, r)).fold(0.0, f32::max).ceil()
-    });
-    let widths = column_widths(width, natural);
+    let natural = natural_widths(ui, model);
+    let stacks = arrangement(width, natural);
+    let stack_natural: Vec<f32> = stacks.iter().map(|st| st.iter().map(|&i| natural[i]).fold(0.0, f32::max)).collect();
+    let weights: Vec<f32> = stacks.iter().map(|st| st.iter().map(|&i| COLUMN_WEIGHTS[i]).fold(0.0, f32::max)).collect();
+    let widths = stack_widths(width, &stack_natural, &weights);
     let mut x = top.x;
     let mut bottom = top.y;
     let mut rules = Vec::new();
-    for (i, column) in model.iter().enumerate() {
-        let right = if i + 1 == model.len() { top.x + width } else { (x + widths[i]).round() };
+    for (k, stack) in stacks.iter().enumerate() {
+        let right = if k + 1 == stacks.len() { top.x + width } else { (x + widths[k]).round() };
         let rect = Rect::from_min_max(pos2(x, top.y), pos2(right, top.y + 100_000.0));
         let mut col = ui.new_child(
-            UiBuilder::new().id_salt(("mips-app-menu-column", i)).max_rect(rect).layout(Layout::top_down(Align::Min)),
+            UiBuilder::new().id_salt(("mips-app-menu-column", k)).max_rect(rect).layout(Layout::top_down(Align::Min)),
         );
         col.spacing_mut().item_spacing = egui::Vec2::ZERO;
         col.set_width(rect.width());
-        col.add_space(COLUMN_PAD_Y * s);
-        wbmenu::group_title(&mut col, column.title);
-        nav.column();
-        draw_rows(&mut col, &column.rows, cx, nav, out);
-        col.add_space(COLUMN_PAD_Y * s);
+        for (j, &i) in stack.iter().enumerate() {
+            if j > 0 {
+                wbmenu::rule(&mut col);
+            }
+            col.add_space(COLUMN_PAD_Y * s);
+            wbmenu::group_title(&mut col, model[i].title);
+            nav.column();
+            draw_rows(&mut col, &model[i].rows, cx, nav, out);
+            col.add_space(COLUMN_PAD_Y * s);
+        }
         bottom = bottom.max(col.min_rect().bottom());
-        if i + 1 < model.len() {
+        if k + 1 < stacks.len() {
             rules.push(right - 0.5);
         }
         x = right;
