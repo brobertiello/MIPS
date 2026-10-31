@@ -68,6 +68,9 @@ pub fn run() -> eframe::Result {
             .with_drag_and_drop(true)
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([960.0, 600.0]),
+        // First start only: the OS's default spot can put the bottom of a
+        // 900 px window under the taskbar. Later starts restore the saved spot.
+        centered: true,
         ..Default::default()
     };
     eframe::run_native("MIPS Assembly Simulator", options, Box::new(|cc| Ok(Box::new(app::MipsApp::new(cc)))))

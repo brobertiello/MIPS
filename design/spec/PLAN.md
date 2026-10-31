@@ -2973,9 +2973,23 @@ three calls deep) at 1440 × 900 in Light, Dark and Phosphor, plus Run at
 reference.
 
 **Release check.** Done by DOCS: the full gate and `cargo build --release`.
-Left to the orchestrator (they need a real window): the smoke run of the
-three stages in three themes, a fresh-profile start, and a start with an old
-storage (the layout notice appears once).
+The orchestrator then ran the release build in a real window (with the
+stored `app.ron` backed up and restored byte for byte afterwards):
+- **Old storage:** Welcome over factorial.asm and the one-time "Panel layout
+  reset" card and status note.
+- **Three stages:** Write, explicit Assemble (F3), Run with six F7 steps
+  (story notes, console output, changed registers, history bar).
+- **Three themes:** Dark, Light (Run) and Phosphor (Assemble, scanlines).
+- **Settings:** the modal blocks the stage tabs underneath.
+- **Close:** a clean WM_CLOSE exit.
+- **Fresh profile:** hello.asm, Welcome, Dark, no layout notice.
+
+One fix came out of it: on first start the OS placed the 1440×900 window
+partly under the taskbar on a 1080 px screen, so `NativeOptions.centered`
+is now set (later starts restore the saved position). Not exercised by
+hand: drag-resizing dock gaps, Reset layout at 1280, narrowing to 1024 while
+a read waits, and closing a popped-out window (R70). Shots and app tests
+cover them.
 
 **Contract changes after wave 1** (all additive unless marked; from the
 rulings above): `wb::icons::Icon::Star` (R12), `Icon::Shift` (R60),
