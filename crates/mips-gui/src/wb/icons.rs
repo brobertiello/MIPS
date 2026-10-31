@@ -6,6 +6,7 @@
 //! characters the specs use to icons, so text can carry them
 //! (`wb::text::label_with_glyphs`).
 
+#[cfg(test)]
 use super::TypeRole;
 use eframe::egui::epaint::PathShape;
 use eframe::egui::{Color32, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
@@ -70,6 +71,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon, in declaration order.
+    #[cfg(test)]
     pub const ALL: [Icon; 48] = {
         use Icon::*;
         [
@@ -458,6 +460,7 @@ pub fn inline(ui: &mut Ui, icon: Icon, size: f32, color: Color32) -> Response {
 }
 
 /// An icon followed by a label in a role's font.
+#[cfg(test)]
 pub fn icon_label(ui: &mut Ui, icon: Icon, text: &str, role: TypeRole, color: Color32) -> Response {
     let size = super::text::font(ui, role).size * 0.72;
     ui.horizontal(|ui| {

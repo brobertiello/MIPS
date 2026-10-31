@@ -297,8 +297,9 @@ fn shots_notify_toasts() {
     {
         let mut shot = run_backdrop(theme);
         shot.app(|app| {
-            let ok =
-                NoticeBuilder::new(NoticeKind::Success, "Exported fact_text.hex").detail("342 bytes").ttl(Ttl::Sticky);
+            let ok = NoticeBuilder::new(NoticeKind::Success, "Exported fact_text.hex")
+                .detail("342 bytes")
+                .ttl(Ttl::Secs(1e9));
             push_aged(app, vec![ok], 1.0);
             let undo = NoticeAction::Undo(UndoToken::Breakpoints(Box::default()));
             let removed = NoticeBuilder::new(NoticeKind::Info, "Removed 4 breakpoints").action(undo);
@@ -318,7 +319,7 @@ fn shots_notify_kinds() {
     {
         for (i, set) in every_kind().into_iter().enumerate() {
             let mut shot = run_backdrop(theme);
-            let set: Vec<NoticeBuilder> = set.into_iter().map(|b| b.ttl(Ttl::Sticky)).collect();
+            let set: Vec<NoticeBuilder> = set.into_iter().map(|b| b.ttl(Ttl::Secs(1e9))).collect();
             shot.app(|app| push_aged(app, set, 1.0));
             shot.app(|app| assert_eq!(app.shell.notifier.toasts().len(), 3));
             save(&mut shot, &format!("kinds{}_{name}", i + 1));
@@ -343,7 +344,7 @@ fn shots_notify_restore() {
             .detail(reopen.clone())
             .bold(at..at + path.len())
             .icon(Icon::Warn)
-            .ttl(Ttl::Sticky);
+            .ttl(Ttl::Secs(1e9));
         let draft = "Restored your unsaved draft of fact.asm from 10:41 (the ● means it isn’t saved yet).";
         let at = draft.find("fact.asm").expect("the name");
         let restored = NoticeBuilder::new(NoticeKind::Info, "")
@@ -351,7 +352,7 @@ fn shots_notify_restore() {
             .bold(at..at + "fact.asm".len())
             .icon(Icon::Refresh)
             .action(NoticeAction::Dismiss)
-            .ttl(Ttl::Sticky);
+            .ttl(Ttl::Secs(1e9));
         push_aged(app, vec![warn, restored], 1.0);
     });
     save(&mut shot, "restore_light");

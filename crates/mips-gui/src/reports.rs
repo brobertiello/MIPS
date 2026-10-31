@@ -26,6 +26,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// Log line after a successful assembly.
+#[cfg(test)]
 pub fn assemble_success(program: &Program, name: &str) -> String {
     assemble_success_with(program, name, program.diagnostics.len())
 }

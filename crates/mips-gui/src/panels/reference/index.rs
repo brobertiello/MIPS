@@ -580,6 +580,7 @@ impl RefIndex {
     }
 
     /// The most relevant entry for `query`.
+    #[cfg(test)]
     pub fn best_match(&self, query: &str) -> Option<usize> {
         if query.trim().is_empty() {
             return None;
@@ -865,6 +866,7 @@ impl RefIndex {
     }
 
     /// How many entries pass a chip.
+    #[cfg(test)]
     pub fn filter_count(&self, filter: Filter) -> usize {
         self.entries.iter().filter(|e| filter.admits(e.group)).count()
     }

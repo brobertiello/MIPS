@@ -253,6 +253,7 @@ pub fn badge_label(tab: Tab, badge: &TabBadge) -> String {
 /// A tab's title with the gap a mark needs at its smallest: the label plus
 /// two spaces when the badge has a mark. The viewer sizes the gap to the
 /// font ([`mark_spaces`]).
+#[cfg(test)]
 pub fn title_text(tab: Tab, badge: &TabBadge) -> String {
     let mut s = badge_label(tab, badge);
     if badge.mark.is_some() {
@@ -271,7 +272,6 @@ pub fn mark_spaces(mark_w: f32, space_w: f32) -> usize {
 pub fn mark_icon(mark: BadgeMark, p: &Palette) -> (Icon, Color32) {
     match mark {
         BadgeMark::Error => (Icon::Dot, p.error),
-        BadgeMark::Warn => (Icon::Triangle, p.label),
         BadgeMark::Info => (Icon::Dot, p.accent),
         BadgeMark::Partial => (Icon::HalfDot, p.label),
         BadgeMark::ErrorCross => (Icon::Cross, p.error),
@@ -954,109 +954,5 @@ mod tests {
             }
         }
         assert_eq!(dock_id(DockKind::RUN_COMPACT), Id::new(("wb-dock", Stage::Run, true)));
-    }
-}
-
-/// See what the workbench draws (PLAN §0 rule 14): the three stages at
-/// 1440 × 900 next to boards `1-wb/Wb*.png`, each dock cropped next to the
-/// `1-wb/Dock*.png` boards, and the Run stage in Dark and Phosphor.
-#[cfg(test)]
-mod shots {
-    use crate::app::MipsApp;
-    use crate::panels::Tab;
-    use crate::settings::ThemeChoice;
-    use crate::shots::{Shot, out_dir};
-    use crate::workbench::Stage;
-    use eframe::egui::{Key, Modifiers, Rect};
-
-    /// The factorial example in a 1440 × 900 window, in `theme`.
-    fn factorial(theme: ThemeChoice) -> Shot {
-        let mut shot = Shot::new(1440.0, 900.0);
-        shot.app(|app| app.settings.set_theme_choice(theme)).example("factorial.asm");
-        shot
-    }
-
-    /// Save the whole window as `{name}.png` and every leaf of the dock as
-    /// `{name}_{first tab}.png`.
-    fn save(shot: &mut Shot, name: &str) {
-        let dir = out_dir("workbench_base");
-        shot.save(dir.join(format!("{name}.png")));
-        let mut leaves: Vec<(Tab, Rect)> = Vec::new();
-        shot.app(|app: &mut MipsApp| {
-            leaves = app.workbench.dock().iter_leaves().map(|(_, l)| (l.tabs[0], l.rect)).collect();
-        });
-        let image = shot.image();
-        for (tab, rect) in leaves {
-            let (x, y) = (rect.left().max(0.0) as u32, rect.top().max(0.0) as u32);
-            let (w, h) = (rect.width() as u32, rect.height() as u32);
-            if w == 0 || h == 0 || x + w > image.width() || y + h > image.height() {
-                continue;
-            }
-            let crop = image::imageops::crop_imm(&image, x, y, w, h).to_image();
-            let path = dir.join(format!("{name}_{tab:?}.png"));
-            crop.save(&path).unwrap_or_else(|e| panic!("shots: could not write {}: {e}", path.display()));
-        }
-    }
-
-    #[test]
-    #[ignore = "renders with wgpu; run with `cargo test -p mips-gui -- --ignored shots_`"]
-    fn shots_workbench_base_write() {
-        let mut shot = factorial(ThemeChoice::Light);
-        shot.app(|app| assert_eq!(app.workbench.stage, Stage::Write));
-        save(&mut shot, "WbWrite");
-        shot.app(|app| app.workbench.focus(Tab::Problems));
-        save(&mut shot, "WbWrite_problems");
-    }
-
-    #[test]
-    #[ignore = "renders with wgpu; run with `cargo test -p mips-gui -- --ignored shots_`"]
-    fn shots_workbench_base_assemble() {
-        let mut shot = factorial(ThemeChoice::Light);
-        shot.key(Key::F3, Modifiers::NONE);
-        shot.app(|app| assert_eq!(app.workbench.stage, Stage::Assemble));
-        save(&mut shot, "WbAssemble");
-    }
-
-    #[test]
-    #[ignore = "renders with wgpu; run with `cargo test -p mips-gui -- --ignored shots_`"]
-    fn shots_workbench_base_run() {
-        for (theme, name) in [
-            (ThemeChoice::Light, "WbRun"),
-            (ThemeChoice::Dark, "WbRun_dark"),
-            (ThemeChoice::Phosphor, "WbRun_phosphor"),
-        ] {
-            let mut shot = factorial(theme);
-            shot.key(Key::F3, Modifiers::NONE);
-            for _ in 0..12 {
-                shot.key(Key::F7, Modifiers::NONE);
-            }
-            shot.app(|app| app.workbench.switch(Stage::Run));
-            save(&mut shot, name);
-        }
-    }
-
-    /// The Wide trees at the 1024 × 768 board size (SysNarrow1024 is WORKBENCH's, wave 7).
-    #[test]
-    #[ignore = "renders with wgpu; run with `cargo test -p mips-gui -- --ignored shots_`"]
-    fn shots_workbench_base_narrow() {
-        let mut shot = Shot::new(1024.0, 768.0);
-        shot.app(|app| app.settings.set_theme_choice(ThemeChoice::Light)).example("factorial.asm");
-        shot.key(Key::F3, Modifiers::NONE);
-        shot.app(|app| app.workbench.switch(Stage::Run));
-        save(&mut shot, "Narrow1024_run");
-    }
-
-    /// A tab popped out into a floating window.
-    #[test]
-    #[ignore = "renders with wgpu; run with `cargo test -p mips-gui -- --ignored shots_`"]
-    fn shots_workbench_base_pop_out() {
-        let mut shot = factorial(ThemeChoice::Light);
-        shot.key(Key::F3, Modifiers::NONE);
-        shot.app(|app| {
-            let body = app.shell.workspace;
-            app.workbench.pop_out(Tab::Pipeline, body);
-        });
-        shot.frames(3);
-        save(&mut shot, "WbRun_popout");
     }
 }

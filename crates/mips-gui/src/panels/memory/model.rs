@@ -8,8 +8,10 @@ use crate::format::{self, NumFormat};
 use mips_core::cpu::CpuState;
 use mips_core::isa::registers::{GPR_NAMES, parse_gpr};
 use mips_core::isa::{Op, decode};
+#[cfg(test)]
+use mips_core::layout::SP_INIT;
 use mips_core::layout::{
-    DATA_BASE, EXTERN_BASE, HEAP_BASE, KDATA_BASE, KTEXT_BASE, MMIO_BASE, SP_INIT, STACK_REGION, Segment, TEXT_BASE,
+    DATA_BASE, EXTERN_BASE, HEAP_BASE, KDATA_BASE, KTEXT_BASE, MMIO_BASE, STACK_REGION, Segment, TEXT_BASE,
 };
 use mips_core::machine::{Halt, Status};
 use mips_core::memory::Memory;
@@ -479,6 +481,7 @@ impl BadAccess {
 
 /// Which words the stack view lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub struct StackLayout {
     /// Address of the first (lowest) listed word.
     pub start: u32,
@@ -488,8 +491,10 @@ pub struct StackLayout {
     pub sp: u32,
 }
 
+#[cfg(test)]
 impl StackLayout {
     /// Address of row `i`.
+    #[cfg(test)]
     pub fn addr(&self, i: usize) -> u32 {
         self.start.wrapping_add((i as u32).wrapping_mul(4))
     }
@@ -498,6 +503,7 @@ impl StackLayout {
 /// Lay out the stack view: from `$sp` upward to the initial stack pointer
 /// (or `$fp`, if that is higher), at least [`STACK_MIN_WORDS`] words, with
 /// `below_words` free words below `$sp` shown first.
+#[cfg(test)]
 pub fn stack_layout(sp: u32, fp: u32, below_words: u32) -> StackLayout {
     let sp_w = sp & !3;
     let mut top = if sp_w <= SP_INIT { SP_INIT } else { sp_w };

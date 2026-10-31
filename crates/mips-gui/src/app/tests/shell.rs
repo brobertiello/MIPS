@@ -88,11 +88,12 @@ fn settings_commands() {
     h.app.shell.commands.push(Command::FontSize(FontChange::Larger));
     h.app.shell.commands.push(Command::SetTheme(crate::settings::ThemeChoice::Light));
     h.app.shell.commands.push(Command::SetSpeed(10));
-    h.app.shell.commands.push(Command::Toggle(SettingToggle::RegNames));
+    let delay_slots = h.app.settings.machine.delay_slots;
+    h.app.shell.commands.push(Command::Toggle(SettingToggle::DelaySlots));
     h.frames(2);
     assert_eq!(h.app.settings.font_size, size + 1.0);
     assert_eq!(h.app.settings.run_speed, 10);
-    assert!(!h.app.settings.reg_names);
+    assert_eq!(h.app.settings.machine.delay_slots, !delay_slots);
     assert!(!h.ctx.global_style().visuals.dark_mode, "light theme applied");
     let body = h.ctx.global_style().text_styles[&egui::TextStyle::Body].size;
     assert_eq!(body, size + 1.0);
@@ -741,7 +742,7 @@ fn undo_tokens_restore_what_they_captured() {
     let mut h = Harness::with_source(PROGRAM);
     let ctx = h.ctx.clone();
     // View ▸ Reset layout says so and can be undone.
-    h.app.shell.commands.push(Command::ToggleTab(Tab::Pipeline));
+    h.app.workbench.toggle_tab(Tab::Pipeline);
     h.frame();
     let before = h.app.workbench.snapshot();
     h.app.shell.commands.push(Command::ResetLayout);

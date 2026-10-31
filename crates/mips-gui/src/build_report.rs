@@ -146,9 +146,7 @@ pub struct LiveState {
     pub revision: u64,
     pub diagnostics: Vec<Diagnostic>,
     pub files: Vec<SourceFile>,
-    pub symbols: Vec<Symbol>,
     pub lints: Vec<Lint>,
-    pub took: Duration,
     /// A check is queued or running.
     pub pending: bool,
 }

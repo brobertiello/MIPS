@@ -526,5 +526,4 @@ fn the_window_list_covers_the_header_windows() {
     assert_eq!(Stage::ALL.len(), 3);
 }
 
-#[cfg(test)]
 mod shots;

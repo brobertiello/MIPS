@@ -193,13 +193,16 @@ impl RowGeometry for UniformRows {
 /// Rows of any height, from their heights (prefix sums; the Memory tab's
 /// Binary layout mixes word rows and taller gap rows).
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg(test)]
 pub struct VariableRows {
     /// `tops[i]` = top of row `i`; one more entry than rows (the total height).
     tops: Vec<f32>,
 }
 
+#[cfg(test)]
 impl VariableRows {
     /// Rows with these heights, top to bottom.
+    #[cfg(test)]
     pub fn new(heights: impl IntoIterator<Item = f32>) -> Self {
         let mut tops = vec![0.0];
         let mut y = 0.0;
@@ -211,6 +214,7 @@ impl VariableRows {
     }
 }
 
+#[cfg(test)]
 impl RowGeometry for VariableRows {
     fn count(&self) -> usize {
         self.tops.len() - 1

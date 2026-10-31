@@ -22,6 +22,7 @@ pub const MONO_600: &str = "mono-600";
 pub const PLEX_BUNDLED: bool = cfg!(mips_plex_fonts);
 
 /// The seven Plex files `build.rs` looks for in `assets/fonts` (SIL OFL 1.1).
+#[cfg(test)]
 pub const PLEX_FILES: [&str; 7] = [
     "IBMPlexSans-Regular.ttf",
     "IBMPlexSans-Medium.ttf",

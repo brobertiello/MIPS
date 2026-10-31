@@ -63,8 +63,6 @@ pub enum Ttl {
     /// The kind's default.
     Default,
     Secs(f64),
-    /// Until dismissed.
-    Sticky,
 }
 
 /// A notice being built.
@@ -233,7 +231,6 @@ pub fn classify(kind: NoticeKind, text: &str) -> NoticeBuilder {
 fn lifetime(n: &NoticeBuilder) -> Option<f64> {
     match n.ttl {
         Ttl::Secs(s) => Some(s),
-        Ttl::Sticky => None,
         Ttl::Default => match (n.kind, &n.action) {
             (NoticeKind::Error, _) => None,
             (_, Some(NoticeAction::Undo(_))) => Some(UNDO_SECONDS),

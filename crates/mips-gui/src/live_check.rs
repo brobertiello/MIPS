@@ -17,7 +17,7 @@ use mips_core::AsmOptions;
 use mips_core::assembler::assemble_report;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::ThreadId;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 /// Seconds after the last edit before the text is checked.
 pub const DEBOUNCE_SECS: f64 = 0.35;
@@ -65,6 +65,7 @@ enum Mode {
     #[default]
     Thread,
     /// On the calling thread, at once (tests).
+    #[cfg(test)]
     Inline,
     /// Kept until the test runs them ([`LiveChecker::finish_running`]).
     #[cfg(test)]
@@ -101,6 +102,7 @@ impl LiveChecker {
     }
 
     /// A checker that runs its jobs synchronously (tests).
+    #[cfg(test)]
     pub fn new_inline() -> Self {
         Self { mode: Mode::Inline, ..Self::default() }
     }
@@ -138,16 +140,19 @@ impl LiveChecker {
     }
 
     /// Jobs started so far (an assembly of the current revision starts none).
+    #[cfg(test)]
     pub fn jobs_started(&self) -> u64 {
         self.started
     }
 
     /// The thread that ran the last finished check.
+    #[cfg(test)]
     pub fn last_job_thread(&self) -> Option<ThreadId> {
         self.last_thread
     }
 
     /// Whether a check runs or waits to run.
+    #[cfg(test)]
     pub fn busy(&self) -> bool {
         self.running.is_some() || self.queued.is_some()
     }
@@ -161,6 +166,7 @@ impl LiveChecker {
         }
         self.started += 1;
         match self.mode {
+            #[cfg(test)]
             Mode::Inline => {
                 let done = run(job);
                 self.apply(done, doc);
@@ -254,18 +260,14 @@ fn spawn() -> Option<Worker> {
 
 /// Check one revision: assemble it and run the lints on the result.
 fn run(job: Job) -> Done {
-    let started = Instant::now();
     let report = assemble_report(&job.text, &job.key.opts);
-    let took = started.elapsed();
     let names = lints::doc_names(&job.text);
     let lints = lints::run(&job.text, &names, report.program.as_ref(), job.key.opts.delay_slots, job.key.lints);
     let live = LiveState {
         revision: job.key.revision,
         diagnostics: report.diagnostics,
         files: report.files,
-        symbols: report.symbols,
         lints,
-        took,
         pending: false,
     };
     Done { doc: job.doc, key: job.key, live, thread: std::thread::current().id() }

@@ -25,9 +25,6 @@ use crate::theme::{self, ThemeId};
 use crate::workbench::{DockGroup, LayoutMode, Stage};
 use eframe::egui::{self, Pos2, Rect, Vec2, vec2};
 
-/// The three themes every surface is audited in.
-pub const THEMES: [ThemeChoice; 3] = [ThemeChoice::Light, ThemeChoice::Dark, ThemeChoice::Phosphor];
-
 /// The Run scenarios.
 pub fn run_scenarios() -> Vec<Scenario> {
     Scenario::ALL.into_iter().filter(|s| s.stage() == Stage::Run).collect()
@@ -72,7 +69,7 @@ fn theme_id(theme: ThemeChoice) -> ThemeId {
 }
 
 /// A panel context over `t` in the Run stage.
-fn run_cx(t: &mut TestCtx, mode: LayoutMode) -> PanelCtx<'_> {
+fn run_cx(t: &mut TestCtx) -> PanelCtx<'_> {
     PanelCtx {
         machine: &mut t.machine,
         doc: &mut t.doc,
@@ -82,7 +79,6 @@ fn run_cx(t: &mut TestCtx, mode: LayoutMode) -> PanelCtx<'_> {
         nav: &mut t.nav,
         actions: &mut t.actions,
         stage: Stage::Run,
-        mode,
         ui: &t.ui,
         run_view: &t.run_view,
         breakpoints: &t.breakpoints,
@@ -148,17 +144,17 @@ pub fn draw(
             child.set_clip_rect(rect);
             match surface {
                 Surface::Tab(tab) => {
-                    let mut cx = run_cx(t, mode);
+                    let mut cx = run_cx(t);
                     panels.tab_ui(tab, &mut child, &mut cx);
                 }
                 Surface::Accessory(tab) => {
-                    let mut cx = run_cx(t, mode);
+                    let mut cx = run_cx(t);
                     child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         panels.tab_bar_accessory(tab, ui, &mut cx);
                     });
                 }
                 Surface::MachineStrip => {
-                    let mut cx = run_cx(t, mode);
+                    let mut cx = run_cx(t);
                     panels.machine_strip(&mut child, &mut cx);
                 }
                 Surface::HistoryBar => {
@@ -330,7 +326,7 @@ fn draw_sized(
         let mut frame = ctx.run_ui(input, |ui| {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("sized", tab)));
             child.set_clip_rect(rect);
-            let mut cx = run_cx(t, LayoutMode::Wide);
+            let mut cx = run_cx(t);
             panels.tab_ui(tab, &mut child, &mut cx);
         });
         frame.textures_delta.clear();

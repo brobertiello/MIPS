@@ -19,6 +19,7 @@ pub enum ChipKind {
     Neutral,
     Ok,
     Bad,
+    #[cfg(test)]
     Warn,
     Selected,
     Dropdown,
@@ -58,6 +59,7 @@ pub fn chip_look(kind: ChipKind, p: &Palette, enabled: bool) -> ChipLook {
         ChipKind::Neutral => look(1.0, p.border, p.panel, p.ink, Regular),
         ChipKind::Ok => look(2.0, p.ok, p.panel, p.ok, SemiBold),
         ChipKind::Bad => look(2.0, p.error, p.panel, p.error, SemiBold),
+        #[cfg(test)]
         ChipKind::Warn => look(2.0, p.warn, p.panel, p.warn, SemiBold),
         ChipKind::Selected => look(1.0, p.primary_bg, p.primary_bg, p.primary_fg, SemiBold),
         // "Hex ▾" on the Memory and Console boards: panel, a 1 px ink line, 400 (R40).

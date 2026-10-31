@@ -6,22 +6,29 @@
 //! Code rows use the code-line state fills with a 4 px bar on the left edge
 //! (SS §1.1).
 
-use super::TypeRole;
-use super::text::{self, Weight};
-use crate::theme::{Palette, palette};
-use eframe::egui::text::TextWrapping;
-use eframe::egui::{self, Color32, Painter, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
+use crate::theme::Palette;
+use eframe::egui::{self, Color32, Painter, Rect, Shape, Stroke, pos2};
+#[cfg(test)]
+use {
+    super::TypeRole,
+    super::text::{self, Weight},
+    crate::theme::palette,
+    eframe::egui::text::TextWrapping,
+    eframe::egui::{Response, Sense, Ui, vec2},
+};
 
 /// The state of a table or code row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowState {
     Normal,
     Hot,
+    #[cfg(test)]
     Selected,
     Current,
     Running,
     Warning,
     Error,
+    #[cfg(test)]
     Expansion,
 }
 
@@ -33,11 +40,13 @@ pub fn row_colors(state: RowState, p: &Palette) -> (Option<Color32>, Option<Colo
     match state {
         RowState::Normal => (None, None),
         RowState::Hot => (Some(p.hi_bg), None),
+        #[cfg(test)]
         RowState::Selected => (Some(p.field), None),
         RowState::Current => (Some(p.cur_bg), Some(p.cur_bar)),
         RowState::Running => (Some(p.run_bg), Some(p.run_bar)),
         RowState::Warning => (Some(p.warn_line_bg), None),
         RowState::Error => (Some(p.bad_bg), Some(p.error)),
+        #[cfg(test)]
         RowState::Expansion => (Some(p.expansion_bg), None),
     }
 }
@@ -54,6 +63,7 @@ pub fn row_ink(state: RowState, p: &Palette) -> Option<Color32> {
 
 /// Whether `faint` text may stay on a row (faint lives on panel and canvas
 /// only; tinted rows use `muted`, SS §1.2).
+#[cfg(test)]
 pub fn row_allows_faint(state: RowState) -> bool {
     state == RowState::Normal
 }
@@ -85,6 +95,7 @@ pub fn dashed_rect(painter: &Painter, rect: Rect, stroke: Stroke) {
 }
 
 /// A table header cell: Caption-size text in muted 600, one line, cut with "…".
+#[cfg(test)]
 pub fn header_cell(ui: &mut Ui, text: &str) -> Response {
     let p = palette(ui);
     let font = text::font_weighted(ui, TypeRole::Caption, Weight::SemiBold);

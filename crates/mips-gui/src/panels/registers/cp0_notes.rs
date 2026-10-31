@@ -23,6 +23,7 @@ use mips_core::layout::{EXCEPTION_HANDLER, Segment, TEXT_BASE};
 use mips_core::{ExceptionCause, Halt, Machine, RuntimeError, Status};
 
 /// The cards of the CP0 tab, in board order: Status, Cause, EPC, BadVAddr.
+#[cfg(test)]
 pub const CARD_ORDER: [usize; 4] = [CP0_STATUS, CP0_CAUSE, CP0_EPC, CP0_BADVADDR];
 
 /// Banner: stopped by an exception the program has no handler for.

@@ -109,6 +109,7 @@ pub fn visuals(id: ThemeId) -> egui::Visuals {
 }
 
 /// The theme a choice shows: System follows `ctx.system_theme()` (Dark when unknown).
+#[cfg(test)]
 pub fn theme_id(choice: ThemeChoice, ctx: &egui::Context) -> ThemeId {
     match choice {
         ThemeChoice::Light => ThemeId::Light,

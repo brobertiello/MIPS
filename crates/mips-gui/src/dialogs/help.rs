@@ -385,11 +385,6 @@ impl LogoLine {
         Self { logo, caption, gap }
     }
 
-    /// The caption as laid out (for tests).
-    pub fn caption_text(&self) -> &str {
-        self.caption.galley.text()
-    }
-
     /// Width and height of the line.
     pub fn size(&self) -> Vec2 {
         let (a, b) = (baseline(&self.logo), baseline(&self.caption));

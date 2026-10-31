@@ -628,7 +628,6 @@ mod tests {
                     nav: &mut nav,
                     actions: &mut actions,
                     stage: crate::workbench::Stage::Run,
-                    mode: crate::workbench::LayoutMode::Wide,
                     ui: &ui_state,
                     run_view: &run_view,
                     breakpoints: &book,

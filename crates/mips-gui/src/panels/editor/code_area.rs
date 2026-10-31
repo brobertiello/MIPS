@@ -36,11 +36,13 @@ use crate::theme::{self, Palette, ThemeId};
 use crate::wb::menu::{self, MenuItem};
 use crate::wb::text::{self, Weight};
 use crate::wb::{Icon, icons, metrics, table};
+#[cfg(test)]
+use eframe::egui::Pos2;
 use eframe::egui::text::CharIndex;
 use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{
-    self, Align, Align2, Color32, CursorIcon, FontId, Galley, Key, Margin, Modifiers, Pos2, Rect, RichText, Sense,
-    Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
+    self, Align, Align2, Color32, CursorIcon, FontId, Galley, Key, Margin, Modifiers, Rect, RichText, Sense, Shape,
+    Stroke, StrokeKind, Vec2, pos2, vec2,
 };
 use mips_core::{Severity, SourceLoc};
 use std::collections::BTreeSet;
@@ -61,12 +63,17 @@ pub const CODE_SCROLL_SALT: &str = "editor_code";
 #[derive(Clone, Copy, Debug)]
 pub struct ViewInfo {
     /// Screen position of the galley's origin.
+    #[cfg(test)]
     pub galley_pos: Pos2,
+    #[cfg(test)]
     pub row_h: f32,
+    #[cfg(test)]
     pub char_w: f32,
     /// The gutter, over the viewport's left edge.
+    #[cfg(test)]
     pub gutter: Rect,
     /// The visible part of the code (without the ruler and the horizontal bar).
+    #[cfg(test)]
     pub viewport: Rect,
     /// The `ScrollArea`'s id (its offset is stored under it).
     pub scroll_id: egui::Id,
@@ -134,6 +141,7 @@ struct FrameData {
     gutter: gutter::Geometry,
     margin: Margin,
     content_w: f32,
+    #[cfg(test)]
     row_h: f32,
     char_w: f32,
     /// Points per board px of code (`code size / 13`) and of chrome.
@@ -173,6 +181,7 @@ impl EditorPanel {
         let style = CodeStyle::editor(ui);
         let k = text::scale(ui.style(), true);
         let s = metrics(ui).s;
+        #[cfg(test)]
         let row_h = style.row_height.unwrap_or_else(|| ui.fonts_mut(|f| f.row_height(&style.font)));
         let char_w = ui.fonts_mut(|f| f.glyph_width(&style.font, '0'));
         let editable = !cx.run.running;
@@ -343,6 +352,7 @@ impl EditorPanel {
             gutter,
             margin,
             content_w,
+            #[cfg(test)]
             row_h,
             char_w,
             k,
@@ -448,10 +458,15 @@ impl EditorPanel {
             row_tint(p, f.markers.pc_line == Some(line), error, caret_row == Some(i))
         };
         self.code.view = Some(ViewInfo {
+            #[cfg(test)]
             galley_pos: gpos,
+            #[cfg(test)]
             row_h: f.row_h,
+            #[cfg(test)]
             char_w: f.char_w,
+            #[cfg(test)]
             gutter: gutter_rect,
+            #[cfg(test)]
             viewport: clip,
             scroll_id: f.scroll_id,
         });

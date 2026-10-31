@@ -301,6 +301,7 @@ pub struct MachineModel {
 
 impl MachineModel {
     /// The box of a part, if the path has it.
+    #[cfg(test)]
     pub fn part(&self, part: Part) -> Option<&PathBox> {
         self.path.iter().find(|b| b.part == part)
     }
@@ -363,6 +364,7 @@ impl Default for BuildOptions {
 
 /// The model of the Machine tab, with register names and a running program
 /// treated as live (see [`build_with`]).
+#[cfg(test)]
 pub fn build(machine: &Machine, situation: &RunSituation, preview: Option<&Preview>) -> MachineModel {
     build_with(machine, situation, preview, BuildOptions::default())
 }

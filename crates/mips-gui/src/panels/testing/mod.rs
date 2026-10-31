@@ -17,7 +17,7 @@ use crate::document::Document;
 use crate::panels::{Action, Chrome, MessageLog, Nav, PanelCtx, RunInfo};
 use crate::run_state::RunView;
 use crate::settings::Settings;
-use crate::workbench::{LayoutMode, Stage};
+use crate::workbench::Stage;
 use eframe::egui;
 use mips_core::{Machine, MachineConfig};
 
@@ -71,7 +71,6 @@ impl TestCtx {
             nav: &mut self.nav,
             actions: &mut self.actions,
             stage: Stage::Write,
-            mode: LayoutMode::Wide,
             ui: &self.ui,
             run_view: &self.run_view,
             breakpoints: &self.breakpoints,
@@ -102,8 +101,8 @@ fn contracts_are_reachable() {
     use eframe::egui;
 
     // C1 theme
-    use crate::theme::{DARK as _, LIGHT as _, PHOSPHOR as _, PipeStage, Syn as _, ThemeId, Tokens as _};
-    use crate::theme::{Palette, palette as _, palette_ctx as _, tokens as _};
+    use crate::theme::{DARK as _, LIGHT as _, PHOSPHOR as _, PipeStage, Syn as _, ThemeId};
+    use crate::theme::{Palette, palette as _, palette_ctx as _};
     let _ = ThemeId::palette;
     let _ = ThemeId::from_visuals;
     let _ = Palette::stage;
@@ -118,8 +117,8 @@ fn contracts_are_reachable() {
     use crate::clock::{ago as _, day_label as _, hh_mm as _, hh_mm_ss as _, local_hms as _};
 
     // C5 wb
-    use wb::{Icon as _, Metrics as _, Role, RoleColors as _, Tone, TypeRole as _, metrics as _};
-    use wb::{card as _, eyebrow as _, panel_frame as _, popover_frame as _, section as _};
+    use wb::{Icon as _, Role, RoleColors as _, Tone, TypeRole as _, metrics as _};
+    use wb::{card as _, eyebrow as _, popover_frame as _, section as _};
     let _ = Tone::color;
     let _ = Role::colors;
     use wb::button::{ButtonKind, ButtonSize, DisabledTip, WbButton, checkbox16 as _, key_chip as _, link as _};
@@ -156,10 +155,9 @@ fn contracts_are_reachable() {
     use wb::focus::{keyboard_nav as _, ring as _, ring_rect as _, track as _};
     use wb::input::{Field as _, FieldState as _, text_field as _};
     use wb::metrics::{TAB_BAR_W, chrome_scale as _, metrics_ctx as _, text_w as _};
-    use wb::space::{S2, S4, S6, S8, S12, S16, S20, S24};
     use wb::table::{RowState as _, dashed_rect as _, dashed_rule as _, header_cell as _, row_bg as _};
     use wb::tooltip::dark as _;
-    let _ = (TAB_BAR_W, S2, S4, S6, S8, S12, S16, S20, S24);
+    let _ = TAB_BAR_W;
     use wb::bitfields::{BitFieldsStyle as _, FieldBox as _, FieldTone as _, bit_fields as _};
     use wb::canvas::{grid as _, scanlines as _};
     use wb::window::{CloseReason as _, ModalSpec as _, Scrim as _, ToolAnchor as _, ToolSpec as _};
@@ -170,7 +168,7 @@ fn contracts_are_reachable() {
     use crate::workbench::{DockGroup as _, LayoutMode, Stage, StageLayout, Workbench, WorkbenchSnapshot as _};
     let _ = (Stage::ALL, Stage::number, Stage::label, LayoutMode::of, LayoutMode::gutter, LayoutMode::gap);
     let _ = StageLayout::new;
-    let _ = (Workbench::new, Workbench::dock, Workbench::dock_mut, Workbench::layout_for, Workbench::switch);
+    let _ = (Workbench::new, Workbench::dock, Workbench::dock_mut, Workbench::switch);
     let _ = (Workbench::focus, Workbench::is_open, Workbench::is_active, Workbench::toggle_tab);
     let _ = (Workbench::toggle_group, Workbench::view_toggles, Workbench::reset, Workbench::snapshot);
     let _ = (Workbench::restore, Workbench::pop_out, Workbench::prepare, Workbench::show);
@@ -223,8 +221,6 @@ fn contracts_are_reachable() {
     let _ = [
         Command::ToggleGroup(crate::workbench::DockGroup::RunConsole),
         Command::OpenWindow(ShellWindow::Settings(None)),
-        Command::OpenWindow(ShellWindow::Breakpoints),
-        Command::OpenWindow(ShellWindow::Statistics),
         Command::OpenWindow(ShellWindow::Reference(None)),
         Command::SetTheme(crate::settings::ThemeChoice::Phosphor),
     ];
@@ -284,7 +280,7 @@ fn contracts_are_reachable() {
         .toast()
         .status_only()
         .action(NoticeAction::Dismiss)
-        .ttl(Ttl::Sticky)
+        .ttl(Ttl::Secs(1e9))
         .bold(0..1)
         .icon(wb::Icon::Info);
     let _ = (Notifier::note, Notifier::push, Notifier::status_note, Notifier::toasts, Notifier::tick);
@@ -364,7 +360,7 @@ fn contracts_are_reachable() {
     use code_view::story::{crumb as _, focus_line as _, history_label as _, row_overrides as _, top_strip as _};
     let _ = (HintEngine::new, HintEngine::hints);
     use registers::cp0::badge as _;
-    use registers::popover::{EditPopover, PopoverOutcome as _, show as _};
+    use registers::popover::{EditPopover, PopoverOutcome as _};
     let _ = EditPopover::new(mips_core::RegTarget::Pc, "pc", 0, egui::Rect::ZERO);
     use registers::fault::FaultContext;
     let _ = FaultContext::from_machine;

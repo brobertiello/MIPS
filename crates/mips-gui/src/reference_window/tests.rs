@@ -5,9 +5,8 @@
 use super::*;
 use crate::appearance::{self, StyleKey};
 use crate::breakpoint_list::BreakpointBook;
-use crate::commands::{Command, UiState};
+use crate::commands::UiState;
 use crate::document::Document;
-use crate::header::HeaderAnchors;
 use crate::notify::Notifier;
 use crate::panels::MessageLog;
 use crate::panels::reference::RefTab;
@@ -45,7 +44,6 @@ struct World {
     breakpoints: BreakpointBook,
     notifier: Notifier,
     actions: Vec<Action>,
-    commands: Vec<Command>,
     screen: Rect,
     workspace: Rect,
     time: f64,
@@ -64,7 +62,6 @@ impl World {
             breakpoints: BreakpointBook::default(),
             notifier: Notifier::default(),
             actions: Vec::new(),
-            commands: Vec::new(),
             screen: SCREEN,
             workspace: WORKSPACE,
             time: 1.0,
@@ -90,10 +87,8 @@ impl World {
             now: self.time,
             loaded: &loaded,
             actions: &mut self.actions,
-            commands: &mut self.commands,
             file_label: "fact.asm",
             example: None,
-            anchors: HeaderAnchors::default(),
         };
         let input = RawInput { screen_rect: Some(self.screen), time: Some(self.time), events, ..Default::default() };
         let mut returned = None;

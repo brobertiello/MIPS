@@ -38,6 +38,7 @@ pub enum ButtonKind {
 pub enum ButtonSize {
     Header,
     Footer,
+    #[cfg(test)]
     Small,
     Mini,
 }
@@ -257,6 +258,7 @@ impl<'a> WbButton<'a> {
         let height = match self.size {
             ButtonSize::Header => m.button_h,
             ButtonSize::Footer => m.footer_button_h,
+            #[cfg(test)]
             ButtonSize::Small => m.small_button_h,
             ButtonSize::Mini => 22.0 * s,
         };
@@ -441,6 +443,7 @@ pub fn paint_checkbox(ui: &Ui, boxed: Rect, checked: bool, enabled: bool, p: &Pa
 }
 
 /// A 14 px radio button with a label.
+#[cfg(test)]
 pub fn radio14(ui: &mut Ui, selected: bool, label: &str) -> Response {
     let p = palette(ui);
     let s = metrics(ui).s;
@@ -486,6 +489,7 @@ pub fn paint_radio(ui: &Ui, center: egui::Pos2, radius: f32, selected: bool, ena
 
 /// A keyboard-shortcut chip ("F5", "Ctrl+S"): mono 12, padding 1 × 6, 1 px
 /// `border`, `canvas` fill.
+#[cfg(test)]
 pub fn key_chip(ui: &mut Ui, text: &str) -> Response {
     let p = palette(ui);
     let s = metrics(ui).s;

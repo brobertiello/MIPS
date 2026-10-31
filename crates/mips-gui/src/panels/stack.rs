@@ -39,7 +39,7 @@ use mips_core::isa::registers::{FP, SP};
 use mips_core::layout::{SP_INIT, Segment};
 use rows::{Owner, Row, RowKind, Runaway, StackInput, StackModel};
 
-pub use rows::{BELOW_WORDS, MAX_FRAME_BYTES};
+pub use rows::BELOW_WORDS;
 
 /// The note above the table (RB §7.1).
 pub const NOTE: &str = "Words from $sp upward, grouped into call frames";

@@ -125,7 +125,6 @@ pub struct Fixture {
     pub pending_prompt: Option<String>,
     pub file_label: String,
     pub now: SystemTime,
-    pub unsaved_edits: Option<u64>,
     pub dirty_since: Option<SystemTime>,
     pub stale_edits: Option<usize>,
     pub problem_counts: (usize, usize),
@@ -153,7 +152,6 @@ impl Fixture {
             pending_prompt: None,
             file_label: "fact.asm".to_string(),
             now: now(),
-            unsaved_edits: None,
             dirty_since: None,
             stale_edits: None,
             problem_counts: (0, 0),
@@ -172,7 +170,6 @@ impl Fixture {
     /// The source was edited (unsaved) since it was opened.
     pub fn edited(mut self) -> Self {
         self.doc.dirty = true;
-        self.unsaved_edits = Some(1);
         self.dirty_since = Some(now() - Duration::from_secs(60));
         self
     }
@@ -238,7 +235,6 @@ impl Fixture {
             pending_prompt: self.pending_prompt.clone(),
             file_label: self.file_label.clone(),
             now: self.now,
-            unsaved_edits: self.unsaved_edits,
             dirty_since: self.dirty_since,
             stale_edits: self.stale_edits,
             problem_counts: self.problem_counts,

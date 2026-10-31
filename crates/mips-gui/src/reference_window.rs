@@ -19,6 +19,7 @@ mod shots;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
 pub use crate::panels::reference::pages::{TOPIC_EXAMPLES, topic_example};
 
 use crate::dialogs::WindowCtx;
@@ -27,7 +28,6 @@ use crate::panels::{Action, Chrome, Nav, PanelCtx, RefTarget, RunInfo};
 use crate::wb::text::{self};
 use crate::wb::window::{self, CloseReason, ModalSpec, Scrim};
 use crate::wb::{TypeRole, metrics};
-use crate::workbench::LayoutMode;
 use eframe::egui::text::TextWrapping;
 use eframe::egui::{self, Align, Color32, Id, Key, LayerId, Layout, Modifiers, Rect, UiBuilder, pos2, vec2};
 use std::cell::RefCell;
@@ -149,7 +149,6 @@ impl ReferenceWindow {
                     nav: &mut nav,
                     actions: &mut actions,
                     stage: wcx.stage,
-                    mode: LayoutMode::Wide,
                     ui: wcx.ui,
                     run_view: wcx.run_view,
                     breakpoints: wcx.breakpoints,

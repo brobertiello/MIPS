@@ -41,6 +41,7 @@ impl Variable {
     }
 
     /// Whether the variable holds text.
+    #[cfg(test)]
     fn is_text(&self) -> bool {
         matches!(self.kind, DataKind::Ascii | DataKind::Asciiz)
     }
@@ -120,6 +121,7 @@ pub fn variables(program: &Program) -> Vec<Option<Variable>> {
 
 /// One element of a variable, as shown in its tooltip.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub struct Element {
     pub addr: u32,
     pub size: u32,
@@ -310,6 +312,7 @@ fn list(n: u32, max_chars: usize, item: impl Fn(u32) -> String) -> String {
 
 /// Every element of `v` (at most `limit`), for the tooltip's full listing.
 /// Strings are one element per string.
+#[cfg(test)]
 pub fn elements(v: &Variable, peek: Peek, symbols: &[Symbol], limit: usize) -> Vec<Element> {
     let hex_of = |addr: u32, n: u32| format!("0x{:0width$x}", read_le(peek, addr, n), width = 2 * n as usize);
     let kind = match v.kind {
@@ -360,6 +363,7 @@ pub fn elements(v: &Variable, peek: Peek, symbols: &[Symbol], limit: usize) -> V
 }
 
 /// Number of elements [`elements`] would list without a limit.
+#[cfg(test)]
 pub fn element_count(v: &Variable, peek: Peek) -> usize {
     match v.kind {
         DataKind::Asciiz => {
@@ -699,6 +703,7 @@ fn space_value(v: &Variable, peek: Peek, symbols: &[Symbol], max_chars: usize, s
 /// quoted text (`"…" (74 chars)` when cut), `.ascii` without a NUL (warn,
 /// hot), `64 zero bytes`, text buffers with odd bytes as tokens, big sparse
 /// areas as counts.
+#[cfg(test)]
 pub fn run_summary(v: &Variable, peek: Peek, symbols: &[Symbol], max_chars: usize) -> RunValue {
     run_summary_as(v, peek, symbols, max_chars, ShowAs::Signed)
 }

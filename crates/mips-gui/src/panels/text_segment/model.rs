@@ -22,22 +22,6 @@ pub enum Section {
 }
 
 impl Section {
-    /// The directive that introduces this section.
-    pub fn directive(self) -> &'static str {
-        match self {
-            Section::User => ".text",
-            Section::Kernel => ".ktext",
-        }
-    }
-
-    /// Short plain-language description of the section.
-    pub fn description(self) -> &'static str {
-        match self {
-            Section::User => "user code",
-            Section::Kernel => "kernel code (exception handler)",
-        }
-    }
-
     /// The section an instruction address belongs to.
     pub fn of(addr: u32) -> Section {
         if addr < KTEXT_BASE { Section::User } else { Section::Kernel }
@@ -114,6 +98,7 @@ pub fn labels_at(symbols: &[Symbol], addr: u32) -> impl Iterator<Item = &Symbol>
 }
 
 /// The labels at `addr` joined with `", "` (empty if there are none).
+#[cfg(test)]
 pub fn label_names_at(symbols: &[Symbol], addr: u32) -> String {
     let mut out = String::new();
     for s in labels_at(symbols, addr) {

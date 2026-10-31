@@ -20,8 +20,10 @@ fn welcome(width: f32, height: f32, theme: ThemeChoice, cards: bool) -> Shot {
     shot.app(|app| {
         app.shell.notifier = Notifier::default();
         if cards {
-            app.shell.notifier.push(1.0, reopen_failed_notice(r"D:\USB\old_labs\lab2.asm", None).ttl(Ttl::Sticky));
-            app.shell.notifier.push(1.0, restored_draft_notice("factorial.asm", Some("10:41".into())).ttl(Ttl::Sticky));
+            app.shell.notifier.push(1.0, reopen_failed_notice(r"D:\USB\old_labs\lab2.asm", None).ttl(Ttl::Secs(1e9)));
+            app.shell
+                .notifier
+                .push(1.0, restored_draft_notice("factorial.asm", Some("10:41".into())).ttl(Ttl::Secs(1e9)));
         }
         app.shell.windows.show_welcome = true;
     });

@@ -1,5 +1,5 @@
-//! Dock helpers: focusing, closing and re-opening tabs. They take the
-//! [`Workbench`] and delegate to its per-stage docks (SS §5.1).
+//! Dock helpers for the tests: focusing, closing and re-opening tabs. They
+//! take the [`Workbench`] and delegate to its per-stage docks (SS §5.1).
 
 use crate::panels::Tab;
 use crate::workbench::Workbench;

@@ -132,6 +132,7 @@ pub struct StartChooser {
 
 impl StartChooser {
     /// Whether the chooser was drawn in the last frame.
+    #[cfg(test)]
     pub fn visible(&self) -> bool {
         self.visible
     }
@@ -142,6 +143,7 @@ impl StartChooser {
     }
 
     /// The recent-file rows as last checked.
+    #[cfg(test)]
     pub fn rows(&self) -> &[RecentRow] {
         &self.rows
     }

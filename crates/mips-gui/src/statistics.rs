@@ -334,6 +334,7 @@ fn footer_need_id() -> Id {
 }
 
 /// The window's first position: [`OFFSET_PX`] into the workspace, kept inside it.
+#[cfg(test)]
 pub fn first_position(workspace: Rect, s: f32) -> Pos2 {
     first_position_for(workspace, s, WIDTH_PX * s)
 }

@@ -154,7 +154,8 @@ impl Row {
         matches!(self.kind, RowKind::Fold(_))
     }
 
-    pub fn value(&self) -> Option<u32> {
+    #[cfg(test)]
+    pub(crate) fn value(&self) -> Option<u32> {
         match self.kind {
             RowKind::Word { value, .. } => value,
             RowKind::Fold(_) => None,
@@ -604,7 +605,7 @@ impl StackModel {
     }
 
     /// The arguments frame `k`'s callee reads.
-    pub fn frame_reads(&self, k: usize) -> [bool; 4] {
+    fn frame_reads(&self, k: usize) -> [bool; 4] {
         self.info[&self.frames[k].entry].reads
     }
 

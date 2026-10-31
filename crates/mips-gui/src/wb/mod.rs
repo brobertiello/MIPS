@@ -1,7 +1,7 @@
 //! The wb design-system kit: the widgets and text roles every surface is built from (SS §2–3).
 //!
 //! Every colour comes from `theme::palette(ui)`, every text size from a
-//! [`TypeRole`] and every chrome size from [`Metrics`], so the kit follows the
+//! [`TypeRole`] and every chrome size from [`metrics::Metrics`], so the kit follows the
 //! theme (Light, Dark, Phosphor) and the user's text sizes. Glyphs that egui's
 //! default fonts lack are painted ([`icons`], `text::label_with_glyphs`).
 
@@ -15,7 +15,6 @@ pub mod icons;
 pub mod input;
 pub mod menu;
 pub mod metrics;
-pub mod space;
 pub mod table;
 pub mod tabs;
 pub mod text;
@@ -23,19 +22,21 @@ pub mod tooltip;
 pub mod window;
 
 pub use icons::Icon;
-pub use metrics::{Metrics, metrics};
+pub use metrics::metrics;
 pub use text::TypeRole;
 
 use crate::theme::{Palette, palette};
 use eframe::egui::text::TextWrapping;
-use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, Response, Sense, Stroke, Ui, pos2};
+use eframe::egui::{self, Color32, Margin, Response, Sense, Ui};
+#[cfg(test)]
+use eframe::egui::{CornerRadius, Rect, Stroke, pos2};
 
 /// A text colour by meaning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tone {
     Normal,
-    Body,
     Muted,
+    #[cfg(test)]
     Faint,
     Disabled,
     Accent,
@@ -51,8 +52,8 @@ impl Tone {
     pub fn color(self, p: &Palette) -> Color32 {
         match self {
             Tone::Normal => p.ink,
-            Tone::Body => p.body,
             Tone::Muted => p.muted,
+            #[cfg(test)]
             Tone::Faint => p.faint,
             Tone::Disabled => p.disabled,
             Tone::Accent => p.accent,
@@ -112,11 +113,6 @@ pub fn token_painter(ui: &Ui) -> egui::Painter {
     painter
 }
 
-/// Panel fill, frame stroke, radius.
-pub fn panel_frame(p: &Palette) -> egui::Frame {
-    egui::Frame::new().fill(p.panel).stroke(p.frame).corner_radius(p.radius)
-}
-
 /// Panel fill, 2 px stroke, `shadow_pop`.
 pub fn popover_frame(p: &Palette, stroke: Color32) -> egui::Frame {
     egui::Frame::new()
@@ -132,6 +128,7 @@ pub const CARD_BAR_W: f32 = 4.0;
 
 /// A card: `panel` fill, 1 px `border`, and an optional 4 px accent bar on the
 /// left edge; padding 10 × 12.
+#[cfg(test)]
 pub fn card<R>(ui: &mut Ui, accent: Option<Color32>, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
     let p = palette(ui);
     let s = metrics(ui).s;
@@ -169,6 +166,7 @@ fn caps_line(ui: &mut Ui, role: TypeRole, text: &str, color: Color32) -> Respons
 }
 
 /// A section label: `Section` role, caps, +0.1 em, `ink` (CODE, LISTING, HISTORY).
+#[cfg(test)]
 pub fn section(ui: &mut Ui, text: &str) -> Response {
     let ink = palette(ui).ink;
     caps_line(ui, TypeRole::Section, text, ink)

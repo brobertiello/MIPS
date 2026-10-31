@@ -50,6 +50,7 @@ impl SortKey {
 /// Which labels to list (the DATA and CODE sections).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KindFilter {
+    #[cfg(test)]
     All,
     /// Labels in `.text` / `.ktext`.
     Code,
@@ -60,6 +61,7 @@ pub enum KindFilter {
 impl KindFilter {
     pub fn accepts(self, sym: &Symbol) -> bool {
         match self {
+            #[cfg(test)]
             KindFilter::All => true,
             KindFilter::Code => is_code(sym),
             KindFilter::Data => !is_code(sym),
@@ -137,6 +139,7 @@ pub fn build_view(
 /// The bytes as readable text if they start with a printable string
 /// (stopping at a NUL byte): `Hello\n` → `"Hello\n"`. At most `max_chars`
 /// characters are shown, followed by `…` when there is more.
+#[cfg(test)]
 pub fn text_preview(bytes: &[u8], max_chars: usize) -> Option<String> {
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     let text = &bytes[..end];

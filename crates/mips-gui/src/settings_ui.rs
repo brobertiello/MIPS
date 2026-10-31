@@ -21,7 +21,9 @@ use crate::appearance::{MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::dialogs::WindowCtx;
 use crate::format::NumFormat;
 use crate::notify::{NoticeAction, NoticeBuilder, NoticeKind, UndoToken};
-use crate::settings::{Settings, SettingsFocus, SettingsPage, ThemeChoice};
+#[cfg(test)]
+use crate::settings::ThemeChoice;
+use crate::settings::{Settings, SettingsFocus, SettingsPage};
 use crate::theme::palette;
 use crate::wb::input::{Field, FieldState};
 use crate::wb::text::{self, Weight};
@@ -35,6 +37,7 @@ use std::sync::{Arc, Weak};
 use widgets::{RowCx, row};
 
 /// Theme choices with labels, in card order.
+#[cfg(test)]
 pub const THEMES: [(ThemeChoice, &str); 4] = preview::CARDS;
 
 /// Largest step-back history the settings allow (about 0.75 GB when full).
@@ -139,6 +142,7 @@ pub enum SettingsField {
 
 impl SettingsField {
     /// The `Settings` fields (`machine.*` for `MachineConfig`) the row edits.
+    #[cfg(test)]
     pub fn keys(self) -> &'static [&'static str] {
         use SettingsField as F;
         match self {
@@ -210,6 +214,7 @@ impl SettingsField {
 }
 
 /// The rows of a page, in the order they are drawn.
+#[cfg(test)]
 pub fn page_fields(page: SettingsPage) -> &'static [SettingsField] {
     use SettingsField as F;
     match page {

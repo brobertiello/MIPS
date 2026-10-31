@@ -189,30 +189,30 @@ fn the_panel_audit_reports_foreign_colours() {
 /// Every palette colour that is used for text, with its name.
 fn text_colors(p: &crate::theme::Palette) -> Vec<(String, Color32)> {
     let mut colors = vec![
-        ("pc_marker".to_string(), p.pc_marker),
-        ("breakpoint".into(), p.breakpoint),
+        ("cur_bar".to_string(), p.cur_bar),
+        ("bp".into(), p.bp),
         ("error".into(), p.error),
-        ("warning".into(), p.warning),
-        ("success".into(), p.success),
-        ("info".into(), p.info),
+        ("warn".into(), p.warn),
+        ("ok".into(), p.ok),
+        ("accent".into(), p.accent),
         ("ink".into(), p.ink),
         ("body".into(), p.body),
         ("muted".into(), p.muted),
         ("faint".into(), p.faint),
         ("label".into(), p.label),
-        ("syn_instruction".into(), p.syn_instruction),
-        ("syn_pseudo".into(), p.syn_pseudo),
-        ("syn_directive".into(), p.syn_directive),
-        ("syn_register".into(), p.syn_register),
-        ("syn_number".into(), p.syn_number),
-        ("syn_string".into(), p.syn_string),
-        ("syn_comment".into(), p.syn_comment),
-        ("syn_label".into(), p.syn_label),
-        ("syn_macro".into(), p.syn_macro),
+        ("syn.ins".into(), p.syn.ins),
+        ("syn.pseudo".into(), p.syn.pseudo),
+        ("syn.dir".into(), p.syn.dir),
+        ("syn.reg".into(), p.syn.reg),
+        ("syn.num".into(), p.syn.num),
+        ("syn.string".into(), p.syn.string),
+        ("syn.com".into(), p.syn.com),
+        ("syn.lab".into(), p.syn.lab),
+        ("syn.mac".into(), p.syn.mac),
     ];
-    // `changed` (= hi_ink) is the ink of the highlight fill; on panels it is only used where it is not inverted.
+    // `hi_ink` is the ink of the highlight fill; on panels it is only used where it is not inverted.
     if p.cur_ink.is_none() {
-        colors.push(("changed".into(), p.changed));
+        colors.push(("hi_ink".into(), p.hi_ink));
     }
     colors.extend(p.fields.iter().enumerate().map(|(i, &c)| (format!("fields[{i}]"), c)));
     colors
@@ -248,12 +248,12 @@ fn the_audit_sees_the_editors_syntax_colours() {
         let pal = crate::theme::palette_ctx(&h.ctx);
         assert_eq!(pal.id, theme_id(theme));
         for (token, color) in [
-            ("main:", pal.syn_label),
-            ("li", pal.syn_pseudo),
-            ("$v0", pal.syn_register),
-            ("# comment", pal.syn_comment),
-            (".data", pal.syn_directive),
-            ("\"hi\"", pal.syn_string),
+            ("main:", pal.syn.lab),
+            ("li", pal.syn.pseudo),
+            ("$v0", pal.syn.reg),
+            ("# comment", pal.syn.com),
+            (".data", pal.syn.dir),
+            ("\"hi\"", pal.syn.string),
         ] {
             // Neighbouring tokens of the same colour form one run ("$v0, 4" when registers and numbers share the ink).
             let starts_run =
@@ -272,7 +272,7 @@ fn contrast_measure() {
     assert!(contrast(Color32::BLACK, Color32::WHITE) > 20.0);
     assert!((contrast(Color32::WHITE, Color32::WHITE) - 1.0).abs() < 1e-3);
     // The dark theme's PC marker amber would be unreadable on a light background.
-    assert!(contrast(crate::theme::DARK.pc_marker, Color32::from_gray(248)) < MIN_CONTRAST);
-    assert!(contrast(crate::theme::LIGHT.syn_instruction, Color32::from_gray(248)) > 4.0);
+    assert!(contrast(crate::theme::DARK.cur_bar, Color32::from_gray(248)) < MIN_CONTRAST);
+    assert!(contrast(crate::theme::LIGHT.syn.ins, Color32::from_gray(248)) > 4.0);
     assert_eq!(over(Color32::TRANSPARENT, Color32::WHITE), Color32::WHITE);
 }

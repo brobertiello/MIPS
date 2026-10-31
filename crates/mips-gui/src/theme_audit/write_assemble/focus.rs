@@ -11,7 +11,6 @@ use crate::panels::testing::{self, TestCtx};
 use crate::panels::{PanelCtx, Panels, Tab};
 use crate::theme::palette_ctx;
 use crate::wb::focus;
-use crate::workbench::LayoutMode;
 use eframe::egui::{self, Event, Key, Modifiers, Pos2, Rect, Shape, text_edit::TextEditState, vec2};
 
 fn tab_key() -> Event {
@@ -83,7 +82,6 @@ fn missing_rings(s: Scenario, tab: Tab, find_bar: bool) -> (Vec<String>, usize) 
                 nav: &mut t.nav,
                 actions: &mut t.actions,
                 stage: s.stage(),
-                mode: LayoutMode::Medium,
                 ui: &t.ui,
                 run_view: &t.run_view,
                 breakpoints: &t.breakpoints,

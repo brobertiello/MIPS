@@ -157,6 +157,7 @@ impl InputHint {
 
 /// The hint for `text` in an input dialog (51–54) before the user typed
 /// anything else; `None` for other requests. See [`input_hint_after`].
+#[cfg(test)]
 pub fn input_hint(req: &IoRequest, text: &str) -> Option<InputHint> {
     input_hint_after(req, text, false)
 }
@@ -286,6 +287,7 @@ impl SyscallDialog {
 
     /// Show the modal for a dialog request (service from the request alone);
     /// returns the user's answer once they give one.
+    #[cfg(test)]
     pub fn show_request(&mut self, ctx: &egui::Context, req: &IoRequest) -> Option<DialogResponse> {
         self.show_with(ctx, req, None)
     }
