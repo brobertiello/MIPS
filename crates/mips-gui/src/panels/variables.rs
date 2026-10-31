@@ -67,6 +67,9 @@ const TYPE_W: f32 = 88.0;
 const ADDR_W: f32 = 68.0;
 /// The value column never gets narrower than this (board px).
 const VALUE_MIN_W: f32 = 80.0;
+/// Seconds after the double-click delay a waiting click still opens Memory
+/// (a click the tab could not act on in time, because it was hidden, is dropped).
+const STALE_CLICK: f64 = 1.0;
 
 /// "No labels match “{query}”."
 pub fn no_match(query: &str) -> String {
@@ -322,7 +325,11 @@ impl VariablesPanel {
         let Some((addr, at)) = self.pending else { return };
         let delay = ui.ctx().options(|o| o.input_options.max_double_click_delay);
         let left = at + delay - ui.input(|i| i.time);
-        if left <= 0.0 {
+        if left <= -STALE_CLICK {
+            // The tab was hidden before the click could act: drop it rather
+            // than open Memory long after the click.
+            self.pending = None;
+        } else if left <= 0.0 {
             self.pending = None;
             cx.act(Action::ShowInMemory(addr));
         } else {
@@ -827,13 +834,15 @@ fn value_text(
     if let Some(row) = laid.galley.rows.first() {
         let glyphs = &row.row.glyphs;
         let h = token_font.size + 3.0 * s;
-        let cy = row.pos.y + row.row.size.y / 2.0;
         // When the text is cut, its last glyph is the "…".
         let limit = glyphs.len().saturating_sub(usize::from(laid.galley.elided));
         for &(start, end) in &spans {
             if end > limit {
                 break;
             }
+            // Centre the box on the token's capitals (cap height ≈ 0.7 em
+            // above its baseline), not on the taller row of the value text.
+            let cy = row.pos.y + glyphs[start].pos.y - 0.35 * token_font.size;
             let left = row.pos.x + glyphs[start].pos.x - 3.0 * s;
             let right = row.pos.x + glyphs[end - 1].pos.x + glyphs[end - 1].advance_width + 3.0 * s;
             boxes.push(Rect::from_min_max(pos2(left, cy - h / 2.0), pos2(right, cy + h / 2.0)));
@@ -919,7 +928,7 @@ fn tooltip(ui: &mut Ui, dc: &DrawCtx, i: usize) {
     name.paint(ui.painter(), rect.min, p.label);
     ui.label(format!("{} at 0x{:08x}", v.type_text, v.var.addr));
     let whole = vars::run_summary_as(&v.var, &peek, symbols, TOOLTIP_CHARS, show);
-    ui.label(egui::RichText::new(&whole.text).monospace());
+    ui.label(egui::RichText::new(&whole.text).font(text::font(ui, TypeRole::Values)));
     if let Some((kind, count)) = vars::array_shape(&v.var, &peek) {
         let shown = (count as usize).min(TOOLTIP_ELEMENTS);
         let size = kind.element_size();
@@ -933,7 +942,7 @@ fn tooltip(ui: &mut Ui, dc: &DrawCtx, i: usize) {
         if count as usize > shown {
             listing.push_str(&format!("\n\u{2026} {} more", group_thousands(u64::from(count) - shown as u64)));
         }
-        ui.label(egui::RichText::new(listing).monospace().small());
+        ui.label(egui::RichText::new(listing).font(text::font(ui, TypeRole::ValuesSmall)));
     }
     ui.label(v.var.description());
     ui.weak("Click to open it in Memory; double-click to open its definition.");

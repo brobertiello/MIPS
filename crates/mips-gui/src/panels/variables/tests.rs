@@ -152,6 +152,13 @@ fn a_click_opens_memory_and_a_double_click_the_definition() {
     h.click_text("s_bang", true, |ui, cx| panel.ui(ui, cx));
     frames(&mut h, &mut panel, 30);
     assert_eq!(h.actions, vec![Action::GotoSource(SourceLoc::new(0, 3))], "the definition only");
+    // A click the tab could not act on (it was hidden right after) is dropped
+    // instead of opening Memory when the tab shows again.
+    h.actions.clear();
+    h.click_text("results", false, |ui, cx| panel.ui(ui, cx));
+    h.frames(120, |_, _| {});
+    frames(&mut h, &mut panel, 30);
+    assert!(h.actions.is_empty(), "{:?}", h.actions);
 }
 
 #[test]
