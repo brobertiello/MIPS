@@ -340,9 +340,9 @@ fn px_anchoring_matches_board() {
     h.app.workbench.switch(Stage::Write);
     frames_at(&mut h, COMPACT, 2);
     assert!(near(leaf_rect(&h, Tab::Reference).width(), 400.0));
-    // At the 960 × 600 minimum window the side column shrinks first; the main view keeps 540.
+    // At the 960 × 600 minimum window the side dock keeps its 380 minimum and the main view gives way.
     frames_at(&mut h, Vec2::new(960.0, 600.0), 2);
-    assert!(near(leaf_rect(&h, Tab::Editor).width(), layout::PRIMARY_MIN), "{:?}", leaf_rect(&h, Tab::Editor));
+    assert!(near(leaf_rect(&h, Tab::Reference).width(), layout::SIDE_MIN), "{:?}", leaf_rect(&h, Tab::Reference));
     assert!(h.app.workbench.stage == Stage::Write && !h.app.workbench.write.user_sized);
 }
 

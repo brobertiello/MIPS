@@ -309,7 +309,7 @@ fn the_restored_draft_card_names_the_file_in_bold() {
     assert_eq!(n.detail, "Restored your unsaved draft of fact.asm from 10:41 (the ● means it isn’t saved yet).");
     assert_eq!(n.bold.len(), 1);
     assert_eq!(&n.detail[n.bold[0].clone()], "fact.asm");
-    assert_eq!(n.icon, Some(Icon::Undo));
+    assert_eq!(n.icon, Some(Icon::UndoRound));
     assert!(matches!(n.action, Some(NoticeAction::Dismiss)));
     assert!(matches!(n.ttl, Ttl::Secs(s) if s == 10.0));
     assert!(n.surface == Surface::Toast);
