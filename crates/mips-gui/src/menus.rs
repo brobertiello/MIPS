@@ -717,13 +717,15 @@ fn columns(ui: &mut Ui, width: f32, model: &[MenuColumn; 5], cx: &MenuCtx, nav: 
         );
         col.spacing_mut().item_spacing = egui::Vec2::ZERO;
         col.set_width(rect.width());
+        // One keyboard column per visual column: Up/Down runs through the
+        // stacked columns, Left/Right moves to the column beside it.
+        nav.column();
         for (j, &i) in stack.iter().enumerate() {
             if j > 0 {
                 wbmenu::rule(&mut col);
             }
             col.add_space(COLUMN_PAD_Y * s);
             wbmenu::group_title(&mut col, model[i].title);
-            nav.column();
             draw_rows(&mut col, &model[i].rows, cx, nav, out);
             col.add_space(COLUMN_PAD_Y * s);
         }

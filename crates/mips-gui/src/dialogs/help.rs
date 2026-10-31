@@ -232,7 +232,6 @@ pub fn px_font(ui: &Ui, role: TypeRole, px: f32) -> FontId {
     FontId::new(font.size * px / text::spec(role).mock_px, font.family)
 }
 
-/// The three columns of the shortcuts window (padding 14 × 18, gap 22).
 /// Where the shortcuts body keeps the window width its rows need uncut.
 fn shortcuts_need_id() -> Id {
     shortcuts_id().with("need")
@@ -248,6 +247,7 @@ fn row_need(ui: &Ui, row: &HelpRow) -> f32 {
     label.size().x + 8.0 * s + chip
 }
 
+/// The three columns of the shortcuts window (padding 14 × 18, gap 22).
 fn shortcuts_body(ui: &mut Ui) {
     let p = palette(ui);
     let s = metrics(ui).s;

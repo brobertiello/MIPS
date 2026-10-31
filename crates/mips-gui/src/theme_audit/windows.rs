@@ -291,6 +291,65 @@ fn every_toast_is_readable_in_three_themes() {
     assert!(problems.is_empty(), "hard-to-read text on the toasts:\n{}", problems.join("\n"));
 }
 
+/// An Esc key press.
+fn esc() -> egui::Event {
+    egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// WN §1.4 / §1.5 in the real app: Esc closes the top-most modal (Cancel in
+/// the unsaved prompt), so nothing else in the app takes the key first. The
+/// syscall dialogs answer Esc themselves, and the tool windows close on Esc
+/// only while they have the focus (their own tests).
+#[test]
+fn esc_closes_every_modal_in_the_app() {
+    const MODALS: [&str; 9] = [
+        "settings machine",
+        "settings display",
+        "welcome",
+        "shortcuts",
+        "about",
+        "unsaved prompt",
+        "unsaved prompt (exit)",
+        "export sheet",
+        "reference",
+    ];
+    let mut problems = Vec::new();
+    let mut a = scenario_app(Scenario::RunBreakpoint);
+    let status = a.app.machine.status.clone();
+    let mut seen = 0;
+    for (name, open) in windows().into_iter().filter(|(n, _)| MODALS.contains(n)) {
+        seen += 1;
+        close_windows(&mut a, &status);
+        let quiet: Vec<LayerId> = window_layers(&a.ctx).into_iter().map(|(l, _)| l).collect();
+        open(&mut a);
+        settle(&mut a, SETTLE);
+        let shown: Vec<LayerId> = window_layers(&a.ctx).into_iter().map(|(l, _)| l).collect();
+        assert!(shown.iter().any(|l| !quiet.contains(l)), "{name} opened");
+        step(&mut a, vec![esc()]);
+        settle(&mut a, SETTLE);
+        let left: Vec<LayerId> =
+            window_layers(&a.ctx).into_iter().map(|(l, _)| l).filter(|l| !quiet.contains(l)).collect();
+        if !left.is_empty() {
+            problems.push(format!("{name}: still open after Esc ({left:?})"));
+        }
+        if a.app.shell.windows.pending.is_some() {
+            problems.push(format!("{name}: the unsaved prompt's operation is still pending after Esc"));
+        }
+        if a.app.workbench.stage != Stage::Run {
+            problems.push(format!("{name}: Esc also changed the stage"));
+        }
+    }
+    close_windows(&mut a, &status);
+    assert_eq!(seen, 9, "every modal was checked");
+    assert!(problems.is_empty(), "modals Esc does not close:\n{}", problems.join("\n"));
+}
+
 /// The popup layers drawn now (menus and submenus), with their rects.
 fn popup_rects(ctx: &egui::Context) -> Vec<Rect> {
     window_layers(ctx).into_iter().filter(|(l, _)| l.order >= Order::Foreground).map(|(_, r)| r).collect()
@@ -308,14 +367,7 @@ fn audit_popup(a: &mut ScenarioApp, theme: ThemeChoice, name: &str, label: &str,
     let after = readability::audit(&a.ctx, &frame, &AuditOptions::default());
     out.extend(describe(name, theme, &added_problems(&before, after, &rects)));
     // Esc closes it.
-    let esc = egui::Event::Key {
-        key: egui::Key::Escape,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    };
-    step(a, vec![esc]);
+    step(a, vec![esc()]);
     settle(a, 3);
     assert!(popup_rects(&a.ctx).is_empty(), "{theme:?}: Esc closed the {name}");
 }

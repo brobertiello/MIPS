@@ -646,6 +646,49 @@ fn keyboard_navigation() {
     assert!(!is_open(&ctx, &f.logo), "closed after an example was opened");
 }
 
+/// R59 with the keyboard (SS §7.4): when HELP is stacked under EDIT (960 px),
+/// the arrows follow what is drawn: Up/Down runs through EDIT and on into
+/// HELP below it, and Right from that column goes to RUN beside it, not to
+/// HELP.
+#[test]
+fn keyboard_navigation_follows_the_stacked_columns() {
+    let ctx = context(ThemeChoice::Light);
+    let fx = Fx::new();
+    let size = (960.0, 600.0);
+    let focused_label = |ctx: &Context| {
+        let id = ctx.memory(|m| m.focused())?;
+        ROW_RECTS.with(|m| {
+            m.borrow()
+                .iter()
+                .find(|(_, r)| ctx.read_response(id).is_some_and(|resp| resp.rect == **r))
+                .map(|e| e.0.clone())
+        })
+    };
+    let f = open(&ctx, &fx, size);
+    // HELP is drawn under EDIT at this width.
+    let painted = texts(&f.output);
+    let at = |t: &str| painted.iter().find(|p| p.0 == t).map(|p| p.1).unwrap_or_else(|| panic!("{t} painted"));
+    let (edit, help) = (at("EDIT"), at("HELP"));
+    assert!((edit.left() - help.left()).abs() < 0.5 && help.top() > edit.bottom(), "{edit:?} {help:?}");
+    let _ = frame(&ctx, &fx, size, key(Key::ArrowDown));
+    assert_eq!(focused_label(&ctx).as_deref(), Some("New"));
+    // Right: EDIT's first reachable row (Undo, Redo, Cut and Copy are greyed).
+    let _ = frame(&ctx, &fx, size, key(Key::ArrowRight));
+    assert_eq!(focused_label(&ctx).as_deref(), Some("Paste"));
+    // Up wraps to the bottom of the drawn column: HELP's last row.
+    let _ = frame(&ctx, &fx, size, key(Key::ArrowUp));
+    assert_eq!(focused_label(&ctx).as_deref(), Some("About MIPS/LAB"));
+    // Down wraps back to the top of EDIT.
+    let _ = frame(&ctx, &fx, size, key(Key::ArrowDown));
+    assert_eq!(focused_label(&ctx).as_deref(), Some("Paste"));
+    // Right goes to RUN, beside it.
+    let _ = frame(&ctx, &fx, size, key(Key::ArrowRight));
+    let run = focused_label(&ctx).expect("a RUN row is hot");
+    let run_rect = row_rect(&run).expect("drawn");
+    let run_title = at("RUN");
+    assert!((run_rect.left() - run_title.left()).abs() < 40.0, "{run}: {run_rect:?} under {run_title:?}");
+}
+
 /// PLAN §0 rule 12: the menu (with a hot row and a greyed one) is readable in
 /// Light, Dark and Phosphor.
 #[test]
