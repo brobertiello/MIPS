@@ -169,7 +169,7 @@ pub static EXAMPLES: &[Example] = &[
         "Delay slots",
         "Advanced",
         "delay_slots.asm",
-        "Branch delay slots and jal linking to PC+8 (turn on Settings > Delay slots first)."
+        "Branch delay slots and jal linking to PC+8 (turn on Settings > Machine > Branch delay slots first)."
     ),
     example!(
         "Pipeline hazards",
