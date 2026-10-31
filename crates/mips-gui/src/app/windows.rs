@@ -9,7 +9,9 @@
 use super::{MipsApp, Shell};
 use crate::breakpoint_list::{BreakpointEvent, BreakpointsWindow};
 use crate::commands::Command;
-use crate::dialogs::{self, PendingOp, PromptChoice, PromptCtx, SyscallDialog, WelcomeChoice, WindowCtx};
+use crate::dialogs::{
+    self, PendingOp, PromptChoice, PromptCtx, ShortcutsEvent, SyscallDialog, WelcomeChoice, WindowCtx,
+};
 use crate::export_sheet::{ExportSheet, ExportSheetEvent};
 use crate::include_viewer::{IncludeViewer, ViewerEvent};
 use crate::panels::{Action, Tab};
@@ -56,6 +58,7 @@ struct WindowEvents {
     welcome: Option<WelcomeChoice>,
     export: Option<ExportSheetEvent>,
     reference: Option<ReferenceWindowEvent>,
+    shortcuts: Option<ShortcutsEvent>,
 }
 
 impl MipsApp {
@@ -156,7 +159,7 @@ impl MipsApp {
             dialogs::about_window(ctx, &mut windows.show_about);
         }
         if windows.show_shortcuts {
-            dialogs::shortcuts_window(ctx, &mut windows.show_shortcuts);
+            ev.shortcuts = dialogs::shortcuts_window(ctx, &mut windows.show_shortcuts);
         }
         if windows.show_welcome {
             ev.welcome = dialogs::welcome_window(ctx, &mut windows.show_welcome, &mut wcx);
@@ -194,6 +197,11 @@ impl MipsApp {
         }
         if let Some(event) = ev.export {
             self.handle_export_event(ctx, frame, event);
+        }
+        // The shortcuts window's Licenses link opens the one About modal over it (R82).
+        if ev.shortcuts == Some(ShortcutsEvent::Licenses) {
+            self.shell.windows.show_about = true;
+            ctx.move_to_top(dialogs::about_layer());
         }
         match ev.reference {
             Some(ReferenceWindowEvent::OpenExample(i)) => self.actions.push(Action::OpenExample(i)),

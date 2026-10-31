@@ -79,7 +79,9 @@ fn the_shortcuts_window_lists_every_row_in_three_themes() {
     for theme in THREE {
         let ctx = themed(theme);
         let mut open = true;
-        let out = settle(&ctx, |ctx| shortcuts_window(ctx, &mut open));
+        let out = settle(&ctx, |ctx| {
+            shortcuts_window(ctx, &mut open);
+        });
         assert!(open);
         audit::assert_readable(&ctx, &out);
         let all = texts(&out);
@@ -103,7 +105,9 @@ fn the_shortcuts_window_lists_every_row_in_three_themes() {
 fn the_shortcuts_window_follows_the_board() {
     let ctx = themed(ThemeChoice::Light);
     let mut open = true;
-    let out = settle(&ctx, |ctx| shortcuts_window(ctx, &mut open));
+    let out = settle(&ctx, |ctx| {
+        shortcuts_window(ctx, &mut open);
+    });
     let window = ctx.memory(|m| m.area_rect(shortcuts_id())).expect("the modal area");
     assert!((window.width() - text_width(&ctx, SHORTCUTS_W)).abs() < 1.0, "{window:?}");
     assert!((window.center().x - 720.0).abs() < 1.0, "centred: {window:?}");
@@ -128,44 +132,73 @@ fn the_shortcuts_window_follows_the_board() {
 fn the_shortcuts_window_closes_on_esc_cross_and_backdrop() {
     let ctx = themed(ThemeChoice::Light);
     let mut open = true;
-    settle(&ctx, |ctx| shortcuts_window(ctx, &mut open));
-    frame(&ctx, vec![esc()], |ctx| shortcuts_window(ctx, &mut open));
+    settle(&ctx, |ctx| {
+        shortcuts_window(ctx, &mut open);
+    });
+    frame(&ctx, vec![esc()], |ctx| {
+        shortcuts_window(ctx, &mut open);
+    });
     assert!(!open, "Esc");
     let mut open = true;
-    settle(&ctx, |ctx| shortcuts_window(ctx, &mut open));
+    settle(&ctx, |ctx| {
+        shortcuts_window(ctx, &mut open);
+    });
     let window = ctx.memory(|m| m.area_rect(shortcuts_id())).unwrap();
     for events in click(egui::pos2(window.right() - 18.0 - 12.0, window.top() + 23.0)) {
-        frame(&ctx, vec![events], |ctx| shortcuts_window(ctx, &mut open));
+        frame(&ctx, vec![events], |ctx| {
+            shortcuts_window(ctx, &mut open);
+        });
     }
     assert!(!open, "the ✕");
     let mut open = true;
-    settle(&ctx, |ctx| shortcuts_window(ctx, &mut open));
+    settle(&ctx, |ctx| {
+        shortcuts_window(ctx, &mut open);
+    });
     for events in click(egui::pos2(20.0, 880.0)) {
-        frame(&ctx, vec![events], |ctx| shortcuts_window(ctx, &mut open));
+        frame(&ctx, vec![events], |ctx| {
+            shortcuts_window(ctx, &mut open);
+        });
     }
     assert!(!open, "a backdrop click");
 }
 
-/// Licenses opens About over the shortcuts; closing About comes back.
+/// The shell's handling of the two windows (app/windows.rs): a Licenses
+/// click opens the one About modal (`show_about`) on top (R82).
+fn shell(ctx: &Context, shortcuts: &mut bool, about: &mut bool) {
+    about_window(ctx, about);
+    if shortcuts_window(ctx, shortcuts) == Some(ShortcutsEvent::Licenses) {
+        *about = true;
+        ctx.move_to_top(about_layer());
+    }
+}
+
+/// Licenses is reported; the About it opens shows over the shortcuts, and
+/// closing About comes back.
 #[test]
 fn licenses_opens_about_over_the_shortcuts() {
     let ctx = themed(ThemeChoice::Light);
-    let mut open = true;
-    let out = settle(&ctx, |ctx| shortcuts_window(ctx, &mut open));
+    let (mut open, mut about) = (true, false);
+    let out = settle(&ctx, |ctx| shell(ctx, &mut open, &mut about));
     let link = text_rect(&out, LICENSES_LINK).expect("the link");
+    let mut reported = Vec::new();
     for event in click(link.center()) {
-        frame(&ctx, vec![event], |ctx| shortcuts_window(ctx, &mut open));
+        frame(&ctx, vec![event], |ctx| reported.extend(shortcuts_window(ctx, &mut open)));
     }
-    let out = settle(&ctx, |ctx| shortcuts_window(ctx, &mut open));
-    assert!(open);
+    assert_eq!(reported, [ShortcutsEvent::Licenses]);
+    about = true;
+    ctx.move_to_top(about_layer());
+    let out = settle(&ctx, |ctx| shell(ctx, &mut open, &mut about));
+    assert!(open && about);
     let all = texts(&out);
     assert!(all.iter().any(|t| t == "About MIPS/LAB") && all.iter().any(|t| t == ABOUT_WRITTEN_IN), "{all:?}");
+    let top = ctx.layer_id_at(ctx.memory(|m| m.area_rect(about_id())).unwrap().center());
+    assert_eq!(top, Some(about_layer()), "About is over the shortcuts");
     audit::assert_readable(&ctx, &out);
-    frame(&ctx, vec![esc()], |ctx| shortcuts_window(ctx, &mut open));
-    let out = settle(&ctx, |ctx| shortcuts_window(ctx, &mut open));
-    assert!(open, "Esc closes About first");
+    frame(&ctx, vec![esc()], |ctx| shell(ctx, &mut open, &mut about));
+    let out = settle(&ctx, |ctx| shell(ctx, &mut open, &mut about));
+    assert!(open && !about, "Esc closes About first");
     assert!(!texts(&out).iter().any(|t| t == ABOUT_WRITTEN_IN));
-    frame(&ctx, vec![esc()], |ctx| shortcuts_window(ctx, &mut open));
+    frame(&ctx, vec![esc()], |ctx| shell(ctx, &mut open, &mut about));
     assert!(!open);
 }
 
@@ -188,7 +221,7 @@ fn about_shows_the_version_paragraphs_and_licenses_in_three_themes() {
             assert!(all.contains(line), "{line}");
         }
         assert_eq!(all.contains(PLEX_LICENSE), fonts::PLEX_BUNDLED);
-        let window = ctx.memory(|m| m.area_rect(Id::new("mips-about"))).expect("the modal area");
+        let window = ctx.memory(|m| m.area_rect(about_id())).expect("the modal area");
         assert!((window.width() - text_width(&ctx, ABOUT_W)).abs() < 1.0, "{window:?}");
     }
 }
@@ -226,7 +259,7 @@ fn the_windows_fit_the_smallest_window() {
         });
     }
     let header = metrics_ctx(&ctx).header_h;
-    for id in [shortcuts_id(), Id::new("mips-about")] {
+    for id in [shortcuts_id(), about_id()] {
         let r = ctx.memory(|m| m.area_rect(id)).expect("drawn");
         assert!(r.left() >= 0.0 && r.right() <= 960.0, "{r:?}");
         assert!(r.top() >= header && r.bottom() <= 600.0, "{r:?}");
@@ -263,11 +296,15 @@ fn help_strings_have_their_glyphs() {
 fn hover_text_stays_above_the_modal_after_a_click() {
     let ctx = themed(ThemeChoice::Light);
     let mut open = true;
-    let out = settle(&ctx, |ctx| shortcuts_window(ctx, &mut open));
+    let out = settle(&ctx, |ctx| {
+        shortcuts_window(ctx, &mut open);
+    });
     let at = text_rect(&out, "Assemble").expect("Assemble row").center();
     let hover = "Assemble the program in the editor";
     let mut shown = |events: Vec<Event>| {
-        let out = frame(&ctx, events, |ctx| shortcuts_window(ctx, &mut open));
+        let out = frame(&ctx, events, |ctx| {
+            shortcuts_window(ctx, &mut open);
+        });
         texts(&out).iter().any(|t| t == hover)
     };
     shown(vec![Event::PointerMoved(at)]);
@@ -287,4 +324,35 @@ fn hover_text_stays_above_the_modal_after_a_click() {
     assert!(shown(vec![]), "the hover text shows again");
     let top = ctx.memory(|m| m.areas().top_layer_id(MODAL_ORDER)).unwrap();
     assert_ne!(top.id, shortcuts_id(), "the tooltip is still above the modal");
+}
+
+/// No row label is cut with "…" at 1440 px in any theme: the window widens
+/// when Phosphor's monospaced labels need more than the board's 860 px.
+#[test]
+fn no_shortcut_label_is_cut_in_any_theme() {
+    let labels: Vec<&str> = shortcuts::HELP.iter().flat_map(|s| s.rows).map(|r| r.label).collect();
+    for theme in THREE {
+        let ctx = themed(theme);
+        let mut open = true;
+        let out = settle(&ctx, |ctx| {
+            shortcuts_window(ctx, &mut open);
+        });
+        let mut cut = Vec::new();
+        let mut seen = 0;
+        for clipped in &out.shapes {
+            // A label with a painted glyph (View ▸ Larger) is laid out with the glyph's room.
+            if let egui::Shape::Text(t) = &clipped.shape
+                && !t.galley.text().trim().is_empty()
+                && labels.iter().any(|l| l.contains(t.galley.text().trim()))
+            {
+                seen += 1;
+                if t.galley.elided {
+                    cut.push(t.galley.text().to_string());
+                }
+            }
+        }
+        let plain = labels.iter().filter(|l| l.is_ascii()).count();
+        assert!(seen >= plain, "{theme:?}: every row is drawn ({seen} of {plain})");
+        assert!(cut.is_empty(), "{theme:?}: cut labels {cut:?}");
+    }
 }

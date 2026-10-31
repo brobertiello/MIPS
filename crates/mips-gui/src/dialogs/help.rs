@@ -26,8 +26,8 @@ use crate::wb::window::{self, Scrim};
 use crate::wb::{Tone, focus};
 use eframe::egui::text::TextWrapping;
 use eframe::egui::{
-    self, Align, Align2, Color32, Context, CornerRadius, FontId, Id, Key, Layout, Modifiers, Order, Pos2, Rect,
-    Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
+    self, Align, Align2, Color32, Context, CornerRadius, FontId, Id, Key, LayerId, Layout, Modifiers, Order, Pos2,
+    Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 
 /// The layer order of the modals of this module: above the toasts, which sit
@@ -81,9 +81,20 @@ pub fn about_licenses(plex_bundled: bool) -> Vec<&'static str> {
     lines
 }
 
+/// The id of the About modal.
+pub fn about_id() -> Id {
+    Id::new("mips-about")
+}
+
+/// The About modal's layer: the shell moves it to the top when the shortcuts
+/// window's Licenses link opens it, so it shows over the shortcuts.
+pub fn about_layer() -> LayerId {
+    LayerId::new(MODAL_ORDER, about_id())
+}
+
 /// Help ▸ About, while `open`.
 pub fn about_window(ctx: &Context, open: &mut bool) {
-    if *open && about_modal(ctx, Id::new("mips-about")) {
+    if *open && about_modal(ctx, about_id()) {
         *open = false;
     }
 }
@@ -93,21 +104,25 @@ fn shortcuts_id() -> Id {
     Id::new("mips-shortcuts")
 }
 
-/// The flag "About is open over the shortcuts window" (its Licenses link).
-fn about_over_shortcuts_id() -> Id {
-    shortcuts_id().with("about")
+/// What the Keyboard shortcuts window reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShortcutsEvent {
+    /// Its Licenses link was clicked: the shell opens About over it (R82).
+    Licenses,
 }
 
-/// Help ▸ Keyboard shortcuts, while `open`. Its Licenses link opens About
-/// over it; closing About comes back to the shortcuts.
-pub fn shortcuts_window(ctx: &Context, open: &mut bool) {
-    let flag = about_over_shortcuts_id();
+/// Help ▸ Keyboard shortcuts, while `open`. A click on its Licenses link is
+/// reported, and the shell opens the one About modal (`show_about`) over it;
+/// closing About comes back to the shortcuts.
+pub fn shortcuts_window(ctx: &Context, open: &mut bool) -> Option<ShortcutsEvent> {
     if !*open {
-        ctx.data_mut(|d| d.remove::<bool>(flag));
-        return;
+        return None;
     }
     let mut licenses = false;
-    let shown = modal_above_toasts(ctx, shortcuts_id(), SHORTCUTS_W, Scrim::Normal, |ui| {
+    // Wider than the board's 860 px when the rows need it (Phosphor's monospaced labels).
+    let need = ctx.data(|d| d.get_temp::<f32>(shortcuts_need_id())).unwrap_or(0.0);
+    let width = SHORTCUTS_W.max(need / text_width(ctx, 1.0));
+    let shown = modal_above_toasts(ctx, shortcuts_id(), width, Scrim::Normal, |ui| {
         let closed = title_bar(ui, SHORTCUTS_TITLE, SHORTCUTS_TITLE_H);
         shortcuts_body(ui);
         licenses = shortcuts_footer(ui);
@@ -115,15 +130,9 @@ pub fn shortcuts_window(ctx: &Context, open: &mut bool) {
     });
     if shown.inner || shown.esc || shown.backdrop {
         *open = false;
-        ctx.data_mut(|d| d.remove::<bool>(flag));
-        return;
+        return None;
     }
-    if licenses {
-        ctx.data_mut(|d| d.insert_temp(flag, true));
-    }
-    if ctx.data(|d| d.get_temp::<bool>(flag)).unwrap_or(false) && about_modal(ctx, shortcuts_id().with("about-modal")) {
-        ctx.data_mut(|d| d.remove::<bool>(flag));
-    }
+    licenses.then_some(ShortcutsEvent::Licenses)
 }
 
 /// The About modal; whether it closed this frame.
@@ -223,12 +232,32 @@ pub fn px_font(ui: &Ui, role: TypeRole, px: f32) -> FontId {
     FontId::new(font.size * px / text::spec(role).mock_px, font.family)
 }
 
+/// Where the shortcuts body keeps the window width its rows need uncut.
+fn shortcuts_need_id() -> Id {
+    shortcuts_id().with("need")
+}
+
+/// The width a shortcut row needs to show its label and chip uncut.
+fn row_need(ui: &Ui, row: &HelpRow) -> f32 {
+    let s = metrics(ui).s;
+    let keys = shortcuts::keys_text(ui.ctx(), row.keys);
+    let keys = if keys.is_empty() { MENU_CHIP.to_string() } else { keys };
+    let chip = chip_size(&key_chip_text(ui, &keys), s).x;
+    let label = text::glyph_text(ui, TypeRole::Body13, row.label, Color32::PLACEHOLDER, TextWrapping::no_max_width());
+    label.size().x + 8.0 * s + chip
+}
+
 /// The three columns of the shortcuts window (padding 14 × 18, gap 22).
 fn shortcuts_body(ui: &mut Ui) {
+    let p = palette(ui);
     let s = metrics(ui).s;
     let pad = vec2(18.0, 14.0) * s;
     let gap = 22.0 * s;
     let width = ui.available_width();
+    // The window width every row needs (read by `shortcuts_window` next frame).
+    let widest = shortcuts::HELP.iter().flat_map(|sec| sec.rows).map(|row| row_need(ui, row)).fold(0.0, f32::max);
+    let need = 3.0 * widest.ceil() + 2.0 * gap + 2.0 * pad.x + 2.0 * p.frame.width;
+    ui.ctx().data_mut(|d| d.insert_temp(shortcuts_need_id(), need));
     let col_w = ((width - 2.0 * pad.x - 2.0 * gap) / 3.0).max(60.0);
     let top = ui.cursor().top() + pad.y;
     let left = ui.min_rect().left() + pad.x;

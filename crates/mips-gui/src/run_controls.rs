@@ -16,7 +16,7 @@ use crate::run_state::{Phase, RunSituation};
 pub const BACK_NOTHING_NOTE: &str =
     "Back is disabled until something has run. Pressing F8 anyway shows the warning in the status bar.";
 /// Note under the Back tip when step-back history is off (RC §4).
-pub const BACK_HISTORY_OFF_NOTE: &str = "0 turns undo off (slightly faster). Each remembered step takes about 0.7 KB.";
+pub const BACK_HISTORY_OFF_NOTE: &str = "0 turns undo off (slightly faster). Each remembered step takes about 0.75 KB.";
 
 /// One control: label, key, enablement, tooltip and action.
 #[derive(Clone, Debug, PartialEq)]

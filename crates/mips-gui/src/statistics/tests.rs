@@ -236,7 +236,9 @@ fn the_window_opens_below_the_header_and_fits_960_by_600() {
         assert!(rect.right() <= screen.right(), "{screen:?}: {rect:?}");
         if screen == SCREEN {
             assert_eq!(rect.left_top(), pos2(250.0, 88.0), "the board's position");
-            assert!((rect.width() - 560.0).abs() < 1.0, "{rect:?}");
+            // The board's 560 px, scaled with the text (R74).
+            assert!((rect.width() - window_width(&ctx)).abs() < 1.0, "{rect:?}");
+            assert!(rect.width() > 600.0, "{rect:?}");
         }
     }
     assert_eq!(first_position(WORKSPACE, 1.0), pos2(250.0, 88.0));
@@ -350,3 +352,41 @@ mod shots {
 }
 
 pub use shots::{FACT, dismiss_toasts, fact_shot};
+
+/// R74: at the default text size both footer captions fit beside Copy as
+/// text (the window widens with the text), and in Phosphor the cycle bar's
+/// four parts have four distinct colours (its flushed slots are not drawn in
+/// a white that reads as the issue slots' mint). Light keeps the board's
+/// colours (WbWindow2: #1F5FD1, #9AABC2, #B45309, #C2410C).
+#[test]
+fn the_footer_captions_fit_and_the_cycle_parts_differ() {
+    let light: Vec<Color32> = CyclePart::ALL.iter().map(|c| c.color(&crate::theme::LIGHT)).collect();
+    let board = [0x1F5FD1, 0x9AABC2, 0xB45309, 0xC2410C]
+        .map(|c: u32| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
+    assert_eq!(light, board);
+    let m = run(LOOP);
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark, ThemeChoice::Phosphor] {
+        let ctx = themed(theme);
+        let mut w = StatisticsWindow::default();
+        let mut out = frame(&ctx, &mut w, &m, SCREEN, WORKSPACE);
+        for _ in 0..20 {
+            out = frame(&ctx, &mut w, &m, SCREEN, WORKSPACE);
+        }
+        let all = texts(&out);
+        assert!(all.contains(COPY_CAPTION) && all.contains(OPTIONS_CAPTION), "{theme:?}: {all}");
+        let p = crate::theme::palette_ctx(&ctx);
+        let colors: Vec<Color32> = CyclePart::ALL.iter().map(|c| c.color(&p)).collect();
+        if theme != ThemeChoice::Phosphor {
+            continue;
+        }
+        // Apart by at least 48 in some channel (hue or lightness).
+        let apart = |a: Color32, b: Color32| {
+            [(a.r(), b.r()), (a.g(), b.g()), (a.b(), b.b())].iter().any(|&(x, y)| x.abs_diff(y) >= 48)
+        };
+        for (i, a) in colors.iter().enumerate() {
+            for b in &colors[i + 1..] {
+                assert!(apart(*a, *b), "{theme:?}: {a:?} vs {b:?} in {colors:?}");
+            }
+        }
+    }
+}
