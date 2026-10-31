@@ -631,6 +631,30 @@ fn the_window_fits_the_workspace_at_960_by_600() {
     }
 }
 
+/// No copy of the window carries a run of spaces (a string literal broken
+/// over two lines without its `\` continuation shows them in the help).
+#[test]
+fn no_row_text_has_a_run_of_spaces() {
+    for (name, src) in
+        [("settings_ui.rs", include_str!("../settings_ui.rs")), ("widgets.rs", include_str!("widgets.rs"))]
+    {
+        for (i, line) in src.lines().enumerate() {
+            let code = line.trim_start();
+            if code.starts_with("//") {
+                continue;
+            }
+            assert!(!code.contains("   "), "{name}:{}: a run of spaces in {code:?}", i + 1);
+        }
+    }
+    // And the help shown on the Assembler page reads as one sentence.
+    let ctx = themed(ThemeChoice::Light);
+    let mut world = World::new();
+    let mut state = SettingsUi::default();
+    state.open(Some(SettingsPage::Assembler), None);
+    let all = texts(&world.settle(&ctx, &mut state));
+    assert!(all.contains("practise writing only real MIPS instructions"), "{all}");
+}
+
 #[test]
 fn settings_glyphs_render() {
     let ctx = themed(ThemeChoice::Light);

@@ -718,11 +718,13 @@ impl SettingsUi {
             rc,
             F::AllowPseudo,
             "Allow pseudo-instructions and extended forms",
-            "li, la, move and blt expand into real instructions. Turn this off to practise writing only real              MIPS instructions. Changing it reassembles the program.",
+            "li, la, move and blt expand into real instructions. Turn this off to practise writing only real \
+             MIPS instructions. Changing it reassembles the program.",
             if previewing {
                 ""
             } else {
-                "Pseudo-instructions like li, la, move and blt expand into real instructions. Turn this off to                  practise writing only real MIPS instructions. Changing it reassembles the program."
+                "Pseudo-instructions like li, la, move and blt expand into real instructions. Turn this off to \
+                 practise writing only real MIPS instructions. Changing it reassembles the program."
             },
             Some(s.allow_pseudo),
             |_| {},

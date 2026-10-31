@@ -6,7 +6,9 @@
 //! * `assembler.png`: `WinSettingsAssembler.png` (pointer on the pseudo row).
 //! * `editor.png`: `WinSettingsEditor.png`; `display.png`: `WinSettingsDisplay.png`.
 //! * `machine_960.png`, `display_960.png`: the same window at 960 × 600.
-//! * `focus_history.png`: opened at Step-back history from a code banner.
+//! * `focus_history.png`: opened at Step-back history from a code banner;
+//!   `focus_history_flash.png`: the same with the row's flash held on.
+//! * `focus_key_queue_960.png`: opened at the key-queue row at 960 × 600.
 //!
 //! Run with `cargo test -p mips-gui --lib -- --ignored shots_settings_ --test-threads=1`.
 
@@ -113,4 +115,7 @@ fn shots_settings_narrow_and_focus() {
     let mut shot = run_paused(1440.0, 900.0, ThemeChoice::Light, &[]);
     shot.app(|app| app.actions.push(Action::OpenSettingsAt(SettingsFocus::StepBackHistory))).frames(3);
     shot.save(dir.join("focus_history.png"));
+    // The shot settles after the 1.5 s flash; hold it at full strength to show it.
+    shot.app(|app| app.shell.windows.settings_ui.flash_until = f64::INFINITY);
+    shot.save(dir.join("focus_history_flash.png"));
 }
