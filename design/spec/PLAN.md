@@ -2894,6 +2894,17 @@ here with the final state.
 | R70 | **INTEGRATION**: fill `LoadedState::last_reassemble_reason` from `apply_settings_changes`; the Run stage focuses Pipeline on `Action::ShowInPipeline`; check the Settings Restore-defaults Undo toast against the modal layer (R43). The final real-app check covers WORKBENCH's list: drag a gap and restart, Reset layout at 1280, narrow to 1024 while a read waits, close a popped-out window. |
 | R71 | **DOCS / owners**: R17 leftovers — `run_controls.rs` `BACK_HISTORY_OFF_NOTE` ("about 0.7 KB") is fixed by POLISH-SHELL; `wb/gallery.rs`'s board string by POLISH-KIT. |
 
+### 9.8 Orchestrator rulings after wave 8
+
+| # | Ruling |
+|---|---|
+| R72 | **Contract addition (C5, additive):** `wb::window::ModalSpec` gains `order: egui::Order` (default: the modal order above toasts, `Order::Tooltip`), `close_button: bool` (default true) and `auto_height: bool` (default false). **INTEGRATION** (wave 9) may edit `wb/window.rs` for this and moves the Export sheet, the Reference window and Settings above the toast layer, completing R43. POLISH-KIT may later move the syscall shell, Welcome, Shortcuts and About back onto the kit modal (optional). |
+| R73 | **POLISH-KIT**: Secondary footer buttons use weight 600 (WN §8); footer buttons are 34 px tall as on the boards; `ToolSpec` can resize in one direction only (Breakpoints resizes vertically). |
+| R74 | **POLISH-SHELL**: Phosphor scanlines draw above every layer, Tooltip-order modals included. Also: Statistics widens with `text_w` so its footer caption fits; the Phosphor cycle-bar issue and flushed colours are told apart. |
+| R75 | **INTEGRATION**: `restore_session` pushes `restored_draft_notice` / `reopen_failed_notice` (and removes the path from Recent on NotFound). Restore cards are held while Welcome is open; their 10 s lifetime starts when Welcome closes (SS §9.5). The legacy `WelcomeChoice` variants are removed from `app/windows.rs`; Licenses opens About through `windows.show_about`. |
+| R76 | **INTEGRATION**: `app/export.rs` uses `range_dialog::preview_file_name` for the suggested save name; `replace_document` loads the new file's disabled breakpoints at once (not at the next `sync_breakpoint_lines`). |
+| R77 | **POLISH-KIT**, besides R40/R49/R60/R66: prune the stale `KNOWN_ELSEWHERE` "reference" code-on-field entries in `theme_audit`. |
+
 ---
 
 ## 10. Review resolution (PLAN-critique.md → revision 2)
