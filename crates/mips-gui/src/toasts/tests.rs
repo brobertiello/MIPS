@@ -359,7 +359,7 @@ fn shots_notify_restore() {
 
 /// The real flows (acceptance): an automatic assembly failure in Write gives
 /// one sticky Error card with Open Messages (its plain note folded in, R29);
-/// opening an example and Reset in Run stack above it, at most three.
+/// opening an example dismisses it (R44) and the Run cards stack, at most three.
 #[test]
 #[ignore = "renders with wgpu; run with `cargo test -p mips-gui --lib -- --ignored shots_notify_ --test-threads=1`"]
 fn shots_notify_flow() {
@@ -386,7 +386,7 @@ fn shots_notify_flow() {
     shot.app(|app| {
         let cards = app.shell.notifier.toasts();
         assert!(cards.len() <= MAX_CARDS);
-        assert_eq!(cards[0].kind, NoticeKind::Error, "the error stays until dismissed");
+        assert!(cards.iter().all(|c| c.kind != NoticeKind::Error), "another document dismisses the error (R44)");
         assert_eq!(cards.last().map(|c| c.title.as_str()), Some("Reset"));
     });
     save(&mut shot, "flow_reset");
