@@ -18,7 +18,7 @@ const BOARD: &str = "# fact.asm
         .data
 s_title: .asciiz \"Recursive factorial\\n\"
 s_bang:  .asciiz \"! = \"
-s_limit: .asciiz \"13! does not fit in 32 bits (it is 6227020800), so we stop at 12.\\n\"
+s_limit: .asciiz \"13! does not fit in 32 bits (=6227020800), so we stop at 12.\\n\"
 results: .word 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 pi:      .float 3.1415927
 buffer:  .space 64
