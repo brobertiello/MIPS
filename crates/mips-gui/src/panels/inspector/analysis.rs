@@ -470,6 +470,110 @@ pub fn field_color_indices(spans: &[FieldSpan]) -> Vec<usize> {
         .collect()
 }
 
+/// The operation of `instr` as the Inspector card's effect box writes it
+/// (RC §7.4): `docs::render_operation_with` with `←` for assignments and
+/// `memory[…]` for the sized memory cells (`$a0 ← memory[$sp + 0]`).
+pub fn effect_template(instr: &Instr, pc: u32, reg_names: bool) -> String {
+    let rendered = mips_core::docs::render_operation_with(instr, pc, reg_names);
+    let mut out = rendered.replace(" = ", " ← ");
+    for cell in ["MEM64[", "MEM32[", "MEM16[", "MEM8[", "MEM["] {
+        out = out.replace(cell, "memory[");
+    }
+    out
+}
+
+/// A value in the effect box: decimal when small, else hex.
+pub fn effect_value(v: u32) -> String {
+    if (v as i32).unsigned_abs() >= 65_536 { hex32(v) } else { (v as i32).to_string() }
+}
+
+/// Whether some instruction uses the 6-bit primary `opcode`.
+pub fn opcode_used(opcode: u32) -> bool {
+    use mips_core::isa::{Fields, OPS, encode};
+    OPS.iter().any(|info| encode(info.op, &Fields::default()) >> 26 == opcode & 63)
+}
+
+/// Why `word` is not an instruction, after the bold `Not a MIPS32
+/// instruction.` lead (RC §7.4): an unused opcode, or a used one whose
+/// function or format field names nothing.
+pub fn ri_explanation(word: u32) -> String {
+    let opcode = word >> 26;
+    if opcode_used(opcode) {
+        format!(
+            "Opcode {opcode:06b} is used, but no instruction has the rest of these fields (function code \
+             {:06b}), so running it raises a Reserved Instruction exception (RI, ExcCode 10).",
+            word & 63
+        )
+    } else {
+        format!(
+            "Opcode {opcode:06b} is unused, so running it raises a Reserved Instruction exception (RI, ExcCode 10)."
+        )
+    }
+}
+
+/// The name of a control byte (`NUL`, `LF`, `DEL`), or the byte as a
+/// Latin-1 character; C1 controls (0x80–0x9f) as hex.
+pub fn byte_name(b: u8) -> String {
+    const NAMES: [&str; 33] = [
+        "NUL", "SOH", "STX", "ETX", "EOT", "ENQ", "ACK", "BEL", "BS", "HT", "LF", "VT", "FF", "CR", "SO", "SI", "DLE",
+        "DC1", "DC2", "DC3", "DC4", "NAK", "SYN", "ETB", "CAN", "EM", "SUB", "ESC", "FS", "GS", "RS", "US", "SP",
+    ];
+    match b {
+        0..=0x20 => NAMES[b as usize].to_string(),
+        0x7f => "DEL".to_string(),
+        0x80..=0x9f => format!("0x{b:02x}"),
+        _ => char::from(b).to_string(),
+    }
+}
+
+/// A signed number with thousands separators (`-67,108,864`).
+pub fn group_signed(v: i64) -> String {
+    let digits = crate::run_loop::group_thousands(v.unsigned_abs());
+    if v < 0 { format!("-{digits}") } else { digits }
+}
+
+/// The interpretation grid of a word that is not an instruction (RC §7.4):
+/// `signed int`, `unsigned`, `float` and `ASCII` (most significant byte
+/// first, control bytes by name).
+pub fn interpretations(word: u32) -> [(&'static str, String); 4] {
+    let ascii: Vec<String> = word.to_be_bytes().iter().map(|&b| byte_name(b)).collect();
+    [
+        ("signed int", group_signed(i64::from(word as i32))),
+        ("unsigned", crate::run_loop::group_thousands(u64::from(word))),
+        ("float", float_text(f32::from_bits(word))),
+        ("ASCII", ascii.join(" ")),
+    ]
+}
+
+/// Bits of a field for the card: grouped by four from the right when wider
+/// than 8 bits (`0000 0000 0000 0100`, `00 0001 0000 …`).
+pub fn grouped_bits(bits: &str) -> String {
+    if bits.len() <= 8 {
+        return bits.to_string();
+    }
+    let lead = bits.len() % 4;
+    let mut out = String::with_capacity(bits.len() + bits.len() / 4);
+    for (i, c) in bits.chars().enumerate() {
+        if i > 0 && (i + 4 - lead).is_multiple_of(4) {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The name line of a field box: `op lw`, `rs $sp`, `offset 0`, `target ·
+/// 0x00400040 >> 2 (low 28 bits)`. The `imm` of a load or store is its
+/// `offset`.
+pub fn field_name_line(span: &FieldSpan, op: Op) -> String {
+    let name = if span.name == "imm" && (op.is_load() || op.is_store()) { "offset" } else { span.name };
+    match span.meaning.as_str() {
+        "" => name.to_string(),
+        m if m.contains(' ') => format!("{name} · {m}"),
+        m => format!("{name} {m}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -774,6 +878,45 @@ mod tests {
                 assert!(!colors[i + 1..].contains(c), "{}: colour {c} reused", info.mnemonic);
             }
         }
+    }
+
+    #[test]
+    fn card_helpers() {
+        let lw = ins(Op::Lw, Fields { rt: 4, rs: SP as u32, ..Default::default() });
+        assert_eq!(effect_template(&lw, 0x0040_0068, true), "$a0 ← memory[$sp + 0]");
+        let slti = ins(Op::Slti, Fields { rt: 8, rs: 4, imm: 2, ..Default::default() });
+        assert_eq!(effect_template(&slti, 0, true), "$t0 ← ($a0 < 2) ? 1 : 0");
+        assert_eq!(effect_value(2), "2");
+        assert_eq!(effect_value(0x7fff_eff4), "0x7fffeff4");
+        assert_eq!(grouped_bits("100011"), "100011");
+        assert_eq!(grouped_bits("0000000000000000"), "0000 0000 0000 0000");
+        assert_eq!(grouped_bits("00000100000000000000010000"), "00 0001 0000 0000 0000 0001 0000");
+        let spans = field_layout(&lw);
+        let lines: Vec<String> = spans.iter().map(|s| field_name_line(s, Op::Lw)).collect();
+        assert_eq!(lines, vec!["op lw", "rs $sp", "rt $a0", "offset 0"]);
+        let jal = ins(Op::Jal, Fields { target: 0x0040_0040 >> 2, ..Default::default() });
+        let spans = field_layout(&jal);
+        assert_eq!(field_name_line(&spans[1], Op::Jal), "target · 0x00400040 >> 2 (low 28 bits)");
+    }
+
+    #[test]
+    fn invalid_words_are_explained() {
+        assert!(!opcode_used(0b111111));
+        assert!(opcode_used(0b100011));
+        assert_eq!(
+            ri_explanation(0xfc00_0000),
+            "Opcode 111111 is unused, so running it raises a Reserved Instruction exception (RI, ExcCode 10)."
+        );
+        assert!(ri_explanation(0x0000_003f).starts_with("Opcode 000000 is used"));
+        let grid = interpretations(0xfc00_0000);
+        assert_eq!(grid[0], ("signed int", "-67,108,864".to_string()));
+        assert_eq!(grid[1], ("unsigned", "4,227,858,432".to_string()));
+        assert_eq!(grid[2], ("float", "-2.658456e36".to_string()));
+        assert_eq!(grid[3], ("ASCII", "ü NUL NUL NUL".to_string()));
+        assert_eq!(byte_name(10), "LF");
+        assert_eq!(byte_name(0x7f), "DEL");
+        assert_eq!(byte_name(b'A'), "A");
+        assert_eq!(group_signed(-1234), "-1,234");
     }
 
     #[test]
