@@ -63,10 +63,11 @@ fn contract_windows_tabs_and_stages_render() {
     assert!(h.app.shell.windows.reference_window.open);
     assert!(h.app.shell.windows.settings_ui.open);
     assert_eq!(h.app.shell.windows.settings_ui.page, Some(crate::settings::SettingsPage::Display));
-    // A sheet without a format closes again (the stub has nothing to export).
+    // The export sheet stays open until Cancel or Save (EXPORT, wave 8).
     h.app.actions.push(Action::OpenExportSheet(None));
     h.frames(2);
-    assert!(!h.app.shell.windows.export_sheet.open);
+    assert!(h.app.shell.windows.export_sheet.open);
+    h.app.shell.windows.export_sheet.close();
     for &tab in &Tab::ALL[12..] {
         h.app.actions.push(Action::SwitchStage(tab.stage()));
         h.app.actions.push(Action::Focus(tab));

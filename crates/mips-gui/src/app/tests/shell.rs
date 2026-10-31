@@ -809,7 +809,7 @@ fn shell_strings_have_their_glyphs() {
     let mut plain: Vec<&str> = vec!["hello.asm •", "Open…", "Save As…", "All settings…", "Write · Assemble · Run"];
     plain.extend(crate::menus::THEME_ROWS.iter().map(|r| r.1));
     plain.extend(EditorCommand::ALL.iter().map(|c| c.label()));
-    plain.extend(crate::shortcuts::HELP.iter().flat_map(|s| s.rows.iter().map(|r| r.1)));
+    plain.extend(crate::shortcuts::HELP.iter().flat_map(|s| s.rows.iter().map(|r| r.hover)));
     for t in plain {
         assert!(text::missing_glyphs(&ctx, &family, t).is_empty(), "{t}");
     }
