@@ -51,6 +51,20 @@ fn exports_never_reassemble_or_reset_a_paused_run() {
     assert!(h.app.log.entries.iter().any(|e| e.text == "marker"), "the log was not cleared");
     let warning = h.app.log.entries.last().unwrap();
     assert!(warning.text.contains("the export uses the loaded (previously assembled) program"), "{}", warning.text);
+    // The export sheet previews every export without reassembling, resetting or logging.
+    let entries = h.app.log.entries.len();
+    for kind in [ExportKind::Listing, ExportKind::TextHex, ExportKind::TextRaw, ExportKind::DataDump] {
+        h.app.shell.commands.push(Command::Export(kind));
+        h.frames(3);
+        let sheet = &h.app.shell.windows.export_sheet;
+        assert!(sheet.open && sheet.kind == Some(kind), "{kind:?} opens the sheet first");
+        assert!(sheet.rects.chip.is_some(), "{kind:?}: the stale banner");
+        let after = (h.app.machine.stats.instructions, h.app.machine.cpu.pc, h.app.machine.history.len());
+        assert_eq!(after, before, "{kind:?}: the preview kept the paused run");
+        h.app.shell.windows.export_sheet.close();
+    }
+    assert!(h.app.doc.needs_assemble(), "the preview did not reassemble");
+    assert_eq!(h.app.log.entries.len(), entries, "the preview logs nothing");
     // With nothing loaded, the program-only exports assemble a copy without loading it.
     let mut h = Harness::with_source(PROGRAM);
     h.app.log.push(LogKind::Info, "marker");
@@ -114,6 +128,39 @@ fn registers_and_memory_ranges_are_exported() {
     h.app.export_as(&ctx, &frame, ExportKind::MemoryRange, None);
     assert!(h.app.shell.windows.range_dialog.open);
     assert!(!h.app.shell.windows.range_dialog.start.is_empty());
+    // File ▸ Export opens the preview sheet first, on the chosen export; its
+    // preview is the start of the file that is saved.
+    h.app.shell.windows.range_dialog.open = false;
+    h.app.shell.commands.push(Command::Export(ExportKind::Registers));
+    h.frames(3);
+    let sheet = &h.app.shell.windows.export_sheet;
+    assert!(sheet.open && sheet.kind == Some(ExportKind::Registers));
+    assert!(h.app.modal_open(), "the sheet is modal (D61)");
+    let shown = sheet.rects.shown.clone();
+    assert!(shown.len() > 3, "{shown:?}");
+    assert_eq!(shown, regs.lines().take(shown.len()).collect::<Vec<_>>());
+    let name = ExportKind::Registers.default_file_name(&crate::files::stem(&h.app.display_name()));
+    assert_eq!(sheet.rects.header.0, name, "{:?}", sheet.rects.header);
+    // Saving writes the very bytes export_data makes, with the note and the Messages entry.
+    let dir = std::env::temp_dir().join(format!("mips-gui-export-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = super::export::ExportTarget::for_kind(ExportKind::Registers, "regs".into());
+    let data = h.app.export_data(&ctx, ExportKind::Registers).unwrap();
+    h.app.write_export(&ctx, dir.join("regs"), &target, data);
+    assert_eq!(std::fs::read_to_string(dir.join("regs.txt")).unwrap(), regs, "the extension is appended");
+    let entry = h.app.log.entries.last().unwrap();
+    assert_eq!(entry.kind, LogKind::Success);
+    assert!(entry.text.starts_with("Exported Registers (as it is now) to "), "{}", entry.text);
+    assert!(h.status_note().is_some_and(|n| n.text.contains("Exported regs.txt")));
+    std::fs::remove_dir_all(&dir).ok();
+    // The sheet's Choose range… opens the range window; Assemble assembles; Cancel does nothing.
+    use crate::export_sheet::ExportSheetEvent;
+    h.app.shell.windows.export_sheet.close();
+    h.app.handle_export_event(&ctx, &frame, ExportSheetEvent::ChooseRange);
+    assert!(h.app.shell.windows.range_dialog.open);
+    h.app.handle_export_event(&ctx, &frame, ExportSheetEvent::Cancel);
+    h.app.handle_export_event(&ctx, &frame, ExportSheetEvent::Assemble);
+    assert_eq!(h.app.actions.last(), Some(&Action::Assemble));
 }
 
 #[derive(Debug)]

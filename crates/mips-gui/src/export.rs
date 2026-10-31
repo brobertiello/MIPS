@@ -8,13 +8,14 @@
 //! [`MachineView`] of the current machine state, and writes the result to disk.
 
 use crate::format::{double_text, float_text, printable};
-use mips_core::CpuState;
+use crate::run_loop::group_thousands;
 use mips_core::cpu::{cause, status};
 use mips_core::exceptions::ExceptionCause;
 use mips_core::isa::registers::{CP0_BADVADDR, CP0_CAUSE, CP0_EPC, CP0_STATUS, gpr_name};
 use mips_core::isa::{DisasmOptions, decode, disassemble};
-use mips_core::layout::{HEAP_BASE, Segment};
+use mips_core::layout::{HEAP_BASE, SP_INIT, Segment};
 use mips_core::program::{DataItem, DataKind, Program, SourceLoc, TextEntry};
+use mips_core::{CpuState, Machine};
 use std::fmt::Write as _;
 
 /// Largest address span a single export will cover (guards against programs
@@ -155,6 +156,38 @@ impl ExportKind {
     pub fn uses_machine_state(self) -> bool {
         matches!(self, ExportKind::DataDump | ExportKind::MemoryRange | ExportKind::Registers)
     }
+
+    /// The export sheet's list label: the menu label without its "…", except
+    /// "Memory range…", which still opens a window (WN §14.2).
+    pub fn sheet_label(self) -> &'static str {
+        match self {
+            ExportKind::MemoryRange => self.menu_label(),
+            _ => self.menu_label().trim_end_matches('…'),
+        }
+    }
+
+    /// The export sheet's description under the label (WN §14.2, verbatim);
+    /// [`ExportKind::tooltip`] stays the longer hover text.
+    pub fn short_description(self) -> &'static str {
+        match self {
+            ExportKind::TextHex => "One 32-bit word per line in hexadecimal (e.g. 3c011001); gaps filled with zeros.",
+            ExportKind::TextBinary => "One word per line, written as 32 binary digits.",
+            ExportKind::TextRaw => "4 bytes per instruction, little-endian, exactly as it sits in memory.",
+            ExportKind::DataDump => {
+                ".data, .extern, .kdata (.space included), heap and stack in use — current contents."
+            }
+            ExportKind::MemoryRange => "Any part of memory as it is now: addresses, labels or registers such as $sp.",
+            ExportKind::Registers => "Integer, HI/LO/PC, floating point and CP0 — in hexadecimal and decimal.",
+            ExportKind::Listing => "Address, machine code, basic instruction and source line per word, then the data.",
+        }
+    }
+
+    /// Whether the export is a binary file (shown as bytes in the preview;
+    /// the sheet tells from the data itself, so only tests ask).
+    #[cfg(test)]
+    pub fn is_binary(self) -> bool {
+        self == ExportKind::TextRaw
+    }
 }
 
 /// The produced file contents.
@@ -185,6 +218,62 @@ impl ExportData {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// The first `n` lines of a text export, without their line ends (none
+    /// for raw bytes: see [`byte_rows`]).
+    pub fn first_lines(&self, n: usize) -> Vec<&str> {
+        match self {
+            ExportData::Text(s) => s.lines().take(n).collect(),
+            ExportData::Bytes(_) => Vec::new(),
+        }
+    }
+
+    /// How many lines a text export has, counting at most `cap`: `Some((n,
+    /// false))` exactly, `Some((cap, true))` when there are more; `None` for
+    /// raw bytes (a binary file has no lines).
+    pub fn line_count(&self, cap: usize) -> Option<(usize, bool)> {
+        let ExportData::Text(s) = self else { return None };
+        let mut count = 0;
+        for _ in s.lines() {
+            if count == cap {
+                return Some((cap, true));
+            }
+            count += 1;
+        }
+        Some((count, false))
+    }
+}
+
+/// The size of a file for people: "{n} bytes" below 1 KB, else "about {x.y}
+/// KB" (and "about {x.y} MB" from 1 MB on).
+pub fn describe_size(bytes: usize) -> String {
+    const KB: f64 = 1024.0;
+    match bytes {
+        1 => "1 byte".to_string(),
+        n if n < 1024 => format!("{} bytes", group_thousands(n as u64)),
+        n if n < 1024 * 1024 => format!("about {:.1} KB", n as f64 / KB),
+        n => format!("about {:.1} MB", n as f64 / (KB * KB)),
+    }
+}
+
+/// The first `rows` rows of 16 bytes of a binary file for the preview:
+/// "{offset hex4}:  {16 bytes}", the bytes in two groups of eight.
+pub fn byte_rows(bytes: &[u8], rows: usize) -> Vec<String> {
+    bytes
+        .chunks(16)
+        .take(rows)
+        .enumerate()
+        .map(|(row, chunk)| {
+            let mut line = format!("{:04x}: ", row * 16);
+            for (i, b) in chunk.iter().enumerate() {
+                if i == 8 {
+                    line.push(' ');
+                }
+                let _ = write!(line, " {b:02x}");
+            }
+            line
+        })
+        .collect()
 }
 
 /// Options for disassembly in listings.
@@ -240,6 +329,28 @@ pub fn export(
         ExportKind::Registers => Ok(ExportData::Text(registers_text(main_file_name(program), view))),
         ExportKind::Listing => Ok(ExportData::Text(listing(program, opts))),
     }
+}
+
+/// Produce the export `kind` of `program` from `machine` as it is now: the
+/// one path both the export sheet's preview and the saved file go through,
+/// so what the sheet shows is what is written.
+pub fn export_machine(
+    kind: ExportKind,
+    program: &Program,
+    machine: &Machine,
+    opts: ListingOptions,
+) -> Result<ExportData, String> {
+    let read = |addr: u32| machine.mem.peek_u8(addr);
+    // Program arguments may sit in the page above the initial stack pointer.
+    let stack_top = if machine.mem.is_mapped(SP_INIT + 4) { 0x8000_0000 } else { SP_INIT + 4 };
+    let view = MachineView {
+        read: &read,
+        cpu: &machine.cpu,
+        heap_end: machine.sys.heap_ptr,
+        stack_top,
+        executed: machine.stats.instructions,
+    };
+    export(kind, program, &view, opts)
 }
 
 /// The user `.text` words as a contiguous memory image: start address and
@@ -1007,6 +1118,50 @@ mod tests {
         assert_eq!(declaration_text(&item(DataKind::Byte, 3)), ".byte x 3, 3 bytes");
         assert_eq!(declaration_text(&item(DataKind::Asciiz, 1)), ".asciiz, 1 byte");
         assert_eq!(declaration_text(&item(DataKind::Space, 40)), ".space, 40 bytes");
+    }
+
+    #[test]
+    fn sheet_labels_and_descriptions() {
+        assert_eq!(ExportKind::TextHex.sheet_label(), "Text segment as hex words");
+        assert_eq!(ExportKind::Listing.sheet_label(), "Listing (address, code, source)");
+        assert_eq!(ExportKind::MemoryRange.sheet_label(), "Memory range…", "it still opens a window");
+        assert_eq!(ExportKind::TextBinary.short_description(), "One word per line, written as 32 binary digits.");
+        for k in ExportKind::ALL {
+            assert!(!k.sheet_label().ends_with('…') || k == ExportKind::MemoryRange, "{k:?}");
+            assert!(k.short_description().ends_with('.'), "{k:?}");
+            assert_ne!(k.short_description(), k.tooltip(), "{k:?}: the tooltip stays the long text");
+        }
+        assert!(ExportKind::TextRaw.is_binary() && !ExportKind::TextHex.is_binary());
+    }
+
+    #[test]
+    fn preview_helpers_count_and_cut() {
+        let text = ExportData::Text(String::from("one\ntwo\nthree\n"));
+        assert_eq!(text.first_lines(2), vec!["one", "two"]);
+        assert_eq!(text.first_lines(9), vec!["one", "two", "three"]);
+        assert_eq!(text.line_count(100), Some((3, false)));
+        assert_eq!(text.line_count(3), Some((3, false)), "exactly the cap");
+        assert_eq!(text.line_count(2), Some((2, true)), "more than the cap");
+        assert_eq!(ExportData::Text("no newline".into()).line_count(10), Some((1, false)));
+        assert_eq!(ExportData::Text(String::new()).line_count(10), Some((0, false)));
+        let bytes = ExportData::Bytes((0u8..40).collect());
+        assert_eq!(bytes.line_count(10), None, "a binary file has no lines");
+        assert!(bytes.first_lines(3).is_empty());
+        assert_eq!(
+            byte_rows(&(0u8..40).collect::<Vec<_>>(), 8),
+            vec![
+                "0000:  00 01 02 03 04 05 06 07  08 09 0a 0b 0c 0d 0e 0f",
+                "0010:  10 11 12 13 14 15 16 17  18 19 1a 1b 1c 1d 1e 1f",
+                "0020:  20 21 22 23 24 25 26 27",
+            ]
+        );
+        assert_eq!(byte_rows(&[0xff; 64], 2).len(), 2, "at most `rows` rows");
+        assert_eq!(describe_size(0), "0 bytes");
+        assert_eq!(describe_size(1), "1 byte");
+        assert_eq!(describe_size(1023), "1,023 bytes");
+        assert_eq!(describe_size(1024), "about 1.0 KB");
+        assert_eq!(describe_size(2_662), "about 2.6 KB");
+        assert_eq!(describe_size(5 * 1024 * 1024 + 512 * 1024), "about 5.5 MB");
     }
 
     #[test]
