@@ -2905,6 +2905,19 @@ here with the final state.
 | R76 | **INTEGRATION**: `app/export.rs` uses `range_dialog::preview_file_name` for the suggested save name; `replace_document` loads the new file's disabled breakpoints at once (not at the next `sync_breakpoint_lines`). |
 | R77 | **POLISH-KIT**, besides R40/R49/R60/R66: prune the stale `KNOWN_ELSEWHERE` "reference" code-on-field entries in `theme_audit`. |
 
+### 9.9 Orchestrator rulings after wave 9
+
+| # | Ruling |
+|---|---|
+| R78 | **Layer orders** (INTEGRATION deviation, accepted; WN §4.2 amended): the toast layer is `toasts::LAYER_ORDER = Order::Middle`, kept on top of Middle each frame; modals use `wb::window::MODAL_ORDER = Order::Tooltip`, except Settings, which stays at `Order::Foreground` so its dropdown popups draw above it. |
+| R79 | **Restore cards under Welcome** (accepted): cards are held, not hidden, while a modal or the Reference window is open; their timers pause (`Notifier::hold_timers`) and they stay under the scrim. The WinWelcome board's undimmed cards are not followed. |
+| R80 | **Stuck-handler diagnostic** (accepted): logged once the run stops (pause or halt), so the repeated exception stays one counted entry. |
+| R81 | **Contract changes made by INTEGRATION** (recorded). Added: `ModalSpec.{order, close_button, auto_height}`, `MODAL_ORDER`; `GoalInfo.call_depth`; `Notifier::hold_timers`; `toasts::LAYER_ORDER`; `persist::Session.draft_at` (serde default); `MipsApp::notify` returns the notice id; `app::run::{STUCK_LABEL, stuck_diagnostic}`; `app::files::DROP_HINT`; `panels::testing::scenarios::{Scenario::ALL/stage/size/mode/name, ScenarioApp, scenario_app}`. Removed: `status_bar::{show_legacy, StatusBarInfo, transitional_line, status_chip}`, `StatusKind::{label, color}`, `NoteKind::color`, `PcInstruction::tooltip`, `toolbar::toolbar`, `dialogs::DIALOG_WIDTH`, `app::greyed_stages`. `toolbar::icons`, `Document::{live_checker, set_live_checker}` are `#[cfg(test)]`. |
+| R82 | **POLISH-SHELL** finishes R75: `dialogs::help::shortcuts_window` reports a Licenses click (e.g. returns `Option<ShortcutsEvent>`), and POLISH-SHELL may edit `app/windows.rs` to open About through `windows.show_about` (no second About modal via a temp flag). |
+| R83 | **SWEEP** (wave 11) may edit any owner's files and tests to remove unused contract items: `Command::ToggleTab`; `ShellWindow::{Breakpoints, Statistics}`; `SettingToggle::{Pseudo, StartAtMain, AutoAssemble, SelfModifying, RegNames, HighlightChanges}`; `WindowCtx.{commands, anchors}`; `StageInputs.unsaved_edits`; `HeaderAnchors.{gear, help}`; `HeaderLayout.{parts, fit, tight}` (test-only readers); `Ttl::Sticky`; legacy `WelcomeChoice::{GettingStarted, OpenExample, Reference}`; plus R53, R62, R68. |
+| R84 | **DOCS** (wave 11) may edit `crates/mips-core/src/docs/topics/*.rs` texts: `system.rs` (~line 347) still names the toolbar Delay slots checkbox and "Settings > Delay slots"; the path is now Settings > Machine > Branch delay slots (or RUN > Branch delay slots in the app menu). |
+| R85 | **POLISH-RUN**: recheck the Step Over crumb (now from `GoalInfo.call_depth`, R41) on the WbRunStepOver board with a recursive call. |
+
 ---
 
 ## 10. Review resolution (PLAN-critique.md → revision 2)
