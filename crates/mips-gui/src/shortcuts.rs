@@ -130,57 +130,112 @@ pub fn text(ctx: &Context, shortcut: &KeyboardShortcut) -> String {
     shortcut.format(&ModifierNames { is_short: true, ..ModifierNames::NAMES }, false)
 }
 
-/// Group of rows in the shortcuts help window.
-pub struct HelpSection {
-    pub title: &'static str,
-    pub rows: &'static [(KeyboardShortcut, &'static str)],
+/// F1: help for the word under the editor's caret, as Help ▸ Keyboard
+/// shortcuts lists it (the editor handles it in Write; see [`REFERENCE`]).
+pub const HELP_WORD: KeyboardShortcut = REFERENCE;
+
+/// One row of Help ▸ Keyboard shortcuts (WN §12): the keys (two keys that
+/// share their modifiers show as one chip, "Ctrl+Z / Y"; none = done from a
+/// menu), the short label and the longer explanation shown on hover.
+#[derive(Clone, Copy, Debug)]
+pub struct HelpRow {
+    pub keys: &'static [KeyboardShortcut],
+    pub label: &'static str,
+    pub hover: &'static str,
 }
 
-/// Everything listed in Help ▸ Keyboard shortcuts.
+const fn row(keys: &'static [KeyboardShortcut], label: &'static str, hover: &'static str) -> HelpRow {
+    HelpRow { keys, label, hover }
+}
+
+/// A titled group of rows in the shortcuts window.
+pub struct HelpSection {
+    pub title: &'static str,
+    pub rows: &'static [HelpRow],
+}
+
+/// Everything listed in Help ▸ Keyboard shortcuts, in the window's order:
+/// RUN, FILE & EDIT, HELP (the third column) and STAGES (below HELP).
 pub const HELP: [HelpSection; 4] = [
     HelpSection {
-        title: "Running programs",
+        title: "RUN",
         rows: &[
-            (ASSEMBLE, "Assemble the program in the editor"),
-            (RUN, "Run, or continue after a pause or breakpoint"),
-            (PAUSE, "Pause a running program"),
-            (STEP, "Execute one instruction"),
-            (STEP_OVER, "Step over: execute one instruction, running a call (jal, jalr, bal) to its return"),
-            (STEP_OUT, "Step out: run until the current function returns to its caller"),
-            (STEP_BACK, "Undo the last instruction (step back)"),
-            (
-                TOGGLE_BREAKPOINT,
-                "Toggle a breakpoint on the editor's cursor line, the selected Text Segment row or the current \
-                 instruction",
+            row(&[ASSEMBLE], "Assemble", "Assemble the program in the editor"),
+            row(
+                &[RUN],
+                "Continue",
+                "Run, or continue after a pause or breakpoint (when the program has ended: run it again)",
             ),
-            (RESET, "Reset the program to its starting state"),
+            row(&[PAUSE], "Pause", "Pause a running program"),
+            row(&[STEP], "Step", "Execute one instruction"),
+            row(&[STEP_BACK], "Step back", "Undo the last instruction (step back)"),
+            row(
+                &[TOGGLE_BREAKPOINT],
+                "Toggle breakpoint",
+                "Toggle a breakpoint on the editor's cursor line, the selected Text Segment row or the current                  instruction",
+            ),
+            row(&[STEP_OVER], "Step over", "Execute one instruction, running a call (jal, jalr, bal) to its return"),
+            row(&[STEP_OUT], "Step out", "Run until the current function returns to its caller"),
+            row(&[RESET], "Reset", "Reset the program to its starting state"),
         ],
     },
     HelpSection {
-        title: "Stages",
+        title: "FILE & EDIT",
         rows: &[
-            (STAGE_WRITE, "Switch to Write (stage 1)"),
-            (STAGE_ASSEMBLE, "Switch to Assemble (stage 2)"),
-            (STAGE_RUN, "Switch to Run (stage 3)"),
+            row(&[NEW], "New", "New file"),
+            row(&[OPEN], "Open", "Open a file"),
+            row(&[SAVE], "Save", "Save"),
+            row(&[SAVE_AS], "Save as", "Save under a new name"),
+            row(&[UNDO, REDO], "Undo / Redo", "Undo or redo an edit in the editor"),
+            row(&[FIND], "Find", "Find in the editor"),
+            row(&[REPLACE], "Replace", "Find and replace in the editor"),
+            row(&[GOTO_LINE], "Go to line", "Go to a line of the editor"),
+            row(&[TOGGLE_COMMENT], "Comment line", "Comment / uncomment the selected lines"),
         ],
     },
     HelpSection {
-        title: "Files",
-        rows: &[(NEW, "New file"), (OPEN, "Open a file"), (SAVE, "Save"), (SAVE_AS, "Save under a new name")],
+        title: "HELP",
+        rows: &[
+            row(
+                &[HELP_WORD],
+                "Help for the word under the cursor",
+                "Reference for the word at the cursor (in Assemble and Run: the Reference window)",
+            ),
+            row(&[], "Text size: View ▸ Larger / Smaller", "Change the text size from the app menu (View)"),
+        ],
     },
     HelpSection {
-        title: "Editing (in the editor)",
+        title: "STAGES",
         rows: &[
-            (UNDO, "Undo"),
-            (REDO, "Redo"),
-            (FIND, "Find"),
-            (REPLACE, "Find and replace"),
-            (GOTO_LINE, "Go to line"),
-            (TOGGLE_COMMENT, "Comment / uncomment the selected lines"),
-            (REFERENCE, "Reference for the word at the cursor (in Assemble and Run: the Reference window)"),
+            row(&[STAGE_WRITE], "Switch to Write (stage 1)", "Show the Write stage: the editor"),
+            row(&[STAGE_ASSEMBLE], "Switch to Assemble (stage 2)", "Show the Assemble stage: the listing"),
+            row(&[STAGE_RUN], "Switch to Run (stage 3)", "Show the Run stage: the code view, registers and machine"),
         ],
     },
 ];
+
+/// The chip text of a help row: one shortcut as [`text`] gives it; two that
+/// share their modifiers as "Ctrl+Z / Y" (the second without the shared
+/// prefix); others joined with " / "; none: empty.
+pub fn keys_text(ctx: &Context, keys: &[KeyboardShortcut]) -> String {
+    let Some((first, rest)) = keys.split_first() else {
+        return String::new();
+    };
+    let lead = text(ctx, first);
+    let mut out = lead.clone();
+    for sc in rest {
+        let t = text(ctx, sc);
+        let shared = if sc.modifiers == first.modifiers && sc.modifiers != Modifiers::NONE {
+            let same = lead.char_indices().zip(t.chars()).take_while(|((_, a), b)| a == b).last();
+            same.map_or(0, |((i, c), _)| i + c.len_utf8())
+        } else {
+            0
+        };
+        out.push_str(" / ");
+        out.push_str(&t[shared..]);
+    }
+    out
+}
 
 #[cfg(test)]
 mod tests {
@@ -232,12 +287,64 @@ mod tests {
 
     #[test]
     fn help_lists_every_shell_shortcut_once() {
-        let listed: Vec<KeyboardShortcut> = HELP.iter().flat_map(|s| s.rows.iter().map(|r| r.0)).collect();
+        let listed: Vec<KeyboardShortcut> =
+            HELP.iter().flat_map(|s| s.rows.iter().flat_map(|r| r.keys.iter().copied())).collect();
         for (_, sc) in SHELL {
             assert_eq!(listed.iter().filter(|&&l| l == sc).count(), 1, "{sc:?}");
         }
         let unique: HashSet<_> = listed.iter().collect();
         assert_eq!(unique.len(), listed.len(), "help rows must not repeat");
+        // The editor's keys and F1 are listed too.
+        for (sc, _) in EDITOR_KEYS {
+            assert!(listed.contains(&sc), "{sc:?}");
+        }
+        assert!(listed.contains(&UNDO) && listed.contains(&REDO) && listed.contains(&HELP_WORD));
+    }
+
+    /// The window's sections (WN §12): RUN, FILE & EDIT, HELP and STAGES, in
+    /// the boards' order and wording; every row explains itself on hover.
+    #[test]
+    fn help_sections_follow_the_board() {
+        let titles: Vec<&str> = HELP.iter().map(|s| s.title).collect();
+        assert_eq!(titles, ["RUN", "FILE & EDIT", "HELP", "STAGES"]);
+        let labels = |i: usize| HELP[i].rows.iter().map(|r| r.label).collect::<Vec<_>>();
+        assert_eq!(
+            labels(0),
+            [
+                "Assemble",
+                "Continue",
+                "Pause",
+                "Step",
+                "Step back",
+                "Toggle breakpoint",
+                "Step over",
+                "Step out",
+                "Reset"
+            ]
+        );
+        assert_eq!(
+            labels(1),
+            ["New", "Open", "Save", "Save as", "Undo / Redo", "Find", "Replace", "Go to line", "Comment line"]
+        );
+        assert_eq!(labels(2), ["Help for the word under the cursor", "Text size: View ▸ Larger / Smaller"]);
+        let keys = |i: usize| HELP[0].rows.iter().map(|r| r.keys[0]).nth(i);
+        assert_eq!(keys(0), Some(ASSEMBLE));
+        assert_eq!(keys(8), Some(RESET));
+        assert!(HELP[2].rows[1].keys.is_empty(), "text size is done from the menu");
+        for row in HELP.iter().flat_map(|s| s.rows) {
+            assert!(row.hover.len() > row.label.len() / 2 && !row.hover.is_empty(), "{}", row.label);
+        }
+        assert_eq!(HELP_WORD, KeyboardShortcut::new(Modifiers::NONE, Key::F1));
+    }
+
+    #[test]
+    fn combined_rows_share_their_modifiers() {
+        let ctx = Context::default();
+        assert_eq!(keys_text(&ctx, &[UNDO, REDO]), "Ctrl+Z / Y");
+        assert_eq!(keys_text(&ctx, &[SAVE_AS]), "Ctrl+Shift+S");
+        assert_eq!(keys_text(&ctx, &[STEP_OVER, STEP_OUT]), "F10 / F11", "no shared modifiers to drop");
+        assert_eq!(keys_text(&ctx, &[SAVE, SAVE_AS]), "Ctrl+S / Ctrl+Shift+S");
+        assert_eq!(keys_text(&ctx, &[]), "");
     }
 
     #[test]
@@ -253,8 +360,10 @@ mod tests {
         ];
         assert_eq!(consume(&mut input), vec![ShellKey::StageWrite, ShellKey::StageRun]);
         assert_eq!(input.events.len(), 3, "Ctrl+Shift+1, Ctrl+Alt+2 and a bare 2 are left alone");
-        let stages = HELP.iter().find(|s| s.title == "Stages").expect("a Stages section");
-        let rows: Vec<&str> = stages.rows.iter().map(|r| r.1).collect();
+        let stages = HELP.iter().find(|s| s.title == "STAGES").expect("a STAGES section");
+        let rows: Vec<&str> = stages.rows.iter().map(|r| r.label).collect();
+        let keys: Vec<KeyboardShortcut> = stages.rows.iter().flat_map(|r| r.keys.iter().copied()).collect();
+        assert_eq!(keys, [STAGE_WRITE, STAGE_ASSEMBLE, STAGE_RUN]);
         assert_eq!(rows, ["Switch to Write (stage 1)", "Switch to Assemble (stage 2)", "Switch to Run (stage 3)"]);
         assert_eq!(text(&Context::default(), &STAGE_ASSEMBLE), "Ctrl+2");
     }
