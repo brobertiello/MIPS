@@ -524,7 +524,8 @@ done:   lw   $ra, 4($sp)
         save(&mut shot, "narrow_1280", Some(Tab::Machine));
     }
 
-    /// The popped-out Machine window keeps 120 px boxes (R54).
+    /// The popped-out Machine window keeps 120 px boxes (R54); a popped-out
+    /// Pipeline in its wide layout.
     #[test]
     #[ignore = "renders with wgpu; run with `cargo test -p mips-gui --lib -- --ignored shots_polish_run_ --test-threads=1`"]
     fn shots_polish_run_popped_machine() {
@@ -535,6 +536,14 @@ done:   lw   $ra, 4($sp)
             app.workbench.pop_out(Tab::Machine, body);
         });
         save(&mut shot, "popped_machine_1024", None);
+        // The wide (side-by-side) Pipeline uses the same kit options row.
+        let mut shot = run_stage(ThemeChoice::Light, Some("factorial.asm"), None, 1440.0, 900.0);
+        steps(&mut shot, 52);
+        shot.app(|app| {
+            let body = app.shell.workspace;
+            app.workbench.pop_out(Tab::Pipeline, body);
+        });
+        save(&mut shot, "popped_pipeline_1440", None);
     }
 
     /// The optional Bitmap and Keyboard tabs with their kit controls.
