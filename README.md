@@ -146,9 +146,9 @@ bundled `factorial.asm` example; see `crates/mips-gui/src/docs_shots.rs`).
 | **Run** (paused) | [![Run, Light](docs/screenshots/run-light.png)](docs/screenshots/run-light.png) | [![Run, Dark](docs/screenshots/run-dark.png)](docs/screenshots/run-dark.png) | [![Run, Phosphor](docs/screenshots/run-phosphor.png)](docs/screenshots/run-phosphor.png) |
 
 - **Write**: the editor at `fact`, with the delay-slot lint underlined and the
-  Reference card in the side dock.
+  Reference tab of the side dock.
 - **Assemble**: after F3, the Listing and the Report, with a breakpoint on
-  the recursive `jal fact`.
+  the recursive `jal fact` and its row selected.
 - **Run**: paused at that breakpoint for the sixth time, three calls deep;
   every line shows what it did, and the history bar marks each breakpoint hit.
 

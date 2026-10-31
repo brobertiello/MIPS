@@ -267,7 +267,7 @@ When an instruction raises an exception (an `Exception` value, see
   MARS, see §3). CP0 is still updated as for a handled exception (this
   includes syscall errors; Cause ExcCode/BD, EPC, BadVAddr for address
   errors, Status.EXL; `ll_bit` cleared)
-  but the PC is not changed, as MARS does, so the Coprocessor 0 tab explains
+  but the PC is not changed, as MARS does, so the GUI's CP0 tab explains
   the crash. Step-back restores CP0 with the rest of the state.
 
 **Interrupts.** Before each step, Cause.IP7..2 (bits 10..15) and the
@@ -984,7 +984,7 @@ stage, group, title and whether it is primary or optional.
   another stage are dropped; missing non-optional tabs come back to their
   home leaf unless their group is hidden (View ▸ Console / Machine dock /
   Registers dock, `hidden_groups`) or the tab was hidden with
-  `Command::ToggleTab` (`hidden_tabs`). A tree that cannot be repaired is
+  `Workbench::toggle_tab` (`hidden_tabs`). A tree that cannot be repaired is
   reset to its default.
 * **Dock chrome** (`workbench/viewer.rs`, SS §4.3): 36 px tab bars for every
   dock, tabs sized to their text (`fill_tab_bar = false`), no close button

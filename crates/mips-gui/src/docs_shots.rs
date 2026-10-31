@@ -3,7 +3,7 @@
 //! hand into `docs/screenshots/`.
 //!
 //! `factorial.asm` in Write (the editor at `fact`), Assemble (after F3, with a
-//! breakpoint on the recursive `jal fact`) and Run (paused at that breakpoint
+//! breakpoint on the recursive `jal fact`, its row selected) and Run (paused at that breakpoint
 //! after six F5 presses, three calls deep in fact(4)), at 1440 × 900 in Light,
 //! Dark and Phosphor, plus Run at 1024 × 768 (the Compact layout). Toasts are
 //! dismissed before each capture (R45). Run with
@@ -58,7 +58,14 @@ fn stages(theme: ThemeChoice, width: f32, height: f32, tag: &str, write_and_asse
         app.shell.commands.push(Command::Act(Action::ToggleBreakpointAtLine(loc)));
     });
     shot.frames(2);
-    shot.app(|app| assert_eq!(app.machine.breakpoints.len(), 1, "one breakpoint on the recursive jal"));
+    shot.app(|app| {
+        assert_eq!(app.machine.breakpoints.len(), 1, "one breakpoint on the recursive jal");
+        // Select the breakpoint's row, as a click does, and scroll the Listing to it, so the
+        // capture shows the breakpoint dot (WbAssemble shows a selected row too).
+        let bp = *app.machine.breakpoints.iter().next().expect("one breakpoint");
+        app.panels.text_segment.select(bp);
+        app.nav.text_addr = Some(bp);
+    });
     if write_and_assemble {
         save(&mut shot, &format!("assemble_{tag}"));
     }
