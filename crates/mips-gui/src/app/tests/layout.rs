@@ -4,7 +4,7 @@
 use super::*;
 use crate::panels::Chrome;
 use crate::workbench::layout::{self, DockKind};
-use crate::workbench::{COMPACT_RUN_DOCK, LayoutMode, Stage, Workbench, viewer};
+use crate::workbench::{DockGroup, LayoutMode, Stage, Workbench, drawer, viewer};
 use egui_dock::DockState;
 
 fn leaf_of(dock: &DockState<Tab>, tab: Tab) -> Vec<Tab> {
@@ -267,6 +267,346 @@ fn accessory_hidden_is_per_leaf() {
     assert_eq!(hidden_in(&seen, Tab::Console), Some(false));
 }
 
+/// Run `n` frames in a `size` window.
+fn frames_at(h: &mut Harness, size: Vec2, n: usize) {
+    for _ in 0..n {
+        h.frame_with(Vec::new(), |i| i.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, size)));
+    }
+}
+
+/// Run one frame in a `size` window with these events.
+fn events_at(h: &mut Harness, size: Vec2, events: Vec<egui::Event>) {
+    h.frame_with(events, |i| i.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, size)));
+}
+
+/// A primary-button press or release at `pos`.
+fn button(pos: Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
+}
+
+/// A click at `pos` (move, press and release in one frame).
+fn click(pos: Pos2) -> Vec<egui::Event> {
+    vec![egui::Event::PointerMoved(pos), button(pos, true), button(pos, false)]
+}
+
+/// The rect of the leaf that holds `tab` in the dock shown.
+fn leaf_rect(h: &Harness, tab: Tab) -> Rect {
+    let dock = h.app.workbench.dock();
+    let path = dock.find_tab(&tab).unwrap_or_else(|| panic!("{tab:?} is open"));
+    dock.leaf(path.node_path()).unwrap().rect
+}
+
+const WIDE: Vec2 = Vec2::new(1440.0, 900.0);
+const MEDIUM: Vec2 = Vec2::new(1280.0, 800.0);
+const COMPACT: Vec2 = Vec2::new(1024.0, 768.0);
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() <= 1.0
+}
+
+/// The px targets of SS §5.3 / §11.1 at the boards' window sizes: 1440 × 900
+/// gives the Run side 560, top 330 and console 196; 1280 × 800 gives
+/// 480 / 256 / 168; Write and Assemble keep their side docks too.
+#[test]
+fn px_anchoring_matches_board() {
+    let mut h = Harness::with_source(PROGRAM);
+    for (size, side, top, console, write, assemble) in
+        [(WIDE, 560.0, 330.0, 196.0, 480.0, 500.0), (MEDIUM, 480.0, 256.0, 168.0, 480.0, 480.0)]
+    {
+        h.app.workbench.switch(Stage::Run);
+        frames_at(&mut h, size, 2);
+        let (machine, code) = (leaf_rect(&h, Tab::Machine), leaf_rect(&h, Tab::Code));
+        assert!(near(machine.width(), side), "{size:?}: side {}", machine.width());
+        assert!(near(machine.height(), top), "{size:?}: top {}", machine.height());
+        assert!(near(leaf_rect(&h, Tab::Console).height(), console), "{size:?}: console");
+        assert!(near(leaf_rect(&h, Tab::Registers).bottom(), leaf_rect(&h, Tab::Console).bottom()));
+        let gap = LayoutMode::of(size.x).gap();
+        assert!(near(machine.left() - code.right(), gap), "{size:?}: gap {}", machine.left() - code.right());
+        h.app.workbench.switch(Stage::Write);
+        frames_at(&mut h, size, 2);
+        assert!(near(leaf_rect(&h, Tab::Reference).width(), write), "{size:?}: Write side");
+        h.app.workbench.switch(Stage::Assemble);
+        frames_at(&mut h, size, 2);
+        assert!(near(leaf_rect(&h, Tab::Report).width(), assemble), "{size:?}: Assemble side");
+    }
+    // The side docks keep their px when the window grows (fractions would grow them).
+    h.app.workbench.switch(Stage::Run);
+    frames_at(&mut h, Vec2::new(1900.0, 1000.0), 2);
+    assert!(near(leaf_rect(&h, Tab::Machine).width(), 560.0));
+    assert!(near(leaf_rect(&h, Tab::Machine).height(), 330.0));
+    // Compact: the merged 400 px dock; Write and Assemble 400 too.
+    frames_at(&mut h, COMPACT, 2);
+    assert!(near(leaf_rect(&h, Tab::Registers).width(), 400.0));
+    h.app.workbench.switch(Stage::Write);
+    frames_at(&mut h, COMPACT, 2);
+    assert!(near(leaf_rect(&h, Tab::Reference).width(), 400.0));
+    // At the 960 × 600 minimum window the side column shrinks first; the main view keeps 540.
+    frames_at(&mut h, Vec2::new(960.0, 600.0), 2);
+    assert!(near(leaf_rect(&h, Tab::Editor).width(), layout::PRIMARY_MIN), "{:?}", leaf_rect(&h, Tab::Editor));
+    assert!(h.app.workbench.stage == Stage::Write && !h.app.workbench.write.user_sized);
+}
+
+/// A dragged gap marks its dock `user_sized`: anchoring stops (the docks keep
+/// their share of the window) and the flag survives a restart; a double-click
+/// on a gap and Reset layout bring the px targets back.
+#[test]
+fn dragging_a_gap_marks_user_sized() {
+    let mut h = Harness::with_source(PROGRAM);
+    h.app.workbench.switch(Stage::Run);
+    frames_at(&mut h, WIDE, 2);
+    assert!(!h.app.workbench.run.user_sized);
+    let gap = Pos2::new(leaf_rect(&h, Tab::Machine).left() - 8.0, 200.0);
+    events_at(&mut h, WIDE, vec![egui::Event::PointerMoved(gap), button(gap, true)]);
+    for dx in [-20.0, -40.0, -60.0] {
+        events_at(&mut h, WIDE, vec![egui::Event::PointerMoved(gap + Vec2::new(dx, 0.0))]);
+    }
+    events_at(&mut h, WIDE, vec![button(gap + Vec2::new(-60.0, 0.0), false)]);
+    frames_at(&mut h, WIDE, 2);
+    assert!(h.app.workbench.run.user_sized, "the drag marks the Run dock");
+    assert!(!h.app.workbench.write.user_sized && !h.app.workbench.assemble.user_sized, "only that dock");
+    let dragged = leaf_rect(&h, Tab::Machine).width();
+    assert!(dragged > 600.0, "the side dock grew: {dragged}");
+    // No anchoring: the dock keeps its share as the window grows.
+    frames_at(&mut h, Vec2::new(1700.0, 900.0), 2);
+    assert!(leaf_rect(&h, Tab::Machine).width() > dragged + 50.0);
+    // It survives a restart.
+    let mut storage = MemStorage::default();
+    persist::save_workbench(&mut storage, &h.app.workbench);
+    let (loaded, notes) = persist::load_workbench(Some(&storage));
+    assert!(notes.is_empty() && loaded.run.user_sized && !loaded.write.user_sized);
+    // A double-click on the gap restores the px targets of that dock.
+    frames_at(&mut h, WIDE, 2);
+    let gap = Pos2::new(leaf_rect(&h, Tab::Machine).left() - 8.0, 200.0);
+    for _ in 0..2 {
+        events_at(&mut h, WIDE, click(gap));
+    }
+    frames_at(&mut h, WIDE, 3);
+    assert!(!h.app.workbench.run.user_sized, "double-click resets the sizes");
+    assert!(near(leaf_rect(&h, Tab::Machine).width(), 560.0), "{}", leaf_rect(&h, Tab::Machine).width());
+    // Reset layout clears it everywhere.
+    h.app.workbench.run.user_sized = true;
+    h.app.workbench.write.user_sized = true;
+    h.app.shell.commands.push(Command::ResetLayout);
+    frames_at(&mut h, WIDE, 2);
+    assert!(!h.app.workbench.run.user_sized && !h.app.workbench.write.user_sized);
+    assert!(near(leaf_rect(&h, Tab::Machine).width(), 560.0));
+}
+
+/// The minimums of SS §5.3 hold for a sized dock too: a side dock dragged
+/// over the main view stops at 540 px of main view.
+#[test]
+fn sized_docks_keep_the_minimums() {
+    let mut h = Harness::with_source(PROGRAM);
+    frames_at(&mut h, WIDE, 2);
+    let editor = h.app.workbench.dock().find_tab(&Tab::Editor).unwrap();
+    let parent = editor.node_path().node.parent().unwrap();
+    if let egui_dock::Node::Horizontal(split) = &mut h.app.workbench.write.dock.main_surface_mut()[parent] {
+        split.fraction = 0.2;
+    }
+    h.app.workbench.write.user_sized = true;
+    frames_at(&mut h, WIDE, 2);
+    assert!(near(leaf_rect(&h, Tab::Editor).width(), layout::PRIMARY_MIN), "{:?}", leaf_rect(&h, Tab::Editor));
+    assert!(h.app.workbench.write.user_sized, "the clamp is not a drag");
+}
+
+#[derive(Default)]
+struct MemStorage(std::collections::HashMap<String, String>);
+
+impl eframe::Storage for MemStorage {
+    fn get_string(&self, key: &str) -> Option<String> {
+        self.0.get(key).cloned()
+    }
+    fn set_string(&mut self, key: &str, value: String) {
+        self.0.insert(key.to_string(), value);
+    }
+    fn remove_string(&mut self, key: &str) {
+        self.0.remove(key);
+    }
+    fn flush(&mut self) {}
+}
+
+/// View ▸ Machine dock / Registers dock / Console rebuild their leaf where it
+/// was designed, at its px size.
+#[test]
+fn toggle_group_restores_position() {
+    let mut h = Harness::with_source(PROGRAM);
+    h.app.workbench.switch(Stage::Run);
+    frames_at(&mut h, WIDE, 2);
+    let before = [Tab::Machine, Tab::Registers, Tab::Console].map(|t| leaf_rect(&h, t));
+    for group in [DockGroup::RunTop, DockGroup::RunConsole, DockGroup::RunBottom] {
+        h.app.shell.commands.push(Command::ToggleGroup(group));
+        frames_at(&mut h, WIDE, 2);
+    }
+    assert_eq!(h.app.workbench.dock().iter_all_tabs().count(), 1, "only the Code view is left");
+    for group in [DockGroup::RunConsole, DockGroup::RunBottom, DockGroup::RunTop] {
+        h.app.shell.commands.push(Command::ToggleGroup(group));
+        frames_at(&mut h, WIDE, 2);
+    }
+    let after = [Tab::Machine, Tab::Registers, Tab::Console].map(|t| leaf_rect(&h, t));
+    for (a, b) in before.iter().zip(&after) {
+        assert!(near(a.left(), b.left()) && near(a.top(), b.top()), "{a:?} vs {b:?}");
+        assert!(near(a.width(), b.width()) && near(a.height(), b.height()), "{a:?} vs {b:?}");
+    }
+    assert!(!h.app.workbench.run.user_sized);
+}
+
+/// Below 1100 points the Run stage shows its merged Compact dock (Console and
+/// Messages live in the drawer); above it the Wide tree again.
+#[test]
+fn compact_tree_switches_with_the_mode() {
+    let mut h = Harness::with_source(PROGRAM);
+    h.app.workbench.switch(Stage::Run);
+    frames_at(&mut h, COMPACT, 2);
+    assert_eq!(h.app.workbench.mode, LayoutMode::Compact);
+    assert!(h.app.workbench.active_kind().compact);
+    let leaves: Vec<Vec<Tab>> = h.app.workbench.dock().iter_leaves().map(|(_, l)| l.tabs.clone()).collect();
+    assert_eq!(leaves, vec![vec![Tab::Code], layout::RUN_MERGED.to_vec()]);
+    assert!(h.app.workbench.dock().find_tab(&Tab::Console).is_none());
+    assert!(h.app.workbench.is_open(Tab::Console), "in the drawer");
+    // A change to the merged dock stays with it; the Wide tree comes back above 1100.
+    h.app.actions.push(Action::Focus(Tab::Stack));
+    frames_at(&mut h, COMPACT, 2);
+    assert!(h.app.workbench.is_active(Tab::Stack));
+    frames_at(&mut h, WIDE, 2);
+    assert!(!h.app.workbench.active_kind().compact);
+    assert_eq!(leaf_of(h.app.workbench.dock(), Tab::Console), layout::RUN_CONSOLE.to_vec());
+    frames_at(&mut h, COMPACT, 2);
+    assert!(h.app.workbench.is_active(Tab::Stack), "the merged dock kept its front tab");
+    // Write and Assemble keep their trees in every mode.
+    for stage in [Stage::Write, Stage::Assemble] {
+        h.app.workbench.switch(stage);
+        frames_at(&mut h, COMPACT, 2);
+        assert!(!h.app.workbench.active_kind().compact);
+        assert_eq!(h.app.workbench.dock().iter_all_tabs().count(), DockKind::of(stage).default_tabs().len());
+    }
+}
+
+/// Focusing the console tabs in the Compact layout opens the drawer on them;
+/// Esc and a click on the code close it, a click on the bar opens it, and
+/// View ▸ Console hides the drawer until the console is focused again.
+#[test]
+fn compact_console_focus_opens_drawer() {
+    let mut h = Harness::with_source(PROGRAM);
+    h.app.workbench.switch(Stage::Run);
+    frames_at(&mut h, COMPACT, 2);
+    assert!(!h.app.workbench.drawer_open && h.app.workbench.has_drawer());
+    h.app.actions.push(Action::Focus(Tab::Messages));
+    frames_at(&mut h, COMPACT, 1);
+    assert!(h.app.workbench.drawer_open && h.app.workbench.drawer_tab == Tab::Messages);
+    assert!(h.app.workbench.is_active(Tab::Messages) && !h.app.workbench.is_active(Tab::Console));
+    h.app.actions.push(Action::Focus(Tab::Console));
+    frames_at(&mut h, COMPACT, 1);
+    assert!(h.app.workbench.is_active(Tab::Console));
+    events_at(&mut h, COMPACT, vec![key(egui::Key::Escape, egui::Modifiers::NONE)]);
+    assert!(!h.app.workbench.drawer_open, "Esc closes the drawer");
+    // From another stage, the console tabs switch to Run and open the drawer.
+    h.app.workbench.switch(Stage::Write);
+    h.app.actions.push(Action::Focus(Tab::Console));
+    frames_at(&mut h, COMPACT, 2);
+    assert_eq!(h.app.workbench.stage, Stage::Run);
+    assert!(h.app.workbench.drawer_open);
+    // A click on the code closes it.
+    let code = leaf_rect(&h, Tab::Code);
+    events_at(&mut h, COMPACT, click(Pos2::new(code.center().x, code.top() + 60.0)));
+    assert!(!h.app.workbench.drawer_open, "a click on the code closes it");
+    // A click on the closed bar opens it again.
+    frames_at(&mut h, COMPACT, 1);
+    events_at(&mut h, COMPACT, click(Pos2::new(code.left() + 40.0, code.bottom() - 20.0)));
+    frames_at(&mut h, COMPACT, 1);
+    assert!(h.app.workbench.drawer_open && h.app.workbench.drawer_tab == Tab::Console, "the bar opens it");
+    // Hiding the console group hides the drawer; focusing the console shows it again.
+    h.app.shell.commands.push(Command::ToggleGroup(DockGroup::RunConsole));
+    frames_at(&mut h, COMPACT, 1);
+    assert!(!h.app.workbench.has_drawer() && !h.app.workbench.is_open(Tab::Console));
+    h.app.actions.push(Action::Focus(Tab::Console));
+    frames_at(&mut h, COMPACT, 1);
+    assert!(h.app.workbench.has_drawer() && h.app.workbench.is_active(Tab::Console));
+}
+
+/// The Code leaf spans the column, the drawer bar sits at its bottom and the
+/// open drawer covers 60 % of it (board SysNarrow1024).
+#[test]
+fn compact_code_view_reserves_the_drawer() {
+    let mut h = Harness::with_source(PROGRAM);
+    h.app.workbench.switch(Stage::Run);
+    frames_at(&mut h, COMPACT, 2);
+    let m = crate::wb::metrics::metrics_ctx(&h.ctx);
+    let code = leaf_rect(&h, Tab::Code);
+    let merged = leaf_rect(&h, Tab::Registers);
+    assert!(near(code.bottom(), merged.bottom()), "the Code leaf spans the column");
+    let (bar, open) = drawer::rects(code, m.drawer_h, m.s);
+    assert!(near(bar.height(), 40.0) && near(bar.bottom(), code.bottom()));
+    assert!(near(open.height(), (code.height() * drawer::OPEN_SHARE).max(drawer::OPEN_MIN_H)));
+}
+
+/// In the Compact layout the drawer opens by itself when a console read
+/// starts waiting.
+#[test]
+fn drawer_opens_when_input_waits() {
+    const READ: &str = "main:   li $v0, 5\n        syscall\n        li $v0, 10\n        syscall\n";
+    let mut h = Harness::with_source(READ);
+    h.app.workbench.switch(Stage::Run);
+    frames_at(&mut h, COMPACT, 2);
+    assert!(!h.app.workbench.drawer_open);
+    h.app.actions.push(Action::Run);
+    frames_at(&mut h, COMPACT, 4);
+    assert!(h.app.machine.pending_request().is_some_and(|r| r.is_console()), "the program waits for input");
+    assert!(h.app.workbench.drawer_open && h.app.workbench.drawer_tab == Tab::Console);
+    // Closed while it waits, it stays closed (only a new read opens it again).
+    h.app.workbench.drawer_open = false;
+    frames_at(&mut h, COMPACT, 2);
+    assert!(!h.app.workbench.drawer_open);
+    // The Workbench sees the edge itself, and only in the Compact layout.
+    let mut wb = Workbench::new();
+    wb.prepare(Rect::from_min_size(Pos2::ZERO, Vec2::new(992.0, 640.0)), LayoutMode::Compact);
+    wb.set_input_waiting(true);
+    assert!(wb.drawer_open);
+    let mut wide = Workbench::new();
+    wide.prepare(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 748.0)), LayoutMode::Wide);
+    wide.set_input_waiting(true);
+    assert!(!wide.drawer_open, "no drawer in the Wide layout");
+}
+
+/// Pop out floats a tab at 70 % of the body; closing its window docks it
+/// again in its home group, in its place.
+#[test]
+fn pop_out_redocks_on_close() {
+    let mut h = Harness::with_source(PROGRAM);
+    h.act(Action::PopOut(Tab::Pipeline));
+    frames_at(&mut h, WIDE, 2);
+    assert_eq!(h.app.workbench.stage, Stage::Run);
+    let dock = h.app.workbench.dock();
+    let path = dock.find_tab(&Tab::Pipeline).unwrap();
+    assert!(!path.surface.is_main(), "floating");
+    let window = dock.iter_leaves().find(|(p, _)| !p.surface.is_main()).map(|(_, l)| l.rect).unwrap();
+    let body = h.app.shell.workspace;
+    assert!((window.width() - body.width() * 0.7).abs() < 40.0, "{window:?} in {body:?}");
+    // The viewer reports a floating tab closed with its ×; a docked optional tab just closes.
+    let mut t = TestCtx::new();
+    let mut cx = t.cx();
+    let ctx = egui::Context::default();
+    let mut closed = Vec::new();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut viewer = Viewer::new(&mut h.app.panels, &mut cx).for_dock(h.app.workbench.dock(), ui);
+        assert!(viewer.is_closeable(&Tab::Pipeline));
+        let _ = viewer.on_close(&mut Tab::Pipeline);
+        let _ = viewer.on_close(&mut Tab::Bitmap);
+        closed = viewer.take_closed();
+    });
+    out.textures_delta.clear();
+    assert_eq!(closed, vec![Tab::Pipeline]);
+    // egui_dock removes the closed tab (and its empty window); the workbench docks it again.
+    let dock = h.app.workbench.dock_mut();
+    let path = dock.find_tab(&Tab::Pipeline).unwrap();
+    dock.remove_tab(path);
+    h.app.workbench.redock(&closed);
+    frames_at(&mut h, WIDE, 2);
+    let path = h.app.workbench.dock().find_tab(&Tab::Pipeline).unwrap();
+    assert!(path.surface.is_main());
+    assert_eq!(leaf_of(h.app.workbench.dock(), Tab::Pipeline), layout::RUN_TOP.to_vec());
+    assert!(h.app.workbench.is_active(Tab::Pipeline));
+}
+
 /// The Wide and Compact Run trees are separate docks with their own DockArea ids.
 #[test]
 fn run_and_compact_trees_use_distinct_ids() {
@@ -282,30 +622,164 @@ fn run_and_compact_trees_use_distinct_ids() {
     let mut wb = Workbench::new();
     assert!(wb.run.dock.find_tab(&Tab::Console).is_some());
     assert!(wb.run_compact.dock.find_tab(&Tab::Console).is_none(), "the console lives in the drawer");
-    // Until WORKBENCH (wave 7) every width draws the Wide trees.
     wb.prepare(Rect::from_min_size(Pos2::ZERO, Vec2::new(990.0, 600.0)), LayoutMode::Compact);
     wb.switch(Stage::Run);
-    assert_eq!(wb.active_kind().compact, COMPACT_RUN_DOCK);
-    assert!(wb.dock().find_tab(&Tab::Console).is_some() || COMPACT_RUN_DOCK);
+    assert!(wb.active_kind().compact);
+    assert!(wb.dock().find_tab(&Tab::Console).is_none());
 }
 
-/// Until WORKBENCH (wave 7) every width draws the Wide trees; down to the
-/// 960 × 600 minimum window every leaf still gets room.
+/// Down to the 960 × 600 minimum window every stage draws its tree with room
+/// for every leaf (the merged Compact dock for Run below 1100 points).
 #[test]
 fn stages_draw_their_trees_at_narrow_widths() {
     let mut h = Harness::with_source(PROGRAM);
-    for size in [Vec2::new(1280.0, 800.0), Vec2::new(1024.0, 768.0), Vec2::new(960.0, 600.0)] {
+    for size in [MEDIUM, COMPACT, Vec2::new(960.0, 600.0)] {
         for stage in Stage::ALL {
-            h.act(Action::SwitchStage(stage));
-            for _ in 0..2 {
-                h.frame_with(Vec::new(), |i| i.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, size)));
-            }
+            h.app.workbench.switch(stage);
+            frames_at(&mut h, size, 2);
+            let kind = h.app.workbench.active_kind();
+            assert_eq!(kind.compact, stage == Stage::Run && size.x < 1100.0);
             let dock = h.app.workbench.dock();
-            assert_eq!(dock.iter_all_tabs().count(), DockKind::of(stage).default_tabs().len(), "{stage:?} at {size:?}");
+            assert_eq!(dock.iter_all_tabs().count(), kind.default_tabs().len(), "{stage:?} at {size:?}");
             for (_, leaf) in dock.iter_leaves() {
                 assert!(leaf.rect.width() >= 100.0 && leaf.rect.height() >= 60.0, "{stage:?} at {size:?}: {leaf:?}");
                 assert!(leaf.rect.right() <= size.x + 0.5, "{stage:?} at {size:?}: inside the window");
             }
         }
     }
+}
+
+/// The merged leaf's bar shows whole tabs and scrolls so the front tab stays
+/// whole; More ▾'s caption names the tabs it holds.
+#[test]
+fn more_menu_brings_a_merged_tab_to_the_front() {
+    let geometry = viewer::BarGeometry {
+        tabs: vec![
+            (Tab::Registers, 0.0, 90.0),
+            (Tab::Machine, 94.0, 80.0),
+            (Tab::Memory, 178.0, 80.0),
+            (Tab::Stack, 262.0, 60.0),
+        ],
+        view: 260.0,
+    };
+    let tabs = [Tab::Registers, Tab::Machine, Tab::Memory, Tab::Stack];
+    assert_eq!(geometry.scroll_for(&tabs, 0), Some(0.0));
+    assert_eq!(geometry.scroll_for(&tabs, 2), Some(0.0), "Memory fits from the first tab");
+    assert_eq!(geometry.scroll_for(&tabs, 3), Some(-94.0), "Stack needs the bar to start at Machine");
+    assert_eq!(geometry.scroll_for(&tabs[..3], 0), None, "another bar");
+    assert_eq!(
+        viewer::merged_caption(&[Tab::Pipeline, Tab::Devices, Tab::Inspector, Tab::Fpu, Tab::Cp0, Tab::Variables]),
+        "More ▾ holds Pipeline, Devices, Inspector, FPU, CP0 and Variables. Tabs can still be dragged out into \
+         their own window."
+    );
+    assert_eq!(viewer::merged_caption(&[]), viewer::CAPTION_DRAG);
+    // Through the app: the last merged tab comes to the front, whole.
+    let mut h = Harness::with_source(PROGRAM);
+    h.app.workbench.switch(Stage::Run);
+    frames_at(&mut h, COMPACT, 2);
+    h.app.actions.push(Action::Focus(Tab::Variables));
+    frames_at(&mut h, COMPACT, 3);
+    assert!(h.app.workbench.is_active(Tab::Variables));
+    let dock = h.app.workbench.dock();
+    let path = dock.find_tab(&Tab::Variables).unwrap();
+    assert!(dock.leaf(path.node_path()).unwrap().scroll < 0.0, "scrolled to the front tab");
+}
+
+/// The drawer, More ▾, the Machine strip and the caption are readable in
+/// Light, Dark and Phosphor (PLAN §0 rule 12).
+#[test]
+fn compact_chrome_is_readable_in_every_theme() {
+    use crate::panels::testing::audit::{AuditOptions, audit, describe};
+    use crate::settings::ThemeChoice;
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark, ThemeChoice::Phosphor] {
+        let mut h = Harness::with_source(PROGRAM);
+        h.app.settings.set_theme_choice(theme);
+        h.app.actions.push(Action::Assemble);
+        frames_at(&mut h, COMPACT, 2);
+        h.app.workbench.switch(Stage::Run);
+        frames_at(&mut h, COMPACT, 3);
+        for open in [false, true] {
+            h.app.workbench.drawer_open = open;
+            frames_at(&mut h, COMPACT, 1);
+            h.time += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, COMPACT)),
+                time: Some(h.time),
+                ..Default::default()
+            };
+            let (app, frame) = (&mut h.app, &mut h.frame);
+            let mut out = h.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, frame));
+            out.textures_delta.clear();
+            let code = leaf_rect(&h, Tab::Code);
+            let merged = leaf_rect(&h, Tab::Registers);
+            let m = crate::wb::metrics::metrics_ctx(&h.ctx);
+            let (bar, drawer) = drawer::rects(code, m.drawer_h, m.s);
+            let mine = [
+                if open { drawer } else { bar },
+                Rect::from_min_max(merged.min, Pos2::new(merged.right(), merged.top() + m.tab_bar_h + 70.0)),
+                Rect::from_min_max(Pos2::new(merged.left(), merged.bottom() - 50.0), merged.max),
+            ];
+            let problems: Vec<String> = audit(&h.ctx, &out, &AuditOptions::default())
+                .iter()
+                .filter(|p| mine.iter().any(|r| r.intersects(p.rect)))
+                .map(describe)
+                .collect();
+            assert!(problems.is_empty(), "{theme:?}, drawer open {open}:\n{}", problems.join("\n"));
+        }
+    }
+}
+
+/// Reset layout and its Undo put back fractions that are not a drag: the
+/// docks stay anchored at every window size.
+#[test]
+fn reset_layout_is_not_a_drag() {
+    let mut h = Harness::with_source(PROGRAM);
+    h.app.workbench.switch(Stage::Run);
+    frames_at(&mut h, MEDIUM, 2);
+    h.app.shell.commands.push(Command::ResetLayout);
+    frames_at(&mut h, MEDIUM, 3);
+    assert!(!h.app.workbench.run.user_sized, "the reset is not a drag");
+    assert!(near(leaf_rect(&h, Tab::Machine).width(), 480.0), "{}", leaf_rect(&h, Tab::Machine).width());
+    let snapshot = h.app.workbench.snapshot();
+    h.app.workbench.reset(None);
+    frames_at(&mut h, COMPACT, 2);
+    h.app.workbench.restore(snapshot);
+    frames_at(&mut h, MEDIUM, 3);
+    assert!(!h.app.workbench.run.user_sized, "restoring is not a drag");
+    assert!(near(leaf_rect(&h, Tab::Machine).height(), 256.0), "{}", leaf_rect(&h, Tab::Machine).height());
+}
+
+/// A click on a tab-bar accessory reaches it through the dock's tab bar:
+/// "Machine stage ⤢" pops the Machine tab out.
+#[test]
+fn accessory_clicks_reach_the_panel() {
+    let mut h = Harness::with_source(PROGRAM);
+    h.app.workbench.switch(Stage::Run);
+    frames_at(&mut h, WIDE, 2);
+    let machine = leaf_rect(&h, Tab::Machine);
+    let at = Pos2::new(machine.right() - 50.0, machine.top() + 20.0);
+    events_at(&mut h, WIDE, click(at));
+    frames_at(&mut h, WIDE, 2);
+    let path = h.app.workbench.dock().find_tab(&Tab::Machine).expect("Machine is open");
+    assert!(!path.surface.is_main(), "the accessory popped Machine out");
+}
+
+/// Tabs that do not fit their bar with the boards' spacing sit closer
+/// together, so the last one keeps its padding from the border (PLAN R58):
+/// the Assemble side dock at 1024 px; at 1440 px every bar has room.
+#[test]
+fn crowded_tab_bars_drop_the_spacing() {
+    assert!(viewer::fits(&[100.0, 100.0], 204.0, 4.0));
+    assert!(!viewer::fits(&[100.0, 100.0], 203.0, 4.0));
+    assert!(viewer::fits(&[], 0.0, 4.0));
+    let mut h = Harness::with_source(PROGRAM);
+    h.app.actions.push(Action::Assemble);
+    frames_at(&mut h, COMPACT, 3);
+    assert_eq!(h.app.workbench.stage, Stage::Assemble);
+    assert!(h.app.workbench.is_tight(Tab::Encoding) && h.app.workbench.is_tight(Tab::Report));
+    frames_at(&mut h, WIDE, 3);
+    assert!(!h.app.workbench.is_tight(Tab::Encoding));
+    h.app.workbench.switch(Stage::Write);
+    frames_at(&mut h, COMPACT, 3);
+    assert!(!h.app.workbench.is_tight(Tab::Reference), "the Write side dock fits");
 }
