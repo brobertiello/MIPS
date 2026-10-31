@@ -40,6 +40,9 @@ fn shots_refwin_board() {
     {
         let mut shot = board(1440.0, 900.0, theme, "functions-and-the-stack");
         shot.save(dir.join(format!("win_reference_{name}.png")));
+        // The end of the page: the board's action row.
+        shot.app(|app| app.shell.windows.reference_window.browser.scroll_page_to(100_000.0)).frames(4);
+        shot.save(dir.join(format!("win_reference_actions_{name}.png")));
     }
 }
 

@@ -352,3 +352,31 @@ fn window_strings_have_their_glyphs() {
     assert_eq!(TOPIC_EXAMPLES.len(), 15);
     assert!(topic_example("delay-slots").is_some());
 }
+
+/// Opened straight at a page, the window offers no "‹ Back" to the first
+/// topic it never showed (WinReference); later pages keep their history and
+/// the title bar's ‹ walks it.
+#[test]
+fn a_first_open_at_a_target_has_no_back_history() {
+    let ctx = themed(ThemeChoice::Light);
+    let mut world = World::new();
+    let mut window = ReferenceWindow::default();
+    window.open(Some(RefTarget::Topic("functions-and-the-stack".into())));
+    let out = world.settle(&ctx, &mut window);
+    assert_eq!(window.browser.page(), &Page::Topic(10));
+    assert_eq!(window.browser.can_go(), (false, false));
+    assert!(!texts(&out).iter().any(|(t, _)| t.contains("Back")), "no Back link on the first page");
+
+    // A second target, while the window is open, is real history.
+    window.open(Some(RefTarget::Topic("debugging-tips".into())));
+    let out = world.settle(&ctx, &mut window);
+    assert_eq!(window.browser.page(), &Page::Topic(18));
+    assert_eq!(window.browser.can_go(), (true, false));
+    assert!(texts(&out).iter().any(|(t, _)| t.contains("\u{2039} Back")));
+    // The title bar's ‹ (left of › and the ✕) goes back.
+    let body = window.body_rect.unwrap();
+    let y = body.top() - TITLE_H / 2.0;
+    world.click(&ctx, &mut window, pos2(body.right() - 18.0 - 24.0 - 8.0 - 24.0 - 8.0 - 12.0, y));
+    assert_eq!(window.browser.page(), &Page::Topic(10), "‹ goes back");
+    assert_eq!(window.browser.can_go(), (false, true));
+}

@@ -264,21 +264,22 @@ fn topic(ui: &mut Ui, i: usize, go: &mut Option<Page>, example: &mut Option<usiz
     if open.is_none() && next.is_none() {
         return;
     }
-    // The action row (gap 10, margin-top 4).
+    // The action row (gap 10, margin-top 4; buttons 7 × 14 padding around a
+    // 22 px line: the 36 px header height).
     ui.add_space(16.0 * s);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0 * s;
         if let Some(e) = open {
             let label = example_label(e);
             let tip = format!("Opens a copy of {} in Write", EXAMPLES[e].file_name);
-            let button = WbButton::new(&label).kind(ButtonKind::Accent).size(ButtonSize::Footer).tooltip(&tip);
+            let button = WbButton::new(&label).kind(ButtonKind::Accent).size(ButtonSize::Header).tooltip(&tip);
             if button.show(ui).clicked() {
                 *example = Some(e);
             }
         }
         if let Some(next) = next {
             let label = next_label(next.title);
-            if WbButton::new(&label).kind(ButtonKind::Secondary).size(ButtonSize::Footer).show(ui).clicked() {
+            if WbButton::new(&label).kind(ButtonKind::Secondary).size(ButtonSize::Header).show(ui).clicked() {
                 *go = Some(Page::Topic(i + 1));
             }
         }

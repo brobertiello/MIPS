@@ -49,6 +49,9 @@ pub struct ReferenceWindow {
     target: Option<RefTarget>,
     /// The body's rect in the last frame (below the title bar).
     pub body_rect: Option<Rect>,
+    /// The window has drawn a page before (until then the browser's first
+    /// topic was never seen, so opening at a target leaves no Back entry).
+    shown: bool,
 }
 
 /// What the user did in the window.
@@ -96,7 +99,12 @@ impl ReferenceWindow {
         }
         if let Some(target) = self.target.take() {
             self.browser.open_target(&target);
+            if !self.shown {
+                // The first topic was never on screen: no "‹ Back" to it (WinReference).
+                self.browser.forget_history();
+            }
         }
+        self.shown = true;
         // The first Esc clears a non-empty search (while this window is the top modal).
         let layer = LayerId::new(Order::Foreground, Id::new(WINDOW_ID));
         let on_top = ctx.memory(|m| m.top_modal_layer()) == Some(layer);

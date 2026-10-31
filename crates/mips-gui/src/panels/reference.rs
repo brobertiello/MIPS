@@ -444,6 +444,13 @@ impl ReferenceBrowser {
         self.state.open_target(index, target);
     }
 
+    /// Forget Back / Forward (the pages before the current one were never
+    /// shown, e.g. a window opened straight at a target).
+    pub fn forget_history(&mut self) {
+        self.state.back.clear();
+        self.state.forward.clear();
+    }
+
     /// Focus the search field on the next frame.
     pub fn focus_search(&mut self) {
         self.state.focus_search = true;
