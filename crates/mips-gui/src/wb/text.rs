@@ -431,6 +431,8 @@ fn glyph_metrics(icon: Icon) -> (f32, f32) {
         Icon::Back | Icon::Play => (0.8, 0.7),
         // ↺ in "↺ write back $a0 ← 2": about 9 px at 12.5 px text (R49).
         Icon::UndoRound => (0.86, 0.74),
+        // ⇧ in shortcut text (`Ctrl+⇧+S`): a cap-high arrow in a narrow slot.
+        Icon::Shift => (0.66, 0.72),
         Icon::Expand | Icon::Gear | Icon::Warn | Icon::Hourglass => (0.86, 0.72),
         Icon::ArrowRight | Icon::ArrowLeft | Icon::ArrowUp | Icon::ArrowDown => (0.9, 0.7),
         _ => (0.8, 0.62),

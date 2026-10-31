@@ -366,7 +366,16 @@ fn draw(pen: &Pen<'_>, icon: Icon) {
         }
         Icon::Shift => {
             // ⇧: an outlined arrow pointing up.
-            pen.outline(&[(0.5, 0.06), (0.94, 0.5), (0.7, 0.5), (0.7, 0.92), (0.3, 0.92), (0.3, 0.5), (0.06, 0.5)]);
+            // Narrower than tall, as the boards' Plex ⇧ in `Ctrl+⇧+S` (R89).
+            pen.outline(&[
+                (0.5, 0.04),
+                (0.88, 0.46),
+                (0.67, 0.46),
+                (0.67, 0.94),
+                (0.33, 0.94),
+                (0.33, 0.46),
+                (0.12, 0.46),
+            ]);
         }
         Icon::Star => {
             let (cx, cy, outer, inner) = (0.5, 0.54, 0.48, 0.2);

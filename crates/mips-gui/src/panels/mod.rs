@@ -280,10 +280,10 @@ pub enum Action {
     Run,
     Pause,
     Step,
-    /// Step Over (F10): like Step, but a call (`jal`, `jalr`, `bal`, `bgezal`,
+    /// Step over (F10): like Step, but a call (`jal`, `jalr`, `bal`, `bgezal`,
     /// `bltzal`) runs to completion and execution stops after it returns.
     StepOver,
-    /// Step Out (F11): run until the function executing now returns to its caller.
+    /// Step out (F11): run until the function executing now returns to its caller.
     StepOut,
     StepBack,
     Reset,

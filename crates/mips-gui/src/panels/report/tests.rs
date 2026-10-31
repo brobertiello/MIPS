@@ -623,3 +623,48 @@ fn report_glyphs_render() {
     let mono = crate::wb::text::missing_glyphs(&ctx, &FontFamily::Monospace, "\u{d7}1,071 lines 12\u{2013}1,840");
     assert!(mono.is_empty(), "mono glyphs: {mono:?}");
 }
+
+/// R89: a message list taller than the room above the CTA row folds so its
+/// last card shows in full, with room for the "… and N more" line; a list
+/// that fits is never folded, and one where not even one card fits is not
+/// folded either (the body scrolls).
+#[test]
+fn the_message_list_folds_to_show_its_last_card_in_full() {
+    let cards = [40.0, 40.0, 60.0, 40.0];
+    // Cards at 100–140, 152–192, 204–264, 276–316 (gap 12).
+    assert_eq!(fitting(&cards, 100.0, 320.0, 12.0, 20.0), 4, "all fit");
+    assert_eq!(fitting(&cards, 100.0, 300.0, 12.0, 20.0), 3, "the third ends at 264, the line at 296");
+    assert_eq!(fitting(&cards, 100.0, 290.0, 12.0, 20.0), 2, "no room for the line under the third");
+    assert_eq!(fitting(&cards, 100.0, 150.0, 12.0, 20.0), 4, "not even one fits: no fold");
+    assert_eq!(fitting(&[], 100.0, 0.0, 12.0, 20.0), 0);
+}
+
+/// R89: in a dock too short for every card, the last card shown ends above
+/// the CTA row and Show all lists the rest (the body then scrolls).
+#[test]
+fn a_short_dock_folds_the_list_until_show_all() {
+    let ctx = themed(ThemeChoice::Light);
+    let size = (500.0, 640.0);
+    let mut tcx = TestCtx::new();
+    // Six unused labels: more cards than fit.
+    let labels: String = (1..=6).map(|i| format!("unused{i}:  .word {i}\n")).collect();
+    let src = fact().replacen("s_bang:  .asciiz", &format!("{labels}s_bang:  .asciiz"), 1);
+    assembled(&mut tcx, &src, "fact.asm");
+    let mut panel = ReportPanel::new();
+    let mut draw = |ui: &mut Ui, cx: &mut PanelCtx| panel.ui(ui, cx);
+    let mut out = frame(&ctx, &mut tcx, size, Vec::new(), &mut draw);
+    for _ in 0..2 {
+        out = frame(&ctx, &mut tcx, size, Vec::new(), &mut draw);
+    }
+    let t = texts(&out);
+    let more = find(&t, "more messages").1;
+    let cta = find(&t, "(F5)").1;
+    let last_card = t.iter().filter(|(s, ..)| s.contains("never used")).map(|(_, r, _)| r.bottom()).fold(0.0, f32::max);
+    assert!(last_card < more.top() && more.bottom() < cta.top(), "{last_card} < {more:?} < {cta:?}");
+    find(&t, SHOW_ALL);
+    click_text(&ctx, &mut tcx, size, SHOW_ALL, &mut draw);
+    let out = frame(&ctx, &mut tcx, size, Vec::new(), &mut draw);
+    let t = texts(&out);
+    assert!(!t.iter().any(|(s, ..)| s.contains(SHOW_ALL)), "every card listed");
+    assert!(tcx.actions.is_empty(), "Show all is the panel's own: {:?}", tcx.actions);
+}

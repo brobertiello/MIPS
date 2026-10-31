@@ -375,19 +375,24 @@ fn the_popped_out_view_keeps_its_boxes_at_120_px() {
     }
 }
 
-/// R67: in a tall dock the segment strip follows the path and its write-back
-/// loop (at most `BAND_MAX` below), instead of leaving a wide empty band.
+/// R87 (replaces R67's band test): the segment strip sits at the bottom of
+/// the tab, just over the bus line (RC §7.1 item 5, the boards'
+/// `margin-top: auto`); in a tall dock the free room is between the path and
+/// its write-back loop and the strip.
 #[test]
-fn a_tall_dock_keeps_the_segments_near_the_path() {
+fn the_segments_sit_at_the_bottom_of_the_tab() {
+    let mut bands = Vec::new();
     for height in [300.0, 520.0] {
         let mut h = harness(at_load(), 556.0, height);
         let mut panel = MachinePanel::new();
         draw(&mut h, &mut panel);
         let caption = h.text_rect("write back").expect("the write-back caption");
         let seg = h.exact_text_rect(".text").expect("the .text segment");
-        let band = seg.top() - caption.bottom();
-        assert!(band <= BAND_MAX * 1.2 + 12.0, "{height}: band of {band}");
         let bus = h.text_rect("Bus:").expect("the bus line");
         assert!(bus.top() > seg.bottom(), "the bus line stays under the segments");
+        assert!(bus.top() - seg.bottom() < 30.0, "{height}: the segments sit right over the bus line");
+        assert!(height - bus.bottom() < 40.0, "{height}: the bus line is at the bottom ({})", bus.bottom());
+        bands.push(seg.top() - caption.bottom());
     }
+    assert!(bands[1] > bands[0] + 200.0, "the taller dock's free room is above the strip: {bands:?}");
 }

@@ -250,7 +250,7 @@ fn every_shell_shortcut_is_in_the_menu() {
     assert_eq!(on(STEP_OVER_LABEL).as_deref(), Some("F10"));
     assert_eq!(on(STEP_OUT_LABEL).as_deref(), Some("F11"));
     assert_eq!(on("Toggle breakpoint").as_deref(), Some("F9"));
-    assert_eq!(on("Save As…").as_deref(), Some("Ctrl+Shift+S"));
+    assert_eq!(on("Save As…").as_deref(), Some("Ctrl+\u{21e7}+S"));
     assert_eq!(on("Exit").as_deref(), Some("Alt+F4"));
     // Removed (D9): the Settings quick toggles, Run ▸ Speed and Help ▸ Syscall reference.
     for gone in ["Speed", "Syscall reference", "Pseudo-instructions", "Auto-assemble", "All settings…"] {

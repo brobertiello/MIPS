@@ -693,6 +693,41 @@ fn a_long_crumb_drops_the_gutter_hint_before_it_is_cut() {
     }
 }
 
+/// R89: in a narrow dock with large text (960 × 600 at 24 pt) the
+/// annotations are cut or dropped, never painted over the operands: no two
+/// texts of a row overlap.
+#[test]
+fn annotations_never_overlap_the_operands_in_a_narrow_dock() {
+    for (text, width) in [(24.0, 530.0), (24.0, 420.0), (14.0, 380.0), (14.0, 530.0)] {
+        let mut h = assembled(FACT);
+        appearance::apply(&h.ctx, StyleKey { theme: ThemeChoice::Light, body: text, mono: text });
+        step(&mut h, 9);
+        let mut panel = CodeViewPanel::new();
+        let size = vec2(width, 600.0);
+        let mut out = frame_with(&mut h, &mut panel, size, Vec::new(), 1.0);
+        for i in 0..2 {
+            out = frame_with(&mut h, &mut panel, size, Vec::new(), 2.0 + f64::from(i));
+        }
+        let mut runs: Vec<(String, Rect)> = Vec::new();
+        for c in &out.shapes {
+            if let egui::Shape::Text(t) = &c.shape {
+                runs.push((t.galley.text().to_owned(), t.visual_bounding_rect()));
+            }
+        }
+        assert!(runs.iter().any(|(t, _)| t.contains("$sp")), "{text} pt, {width}: rows painted");
+        for (i, (a, ra)) in runs.iter().enumerate() {
+            for (b, rb) in &runs[i + 1..] {
+                let same_row = (ra.center().y - rb.center().y).abs() < 2.0;
+                let overlap = ra.intersect(*rb);
+                assert!(
+                    !same_row || overlap.width() <= 0.5,
+                    "{text} pt, {width} px: {a:?} {ra:?} overlaps {b:?} {rb:?}"
+                );
+            }
+        }
+    }
+}
+
 // ---- shots (PLAN §0 rule 14)
 
 /// Shots of the WbRun boards, rendered from the real app to `target/shots/r_code/`:

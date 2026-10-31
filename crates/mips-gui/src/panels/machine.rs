@@ -461,9 +461,10 @@ fn paint_view(
         }
     }
 
-    // 5. Segments: at the bottom, but never more than a band of BAND_MAX
-    //    under the path in a tall dock (R67); the free room stays below.
-    let seg_top = seg_top.min(y + sc.px(BAND_MAX)).max(y + sc.px(gap));
+    // 5. Segments: at the bottom, over the bus line (RC §7.1 item 5, the
+    //    boards' `margin-top: auto`, R87); the free room of a tall dock stays
+    //    between the path and the strip.
+    let seg_top = seg_top.max(y + sc.px(gap));
     let seg_rects = seg_rects(&sc, inner, seg_top, seg_h, &model.segments);
     for (i, (seg, r)) in model.segments.iter().zip(&seg_rects).enumerate() {
         paint_segment(ui, painter, *r, seg, &p);
@@ -528,10 +529,6 @@ pub fn alert_title(alert: &str) -> String {
         title.to_string()
     }
 }
-
-/// The most room between the path (or its write-back loop and alert) and
-/// the segment strip (board px, R67).
-pub const BAND_MAX: f32 = 28.0;
 
 /// The narrowest a path box gets in the popped-out window (board px).
 pub const POPPED_BOX_MIN: f32 = 120.0;

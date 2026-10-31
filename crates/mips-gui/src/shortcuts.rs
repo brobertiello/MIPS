@@ -121,13 +121,15 @@ pub fn consume_exact(input: &mut InputState, sc: &KeyboardShortcut) -> bool {
     input.events.len() < before
 }
 
-/// Display text such as `Ctrl+Shift+S`, `Ctrl+/` or `F5`, using the platform's
-/// modifier names and symbols for punctuation keys.
+/// Display text such as `Ctrl+⇧+S`, `Ctrl+/` or `F5`, using the platform's
+/// modifier names and symbols for punctuation keys. Shift is the ⇧ arrow
+/// (WN §1.3, R60): no font has it, so the text is painted with
+/// `wb::text::glyph_text` / `label_with_glyphs`, which draw `Icon::Shift`.
 pub fn text(ctx: &Context, shortcut: &KeyboardShortcut) -> String {
     if ctx.os().is_mac() {
         return ctx.format_shortcut(shortcut);
     }
-    shortcut.format(&ModifierNames { is_short: true, ..ModifierNames::NAMES }, false)
+    shortcut.format(&ModifierNames { is_short: true, shift: "\u{21e7}", ..ModifierNames::NAMES }, false)
 }
 
 /// F1: help for the word under the editor's caret, as Help ▸ Keyboard
@@ -343,9 +345,9 @@ mod tests {
     fn combined_rows_share_their_modifiers() {
         let ctx = Context::default();
         assert_eq!(keys_text(&ctx, &[UNDO, REDO]), "Ctrl+Z / Y");
-        assert_eq!(keys_text(&ctx, &[SAVE_AS]), "Ctrl+Shift+S");
+        assert_eq!(keys_text(&ctx, &[SAVE_AS]), "Ctrl+\u{21e7}+S");
         assert_eq!(keys_text(&ctx, &[STEP_OVER, STEP_OUT]), "F10 / F11", "no shared modifiers to drop");
-        assert_eq!(keys_text(&ctx, &[SAVE, SAVE_AS]), "Ctrl+S / Ctrl+Shift+S");
+        assert_eq!(keys_text(&ctx, &[SAVE, SAVE_AS]), "Ctrl+S / Ctrl+\u{21e7}+S");
         assert_eq!(keys_text(&ctx, &[]), "");
     }
 
@@ -397,7 +399,7 @@ mod tests {
     fn formats_shortcuts() {
         let ctx = Context::default();
         assert_eq!(text(&ctx, &RUN), "F5");
-        assert_eq!(text(&ctx, &SAVE_AS), "Ctrl+Shift+S");
+        assert_eq!(text(&ctx, &SAVE_AS), "Ctrl+\u{21e7}+S");
         assert_eq!(text(&ctx, &TOGGLE_COMMENT), "Ctrl+/");
         assert_eq!(text(&ctx, &TOGGLE_BREAKPOINT), "F9");
         assert_eq!(text(&ctx, &STEP_OVER), "F10");

@@ -297,6 +297,40 @@ fn the_window_renders_with_disabled_rows_in_three_themes() {
     assert_eq!(window::title(2), "Breakpoints \u{b7} 2");
 }
 
+/// R89 (WN §9): the window opens as tall as its rows and resizes vertically
+/// only: dragging its corner down and right makes it taller, never wider.
+#[test]
+fn the_window_resizes_vertically_only() {
+    let (_, list) = sample_rows();
+    let ctx = themed(ThemeChoice::Light);
+    let view = View { rows: &list, total: 2, pending: 0, hot: None };
+    for _ in 0..3 {
+        let _ = frame(&ctx, &view, vec![]);
+    }
+    let area = |ctx: &Context| ctx.memory(|m| m.area_rect(egui::Id::new(window::WINDOW_ID))).expect("shown");
+    let before = area(&ctx);
+    assert!(before.height() < 260.0, "two rows, not egui's 420 px default: {before:?}");
+    let corner = before.right_bottom() - egui::vec2(3.0, 3.0);
+    let press = |pressed: bool, pos: Pos2| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    let _ = frame(&ctx, &view, vec![Event::PointerMoved(corner)]);
+    let _ = frame(&ctx, &view, vec![press(true, corner)]);
+    let mut at = corner;
+    for _ in 0..6 {
+        at += egui::vec2(25.0, 30.0);
+        let _ = frame(&ctx, &view, vec![Event::PointerMoved(at)]);
+    }
+    let _ = frame(&ctx, &view, vec![press(false, at)]);
+    let _ = frame(&ctx, &view, vec![]);
+    let after = area(&ctx);
+    assert!((after.width() - before.width()).abs() < 1.0, "never wider: {before:?} → {after:?}");
+    assert!(after.height() > before.height() + 120.0, "taller: {before:?} → {after:?}");
+}
+
 /// The dot toggles, the ✕ removes, the row shows its line, and the title
 /// bar's buttons disable (or enable) and clear everything.
 #[test]

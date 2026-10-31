@@ -27,6 +27,7 @@ use std::time::Instant;
 pub mod assemble;
 pub mod breakpoints;
 pub mod files;
+pub mod finish;
 pub mod integration;
 pub mod layout;
 pub mod run;

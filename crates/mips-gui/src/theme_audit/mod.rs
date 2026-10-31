@@ -9,6 +9,7 @@
 //! POLISH packages; `kit`, `workbench` and `glyphs` (the kit, the workbench
 //! chrome and the glyph sweep) to POLISH-KIT.
 
+pub mod finish;
 pub mod glyphs;
 pub mod kit;
 pub mod run;

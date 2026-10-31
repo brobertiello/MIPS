@@ -434,7 +434,7 @@ impl ReportModel {
         if outcome == ReportOutcome::Warnings
             && let Some(program) = &build.program
         {
-            let text = format!("\u{201c}{}\u{201d}", reports::assemble_success(program, file));
+            let text = format!("\u{201c}{}\u{201d}", reports::assemble_success_with(program, file, warnings));
             messages.push(Message { kind: MessageKind::Messages, loc: None, place: String::new(), text, count: 1 });
         }
 
@@ -470,25 +470,24 @@ impl ReportModel {
 }
 
 /// The tab badge: `Report · 3 ✕` after a failed assembly, `Report · 5 ▲`
-/// when the assembler warned (`warnings` adds the unused-label lints).
-pub fn badge_for(state: BuildState, warnings: usize) -> Option<TabBadge> {
+/// when the assembler warned (`assembler` warnings: the visual "warnings"
+/// outcome, WA §2.4). The number is the state's count, which adds the
+/// unused-label lints, as everywhere else (R89).
+pub fn badge_for(state: BuildState, assembler: usize) -> Option<TabBadge> {
     match state {
         BuildState::Failed { errors, .. } => {
             Some(TabBadge { text: Some(g(errors)), mark: Some(BadgeMark::ErrorCross) })
         }
-        BuildState::Ok { warnings: w } if w > 0 => {
-            Some(TabBadge { text: Some(g(warnings.max(w))), mark: Some(BadgeMark::WarnTriangle) })
+        BuildState::Ok { warnings } if warnings > 0 && assembler > 0 => {
+            Some(TabBadge { text: Some(g(warnings)), mark: Some(BadgeMark::WarnTriangle) })
         }
         _ => None,
     }
 }
 
-/// The unused-label lints the Report shows: those of `build`'s revision, or,
-/// once the source has moved on (stale), those of the newer text, so the stale
-/// Report keeps its warning cards (WbAssembleStale) with lines that match the
-/// editor. Lints older than the build are never shown.
+/// The lints the Report shows with `build` ([`assemble_stage::build_lints`]).
 fn build_lints<'a>(cx: &'a PanelCtx, build: &BuildReport) -> &'a [Lint] {
-    if cx.doc.live.revision >= build.revision { &cx.doc.live.lints } else { &[] }
+    assemble_stage::build_lints(cx.doc, build)
 }
 
 /// The include that alone changed on disk since `build`, as the stale strip names it.
@@ -524,15 +523,21 @@ enum Click {
     Goto(SourceLoc),
     Cta,
     Export,
+    /// The folded list's Show all link.
+    ShowAll,
 }
 
 /// The Report tab of the Assemble dock.
 #[derive(Debug, Default)]
-pub struct ReportPanel;
+pub struct ReportPanel {
+    /// The build (its time) whose folded message list was opened with Show
+    /// all; a new build folds again.
+    show_all: Option<SystemTime>,
+}
 
 impl ReportPanel {
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut PanelCtx) {
@@ -542,8 +547,10 @@ impl ReportPanel {
             return;
         };
         let model = model_for(cx, &build, SystemTime::now());
-        if let Some(click) = show(ui, &model) {
+        let show_all = self.show_all == Some(build.when);
+        if let Some(click) = show(ui, &model, show_all) {
             match click {
+                Click::ShowAll => self.show_all = Some(build.when),
                 Click::Goto(loc) => cx.act(Action::GotoSource(loc)),
                 Click::Cta => match &model.cta {
                     Cta::Run { action, .. } => cx.act(action.clone()),
@@ -557,9 +564,8 @@ impl ReportPanel {
 
     /// The tab's badge: `Report · N ✕` when failed, `Report · N ▲` with assembler warnings.
     pub fn badge(&self, cx: &PanelCtx) -> Option<TabBadge> {
-        let build = cx.doc.last_build.as_deref();
-        let warnings = build.map_or(0, |b| warning_count(b, build_lints(cx, b)));
-        badge_for(assemble_stage::build_state(cx.doc, cx.ui), warnings)
+        let assembler = cx.doc.last_build.as_deref().map_or(0, BuildReport::warning_count);
+        badge_for(assemble_stage::build_state(cx.doc, cx.ui), assembler)
     }
 
     /// Items drawn in the tab bar to the right of the tabs.
@@ -587,8 +593,12 @@ fn weighted(ui: &Ui, role: TypeRole, weight: Weight, text: &str, color: Color32,
     text::layout_glyphs(ui.ctx(), &[(text, format)], wrap)
 }
 
-/// Draw the report in `ui`'s whole rect: the body scrolls, the CTA row stays at the bottom.
-fn show(ui: &mut Ui, model: &ReportModel) -> Option<Click> {
+/// Draw the report in `ui`'s whole rect: the body scrolls, the CTA row stays
+/// at the bottom. Unless `show_all`, a message list taller than the room left
+/// above the CTA row is folded so its last card shows in full (R89), with a
+/// "… and N more messages · Show all" line; when not even one card fits there
+/// (a short dock or large text), every card is listed and the body scrolls.
+fn show(ui: &mut Ui, model: &ReportModel, show_all: bool) -> Option<Click> {
     let p = palette(ui);
     let s = metrics(ui).s;
     let rect = ui.available_rect_before_wrap();
@@ -609,19 +619,35 @@ fn show(ui: &mut Ui, model: &ReportModel) -> Option<Click> {
         let margin = egui::Margin { left: pad as i8, right: pad as i8, top: pad as i8, bottom: (gap / 2.0) as i8 };
         egui::Frame::new().inner_margin(margin).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            // The bottom of the room above the CTA row, in this ui's (scrolled) coordinates.
+            let limit = ui.max_rect().top() + body.height() - f32::from(margin.top) - f32::from(margin.bottom);
             ui.spacing_mut().item_spacing = vec2(0.0, gap);
             status_card(ui, model, &p);
             stats_grid(ui, &model.stats, &p);
             if let Some(mix) = &model.mix {
                 mix_rows(ui, mix, &p);
             }
+            let mut folded = 0;
             if !model.messages.is_empty() {
                 wb::eyebrow(ui, model.head, Tone::Muted);
-                for (i, m) in model.messages.iter().enumerate() {
-                    if let Some(loc) = message_card(ui, m, i, &p) {
+                let cards: Vec<CardLayout> = model.messages.iter().map(|m| card_layout(ui, m, &p)).collect();
+                let heights: Vec<f32> = cards.iter().map(|c| c.height).collect();
+                let line_h = text::row_height(ui, TypeRole::Body);
+                let more_h = if model.more > 0 { line_h + gap } else { 0.0 };
+                let shown = if show_all {
+                    cards.len()
+                } else {
+                    fitting(&heights, ui.cursor().top(), limit - more_h, gap, line_h)
+                };
+                folded = cards.len() - shown;
+                for (i, (m, card)) in model.messages.iter().zip(cards).take(shown).enumerate() {
+                    if let Some(loc) = message_card(ui, m, card, i, &p) {
                         click = Some(Click::Goto(loc));
                     }
                 }
+            }
+            if folded > 0 && fold_line(ui, folded, &p) {
+                click = Some(Click::ShowAll);
             }
             if model.more > 0 {
                 let line = format!("\u{2026} and {} more \u{2014} see Problems in Write", g(model.more));
@@ -754,10 +780,51 @@ fn mix_rows(ui: &mut Ui, mix: &[MixRow], p: &Palette) {
     });
 }
 
-/// One message card: a 1 px `border` frame with a 4 px bar in the kind's
-/// colour, the bold kind, the location link and the text in one paragraph,
-/// and `×N` on the right. Returns the location when the card was clicked.
-fn message_card(ui: &mut Ui, m: &Message, index: usize, p: &Palette) -> Option<SourceLoc> {
+/// How many cards of these `heights` show in full between `top` and `limit` when the rest
+/// fold into one line of `line_h`: all of them when they all fit, and all of
+/// them too when not even one fits beside the fold line (then the body scrolls).
+pub fn fitting(heights: &[f32], top: f32, limit: f32, gap: f32, line_h: f32) -> usize {
+    let mut bottoms = Vec::with_capacity(heights.len());
+    let mut y = top;
+    for h in heights {
+        y += h;
+        bottoms.push(y);
+        y += gap;
+    }
+    if bottoms.last().is_none_or(|&b| b <= limit) {
+        return heights.len();
+    }
+    let k = bottoms.iter().take_while(|&&b| b + gap + line_h <= limit).count();
+    if k == 0 { heights.len() } else { k }
+}
+
+/// The line under a folded list: `… and N more messages ·` and the Show all
+/// link. Returns whether Show all was clicked.
+fn fold_line(ui: &mut Ui, folded: usize, p: &Palette) -> bool {
+    let noun = if folded == 1 { "message" } else { "messages" };
+    let lead = format!("\u{2026} and {} more {noun} \u{b7}", g(folded));
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0 * metrics(ui).s;
+        text::label_with_glyphs(ui, TypeRole::Body, &lead, p.muted);
+        wb::button::link(ui, SHOW_ALL).on_hover_text("List every message; the report then scrolls.").clicked()
+    })
+    .inner
+}
+
+/// The folded list's link (R89).
+pub const SHOW_ALL: &str = "Show all";
+
+/// A message card laid out for the width of its ui ([`message_card`]).
+struct CardLayout {
+    laid: GlyphText,
+    count: Option<GlyphText>,
+    /// Room under the text for `×N` when it does not fit on the last line.
+    extra: f32,
+    height: f32,
+}
+
+/// Lay out the card of `m` for [`message_card`].
+fn card_layout(ui: &Ui, m: &Message, p: &Palette) -> CardLayout {
     let s = metrics(ui).s;
     let width = ui.available_width();
     let bar = wb::CARD_BAR_W * s;
@@ -773,10 +840,6 @@ fn message_card(ui: &mut Ui, m: &Message, index: usize, p: &Palette) -> Option<S
     // The link's underline is drawn by hand just under its baseline (R61):
     // egui's underline sits at the bottom of the Body-high row, too low.
     let link = TextFormat { line_height, ..text::format(ui, TypeRole::Mono, p.accent) };
-    let link_chars = {
-        let start = m.kind.label().chars().count() + 1;
-        start..start + m.place.chars().count()
-    };
     let lead = format!("{} ", m.kind.label());
     let rest = format!(" {}", m.text);
     let mut runs: Vec<(&str, TextFormat)> = vec![(&lead, kind)];
@@ -799,6 +862,23 @@ fn message_card(ui: &mut Ui, m: &Message, index: usize, p: &Palette) -> Option<S
         _ => 0.0,
     };
     let height = laid.size().y + extra + 2.0 * pad.y;
+    CardLayout { laid, count, extra, height }
+}
+
+/// One message card: a 1 px `border` frame with a 4 px bar in the kind's
+/// colour, the bold kind, the location link and the text in one paragraph,
+/// and `×N` on the right. Returns the location when the card was clicked.
+fn message_card(ui: &mut Ui, m: &Message, card: CardLayout, index: usize, p: &Palette) -> Option<SourceLoc> {
+    let s = metrics(ui).s;
+    let width = ui.available_width();
+    let bar = wb::CARD_BAR_W * s;
+    let pad = vec2(10.0, 8.0) * s;
+    let color = m.kind.tone().color(p);
+    let CardLayout { laid, count, extra, height } = card;
+    let link_chars = {
+        let start = m.kind.label().chars().count() + 1;
+        start..start + m.place.chars().count()
+    };
     let clickable = m.loc.is_some();
     let sense = if clickable { Sense::click() } else { Sense::hover() };
     let rect = ui.allocate_space(vec2(width, height)).1;

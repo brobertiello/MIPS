@@ -573,13 +573,13 @@ pub fn lead_explanation(lead: &StatusLead) -> Option<&'static str> {
         LEAD_STOPPED => StatusKind::Error,
         LEAD_STEP_OVER => {
             return Some(
-                "Step Over (F10) runs the call at full speed and stops when it returns, or earlier at a \
+                "Step over (F10) runs the call at full speed and stops when it returns, or earlier at a \
                  breakpoint. Press Pause (F6) to stop it.",
             );
         }
         LEAD_STEP_OUT => {
             return Some(
-                "Step Out (F11) runs at full speed until the current function returns. Press Pause (F6) to \
+                "Step out (F11) runs at full speed until the current function returns. Press Pause (F6) to \
                  stop it.",
             );
         }
