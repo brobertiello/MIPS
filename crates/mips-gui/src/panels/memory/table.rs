@@ -759,7 +759,7 @@ pub fn word_tooltip(
         ui.end_row();
         ui.label(RichText::new("Instruction").weak());
         match as_instruction(fd, addr, value) {
-            Some(text) => ui.label(RichText::new(text).monospace().color(fd.pal.syn_instruction)),
+            Some(text) => ui.label(RichText::new(text).monospace().color(fd.pal.syn.ins)),
             None => ui.label(RichText::new("(not a valid instruction)").weak()),
         };
         ui.end_row();

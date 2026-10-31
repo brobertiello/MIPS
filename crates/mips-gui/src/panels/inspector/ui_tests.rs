@@ -88,10 +88,15 @@ fn the_card_of_the_next_load() {
         "Show in memory",
         "Reference: lw",
         "Show in listing",
-        "machine code 0x8fa40000",
+        "0x8fa40000",
     ] {
         assert!(text.contains(needle), "{needle:?} in {text}");
     }
+    // R67: the word stays on the links row (only the word when `machine code` would wrap it).
+    let word = h.text_rect("0x8fa40000").expect("the machine code");
+    let link = h.exact_text_rect("Show in listing").expect("the last link");
+    assert!((word.center().y - link.center().y).abs() < 4.0, "{word:?} beside {link:?}");
+    assert!(word.right() <= 560.0, "{word:?}");
     // Docked: the sections below start closed.
     assert!(text.contains("Encoding") && !text.contains("How the 32 bits are split"), "{text}");
     let p = crate::theme::palette_ctx(&h.ctx);
@@ -262,8 +267,8 @@ fn audit_three_themes(machine: impl Fn() -> Machine, mode: Mode, word: &str, wid
 }
 
 /// In Phosphor (monospace everywhere) the docked mode row is too narrow for
-/// the segments and ◀ ▶ ⌕ + Follow PC: the controls move to their own line
-/// instead of covering `Number converter`.
+/// the full segment labels and ◀ ▶ ⌕ + Follow PC: the labels shorten
+/// (`Decoder`, `Converter`) so the row stays one line, and nothing covers them (R67).
 #[test]
 fn the_mode_row_never_overlaps_in_phosphor() {
     for theme in [ThemeChoice::Light, ThemeChoice::Phosphor] {
@@ -275,21 +280,31 @@ fn the_mode_row_never_overlaps_in_phosphor() {
         );
         let mut panel = InspectorPanel::new();
         draw(&mut h, &mut panel);
-        let seg = h.exact_text_rect("Number converter").expect("the converter segment");
+        // Phosphor's wider text shortens the labels so the row stays one line (R67).
+        let seg = h
+            .exact_text_rect("Number converter")
+            .or_else(|| h.exact_text_rect("Converter"))
+            .expect("the converter segment");
         let follow = h.exact_text_rect("Follow PC").expect("Follow PC");
         for r in panel.nav_rects.iter().chain([&follow]) {
             assert!(!r.intersects(seg), "{theme:?}: {r:?} covers the segment {seg:?}");
             assert!(r.right() <= 560.0 + 0.5, "{theme:?}: {r:?} past the edge");
         }
-        if theme == ThemeChoice::Light {
-            assert!((follow.center().y - seg.center().y).abs() < 4.0, "one line in Light");
-        }
+        assert!((follow.center().y - seg.center().y).abs() < 4.0, "{theme:?}: one line");
+        assert_eq!(
+            h.exact_text_rect("Number converter").is_some(),
+            theme == ThemeChoice::Light,
+            "full labels in Light"
+        );
         // Playground: the caption is cut, never drawn over the segments.
         panel.mode = Mode::Playground;
         panel.playground.asm_input = "blt $a0, $t0, main".to_string();
         h = h.with_screen_size(560.0, 600.0);
         draw(&mut h, &mut panel);
-        let seg = h.exact_text_rect("Number converter").expect("the converter segment");
+        let seg = h
+            .exact_text_rect("Number converter")
+            .or_else(|| h.exact_text_rect("Converter"))
+            .expect("the converter segment");
         if let Some(r) = h.text_rect("works without") {
             assert!(!r.intersects(seg), "{theme:?}: caption {r:?} covers {seg:?}");
         }
@@ -339,5 +354,19 @@ fn the_painted_glyphs_are_in_the_fonts() {
     }
     for c in ['←', '→', '✕', '↓', '◀', '▶', '⌕', '⤢', '▸', '▾'] {
         assert!(crate::wb::icons::glyph_icon(c).is_some(), "{c} is painted");
+    }
+}
+
+/// The 1024 merged dock (400 px): the open Encoding section wraps its
+/// values inside the tab instead of running past its right edge.
+#[test]
+fn the_open_sections_fit_a_400_px_dock() {
+    let mut h = harness(at_load(), 400.0, 560.0);
+    let mut panel = InspectorPanel::new();
+    let text = draw(&mut h, &mut panel);
+    assert!(text.contains("Binary") && text.contains("As a number"), "the sections are open: {text}");
+    for needle in ["1000 1111 1010", "where the PC points", "unsigned"] {
+        let r = h.text_rect(needle).unwrap_or_else(|| panic!("{needle:?} in {text}"));
+        assert!(r.right() <= 400.5, "{needle:?} runs past the edge: {r:?}");
     }
 }

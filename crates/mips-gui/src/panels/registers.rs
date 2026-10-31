@@ -186,7 +186,7 @@ impl View {
     /// Text and background colours for a value of the CP0 view.
     pub fn colors(&self, changed: bool, muted: bool) -> (Color32, Color32) {
         if changed {
-            (self.pal.changed, self.pal.changed_bg)
+            (self.pal.hi_ink, self.pal.hi_bg)
         } else if muted {
             (self.pal.muted, Color32::TRANSPARENT)
         } else {

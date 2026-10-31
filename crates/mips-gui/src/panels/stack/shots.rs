@@ -103,8 +103,15 @@ fn step_until(app: &mut MipsApp, limit: usize, done: impl Fn(&MipsApp) -> bool) 
     assert!(done(app), "the state was not reached; pc = {:#x}", app.machine.cpu.pc);
 }
 
-/// Save the whole window and the bottom dock cropped from it.
+/// Save the whole window (without toasts, R45) and the bottom dock cropped from it.
 fn save(shot: &mut Shot, name: &str) {
+    // Full-app shots show no toasts (R45).
+    shot.app(|app| {
+        let ids: Vec<u64> = app.shell.notifier.toasts().iter().map(|n| n.id).collect();
+        for id in ids {
+            app.shell.notifier.dismiss(id);
+        }
+    });
     let dir = out_dir("b_stack");
     shot.save(dir.join(format!("{name}_full.png")));
     let mut rect = Rect::NOTHING;

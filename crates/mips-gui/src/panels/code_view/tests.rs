@@ -361,6 +361,22 @@ fn crumbs_of_runs_in_progress() {
     let fx = fx.step(5);
     assert_eq!(fx.crumb(), "fact.asm · main ▸ line 2 · stepping over jal fact");
     assert_eq!(fx.focus(), Some(line(2)), "the call stays in sight");
+    // R85: stepping over the recursive call inside fact(3) names fact(3), not
+    // the deeper frames the call pushes while it runs.
+    let mut fx = Fx::load(FACT).until(|m| {
+        m.call_stack().len() == 1
+            && m.program.as_ref().and_then(|p| p.text_at(m.cpu.pc)).map(|t| t.loc.line) == Some(15)
+    });
+    let info = goal_info(&fx.m, GoalKind::Over, None);
+    assert_eq!(info.call_depth, 1);
+    let goal = fx.m.step_over_goal().expect("a call");
+    fx.runner.start(Instant::now());
+    fx.runner.goal = Some(ActiveGoal { kind: StepKind::Over, goal, from: info.from, start_count: info.start_count });
+    fx.view.goal = Some(info);
+    fx.view.live = true;
+    let fx = fx.step(9);
+    assert!(fx.m.call_stack().len() >= 2, "inside the deeper call");
+    assert_eq!(fx.crumb(), "fact.asm · main ▸ fact(3) ▸ line 15 · stepping over jal fact");
     // Step Out from main runs like Continue.
     let mut fx = Fx::load(FACT).step(1);
     let info = goal_info(&fx.m, GoalKind::Out, None);

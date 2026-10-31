@@ -4,6 +4,9 @@
 use super::diagram::{self, CellLook};
 use super::text::{self, Tone};
 use crate::theme::Palette;
+use crate::wb::Icon;
+use crate::wb::button::{ButtonKind, ButtonSize, WbButton, small_button};
+use crate::wb::chip::toggle_chip;
 use eframe::egui::{self, Color32, FontId, RichText, Sense, Stroke, Vec2, text::LayoutJob, text::TextFormat, vec2};
 use mips_core::Program;
 use mips_core::isa::DisasmOptions;
@@ -130,7 +133,7 @@ pub fn legend(ui: &mut egui::Ui) {
             ui.painter(),
             egui::pos2(rect.left() + 4.0, y - 4.0),
             egui::pos2(rect.right() - 4.0, y + 4.0),
-            Stroke::new(1.6, p.info),
+            Stroke::new(1.6, p.accent),
         );
         response.on_hover_text(
             "A forwarding path: the value goes from a pipeline register (EX/MEM or MEM/WB) straight to the \
@@ -139,7 +142,7 @@ pub fn legend(ui: &mut egui::Ui) {
         ui.weak("forwarding");
         ui.add_space(6.0);
         let (rect, response) = ui.allocate_exact_size(chip_size(ui), Sense::hover());
-        ui.painter().rect_filled(rect.shrink(1.0), 3.0, p.current_line_bg);
+        ui.painter().rect_filled(rect.shrink(1.0), 3.0, p.cur_bg);
         response
             .on_hover_text("The highlighted column is the cycle shown in the snapshot. Click a column to pick one.");
         ui.weak("selected cycle");
@@ -197,17 +200,17 @@ pub fn stats(ui: &mut egui::Ui, totals: &Totals, window: &WindowStats, skipped: 
             ui,
             "CPI",
             format!("{:.2}", totals.steady_cpi),
-            if totals.steady_cpi > 1.0005 { p.warning } else { p.success },
+            if totals.steady_cpi > 1.0005 { p.warn } else { p.ok },
             &cpi_tip(totals.cpi),
         );
-        stat(ui, "Stalls", totals.stalls.to_string(), tone(totals.stalls, p.warning), STALLS_TIP);
+        stat(ui, "Stalls", totals.stalls.to_string(), tone(totals.stalls, p.warn), STALLS_TIP);
         stat(ui, "Flushed", totals.squashed.to_string(), tone(totals.squashed, p.error), FLUSHED_TIP);
-        stat(ui, "Forwarded", totals.forwards.to_string(), tone(totals.forwards, p.info), FORWARDED_TIP);
+        stat(ui, "Forwarded", totals.forwards.to_string(), tone(totals.forwards, p.accent), FORWARDED_TIP);
         ui.separator();
         ui.weak(super::compact::window_line(window))
             .on_hover_text("Statistics for the rows currently shown in the diagram.");
         if skipped > 0 {
-            ui.label(RichText::new(dropped_notice(skipped)).color(p.warning)).on_hover_text(DROPPED_TIP);
+            ui.label(RichText::new(dropped_notice(skipped)).color(p.warn)).on_hover_text(DROPPED_TIP);
         }
     });
 }
@@ -219,6 +222,11 @@ pub fn dropped_notice(skipped: u64) -> String {
     format!("Older instructions dropped: {older} not in this timeline; cycle {} = fetch of #{skipped}", skipped + 1)
 }
 
+/// A ◀ / ▶ cycle button: a kit Mini button with a painted triangle.
+fn nav_button(ui: &mut egui::Ui, icon: Icon, enabled: bool) -> egui::Response {
+    WbButton::new("").icon(icon).kind(ButtonKind::Secondary).size(ButtonSize::Mini).enabled(enabled).show(ui)
+}
+
 /// The "this cycle" snapshot: what each of the five stages holds in `cycle`.
 pub fn snapshot(ui: &mut egui::Ui, labeler: &Labeler, view: &mut ViewState, span: (u64, u64)) {
     let t = labeler.timeline;
@@ -228,17 +236,16 @@ pub fn snapshot(ui: &mut egui::Ui, labeler: &Labeler, view: &mut ViewState, span
     let newest = t.newest_known_cycle();
     ui.horizontal(|ui| {
         ui.strong(format!("Cycle {cycle}"));
-        let prev = ui.add_enabled(cycle > span.0, egui::Button::new("\u{23f4}").small());
+        let prev = nav_button(ui, Icon::Back, cycle > span.0);
         if prev.on_hover_text("Previous cycle").clicked() {
             view.pinned_cycle = Some(cycle - 1);
         }
-        let next = ui.add_enabled(cycle < span.1, egui::Button::new("\u{23f5}").small());
+        let next = nav_button(ui, Icon::Play, cycle < span.1);
         if next.on_hover_text("Next cycle").clicked() {
             view.pinned_cycle = Some(cycle + 1);
         }
         if view.pinned_cycle.is_some() && view.pinned_cycle != newest {
-            if ui
-                .small_button("Newest")
+            if small_button(ui, "Newest", true)
                 .on_hover_text("Follow the newest cycle again (the cycle the last executed instruction was fetched).")
                 .clicked()
             {
@@ -304,11 +311,11 @@ pub fn hazard_list(ui: &mut egui::Ui, t: &PipelineTimeline, start: usize, view: 
     let normal = ui.visuals().text_color();
     ui.horizontal_wrapped(|ui| {
         ui.strong("Hazards").on_hover_text("Everything that slowed down, or was sped up for, the instructions shown.");
-        ui.toggle_value(&mut view.show_stall_notes, "Stalls")
+        toggle_chip(ui, &mut view.show_stall_notes, "Stalls")
             .on_hover_text("Data hazards that cost stall cycles (load-use, branch operands, no forwarding).");
-        ui.toggle_value(&mut view.show_forwarding_notes, "Forwarding")
+        toggle_chip(ui, &mut view.show_forwarding_notes, "Forwarding")
             .on_hover_text("Data hazards that forwarding resolved without a stall.");
-        ui.toggle_value(&mut view.show_control_notes, "Control")
+        toggle_chip(ui, &mut view.show_control_notes, "Control")
             .on_hover_text("Branches and jumps (taken or not), exceptions and interrupts.");
     });
     let font = egui::TextStyle::Body.resolve(ui.style());
@@ -329,7 +336,7 @@ pub fn hazard_list(ui: &mut egui::Ui, t: &PipelineTimeline, start: usize, view: 
             shown += 1;
             let tone_c = diagram::tone_color(&p, text::note_tone(n.kind), normal);
             // The selected instruction's notes get an accent on cycle and number.
-            let accent = if view.selected_seq == Some(e.seq) { p.pc_marker } else { p.muted };
+            let accent = if view.selected_seq == Some(e.seq) { p.cur_bar } else { p.muted };
             // "cycle 6  #2 add  load-use hazard on $t1: lw result is ..." with the
             // part before the colon in the hazard's colour.
             let (head, rest) = text::split_note(&n.text);

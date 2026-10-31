@@ -181,11 +181,26 @@ impl MachinePanel {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut PanelCtx) {
+        // Popped out (a floating window, above the main dock's layer), the
+        // boxes keep 120 px and a narrower window scrolls (RC §7.1, R54).
+        let min_w = popped_min_width(ui);
+        if ui.layer_id().order != egui::Order::Background && ui.available_width() < min_w {
+            egui::ScrollArea::horizontal().id_salt("mips-machine-popped").auto_shrink([false, false]).show(ui, |ui| {
+                let size = vec2(min_w, ui.available_height());
+                self.view(ui, size, cx);
+            });
+        } else {
+            self.view(ui, ui.available_size(), cx);
+        }
+    }
+
+    /// The view in a `size` rect.
+    fn view(&mut self, ui: &mut Ui, size: egui::Vec2, cx: &mut PanelCtx) {
         let p = palette(ui);
         let s = metrics(ui).s;
         let model = self.model(cx).clone();
         let strip = self.top_strip.clone();
-        let (full, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        let (full, _) = ui.allocate_exact_size(size, Sense::hover());
         #[cfg(test)]
         {
             self.shown = Some(full);
@@ -408,10 +423,8 @@ fn paint_view(
     if let Some(wb) = &model.write_back {
         let regs = model.path.iter().position(|b| matches!(b.part, Part::Regs | Part::Cp0));
         if let (Some(from), Some(to)) = (regs, model.last_active()) {
-            // `jal` writes $ra from the PC side: the last active box is then left of Regs.
-            let (a, b) = (rects[from].center().x, rects[to].center().x);
-            let left = a.min(b);
-            let right = a.max(b).max(left + sc.px(20.0));
+            let (left, right) = write_back_span(inner, &rects, from, to);
+            let right = right.max(left + sc.px(20.0));
             let top = path_bottom + sc.px(4.0);
             let bottom = top + sc.px(if compact { 12.0 } else { 14.0 });
             let stroke = Stroke::new(sc.px(2.0), p.mem_border);
@@ -448,8 +461,9 @@ fn paint_view(
         }
     }
 
-    // 5. Segments.
-    let seg_top = seg_top.max(y + sc.px(gap));
+    // 5. Segments: at the bottom, but never more than a band of BAND_MAX
+    //    under the path in a tall dock (R67); the free room stays below.
+    let seg_top = seg_top.min(y + sc.px(BAND_MAX)).max(y + sc.px(gap));
     let seg_rects = seg_rects(&sc, inner, seg_top, seg_h, &model.segments);
     for (i, (seg, r)) in model.segments.iter().zip(&seg_rects).enumerate() {
         paint_segment(ui, painter, *r, seg, &p);
@@ -462,7 +476,7 @@ fn paint_view(
     }
 
     // 6. Bus line.
-    let bus_y = (seg_top + seg_h + sc.px(gap)).max(bus_top);
+    let bus_y = seg_top + seg_h + sc.px(gap);
     let muted = fmt(ui, TypeRole::Ui, Weight::Regular, p.muted);
     // The hint goes when compact, and when the bus text would not fit beside it
     // (the wider Phosphor mono): the bus says more than the hint.
@@ -484,6 +498,26 @@ fn paint_view(
     clicked
 }
 
+/// Where the write-back bracket starts.
+pub const WRITE_BACK_LEFT: f32 = 0.30;
+/// How far from the right of the path row the bracket ends when it reaches the last box.
+pub const WRITE_BACK_RIGHT_INSET: f32 = 0.06;
+
+/// The write-back bracket's left and right x (R54, the boards' `margin: 0 6% 0 30%`):
+/// it starts at 30 % of the path row's width and runs to the centre of the
+/// last active box, or to 6 % short of the row's end when that is the last box.
+/// `jal` writes `$ra` from the PC side (the last active box is left of Regs):
+/// then it joins the two centres.
+pub fn write_back_span(row: Rect, rects: &[Rect], regs: usize, last_active: usize) -> (f32, f32) {
+    let (a, b) = (rects[regs].center().x, rects[last_active].center().x);
+    if last_active < regs {
+        return (a.min(b), a.max(b));
+    }
+    let left = row.left() + WRITE_BACK_LEFT * row.width();
+    let right = if last_active + 1 == rects.len() { row.right() - WRITE_BACK_RIGHT_INSET * row.width() } else { b };
+    (left.min(a), right)
+}
+
 /// The alert's chip text: its first clause (`Store blocked`).
 pub fn alert_title(alert: &str) -> String {
     let cut = [": ", " — ", ". ", ", "].iter().filter_map(|sep| alert.find(sep)).min().unwrap_or(alert.len());
@@ -493,6 +527,21 @@ pub fn alert_title(alert: &str) -> String {
     } else {
         title.to_string()
     }
+}
+
+/// The most room between the path (or its write-back loop and alert) and
+/// the segment strip (board px, R67).
+pub const BAND_MAX: f32 = 28.0;
+
+/// The narrowest a path box gets in the popped-out window (board px).
+pub const POPPED_BOX_MIN: f32 = 120.0;
+
+/// The width that keeps the five boxes at [`POPPED_BOX_MIN`]: boxes, arrows
+/// with their gaps, and the 14 px padding.
+pub fn popped_min_width(ui: &Ui) -> f32 {
+    let sc = Scale { s: metrics(ui).s, k: sans_px(ui) };
+    let n = 5.0;
+    n * sc.px(POPPED_BOX_MIN) + (n - 1.0) * (12.0 * sc.k + 2.0 * sc.px(4.0)) + 2.0 * sc.px(14.0)
 }
 
 /// Height of a box: 2 px border, pad, name and value lines of 15 px.

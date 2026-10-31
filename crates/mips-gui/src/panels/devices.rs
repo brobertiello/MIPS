@@ -168,7 +168,10 @@ impl DevicesPanel {
             Mode::Settings => 258.0,
             Mode::Keys => 196.0,
         };
-        let left_w = metrics::text_w(ui, left_px, false);
+        // The Normal column holds the 160 px display and wrapping notes: it
+        // keeps the board's 200 px, so the four status chips fit on one row
+        // beside it (DockRunTopDevices); the others hold text-width controls.
+        let left_w = if mode == Mode::Normal { left_px * s } else { metrics::text_w(ui, left_px, false) };
         let gap = 14.0 * s;
         let gap_y = match mode {
             Mode::Normal => 6.0,

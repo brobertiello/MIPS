@@ -209,6 +209,7 @@ fn rows_box(ui: &mut Ui, rows: &mut usize, max: usize) -> Response {
 pub fn options_row(ui: &mut Ui, s: &mut PipelineSettings, view: &mut ViewState, delay_slots: bool, max_rows: usize) {
     let p = palette(ui);
     let k = metrics(ui).s;
+    let mut wrapped = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0 * k;
         mini_check(ui, &mut s.forwarding, "Forwarding").on_hover_text(super::FORWARDING_TIP);
@@ -223,29 +224,56 @@ pub fn options_row(ui: &mut Ui, s: &mut PipelineSettings, view: &mut ViewState, 
         let (r, _) = ui.allocate_exact_size(rows.size(), Sense::hover());
         rows.paint(ui.painter(), r.min, p.ink);
         rows_box(ui, &mut s.rows, max_rows).on_hover_text(super::ROWS_TIP);
-        // The delay-slot indicator takes what the Legend toggle and (?) leave,
-        // cut with `…` (or left out) in a narrow dock.
-        let ds = if delay_slots { "Delay slots: on" } else { "Delay slots: off" };
-        let right_w = legend_size(ui).x + measure(ui, "(?)").x + 3.0 * ui.spacing().item_spacing.x;
-        let room = ui.available_width() - right_w;
-        if room >= 24.0 * k {
-            let laid = one_line(ui, &[(ds, text::format(ui, TypeRole::Micro, p.muted))], room);
-            let (r, resp) = ui.allocate_exact_size(laid.size(), Sense::hover());
-            laid.paint(ui.painter(), r.min, p.muted);
-            if laid.galley.elided {
-                resp.on_hover_text(format!("{ds}\n\n{}", super::DELAY_SLOTS_TIP));
-            } else {
-                resp.on_hover_text(super::DELAY_SLOTS_TIP);
-            }
+        // Legend and (?) go to a row of their own when they no longer fit
+        // (a 380 px dock, 24 pt text) instead of covering Rows.
+        if ui.available_width() < right_w(ui) {
+            wrapped = true;
+            return;
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        right_side(ui, view, delay_slots);
+    });
+    if wrapped {
+        ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0 * k;
-            let q = one_line(ui, &[("(?)", text::format(ui, TypeRole::Micro, p.muted))], f32::INFINITY);
-            let (r, resp) = ui.allocate_exact_size(q.size(), Sense::hover());
-            q.paint(ui.painter(), r.min, p.muted);
-            resp.on_hover_text(super::ABOUT);
-            legend_toggle(ui, &mut view.show_legend).on_hover_text("Show what the cells, colours and marks mean.");
+            right_side(ui, view, delay_slots);
         });
+    }
+}
+
+/// The width the Legend toggle and (?) take with their gaps.
+fn right_w(ui: &Ui) -> f32 {
+    legend_size(ui).x + measure(ui, "(?)").x + 3.0 * ui.spacing().item_spacing.x
+}
+
+/// The right of the options row: the delay-slot indicator (cut with `…` or
+/// left out when narrow), then `Legend` and `(?)` at the right end.
+fn right_side(ui: &mut Ui, view: &mut ViewState, delay_slots: bool) {
+    let p = palette(ui);
+    let k = metrics(ui).s;
+    let ds = if delay_slots { "Delay slots: on" } else { "Delay slots: off" };
+    let room = ui.available_width() - right_w(ui);
+    if room >= 24.0 * k {
+        let laid = one_line(ui, &[(ds, text::format(ui, TypeRole::Micro, p.muted))], room);
+        let (r, resp) = ui.allocate_exact_size(laid.size(), Sense::hover());
+        laid.paint(ui.painter(), r.min, p.muted);
+        if laid.galley.elided {
+            resp.on_hover_text(format!(
+                "{ds}
+
+{}",
+                super::DELAY_SLOTS_TIP
+            ));
+        } else {
+            resp.on_hover_text(super::DELAY_SLOTS_TIP);
+        }
+    }
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0 * k;
+        let q = one_line(ui, &[("(?)", text::format(ui, TypeRole::Micro, p.muted))], f32::INFINITY);
+        let (r, resp) = ui.allocate_exact_size(q.size(), Sense::hover());
+        q.paint(ui.painter(), r.min, p.muted);
+        resp.on_hover_text(super::ABOUT);
+        legend_toggle(ui, &mut view.show_legend).on_hover_text("Show what the cells, colours and marks mean.");
     });
 }
 

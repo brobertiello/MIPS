@@ -319,7 +319,10 @@ impl MemoryPanel {
         let footer_h = text::row_height(ui, TypeRole::Caption);
         let card = if self.cells.edit.is_some() { self.card_h + gap } else { 0.0 };
         let min_h = table::Metrics::new(ui).row_h * 4.0;
-        let table_h = (ui.available_height() - footer_h - gap - card).max(min_h);
+        // Four rows at least (beside an edit card), but never under the footer
+        // (24 pt text in a short dock).
+        let above_footer = (ui.available_height() - footer_h - gap).max(1.0);
+        let table_h = (above_footer - card).max(min_h.min(above_footer));
         let width = ui.available_width();
         let binary = self.binary_layout(ui.ctx(), cx.settings.mem_format);
         if binary != self.binary.shown {
@@ -500,6 +503,7 @@ impl MemoryPanel {
     fn goto_row(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx, s: f32) {
         let p = theme::palette(ui);
         let height = text::row_height(ui, TypeRole::Ui).max(24.0 * s);
+        let mut wrapped = false;
         ui.allocate_ui_with_layout(vec2(ui.available_width(), height), Layout::left_to_right(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0 * s;
             let bold = text::font_weighted(ui, TypeRole::Ui, Weight::SemiBold);
@@ -565,8 +569,30 @@ impl MemoryPanel {
             let (r, _) = dropdown_chip(ui, "memory_format", label, |ui| format_menu(ui, fmt));
             r.on_hover_text(FORMAT_TIP);
 
+            // ◀ page ▶ cannot be cut: it goes to a row of its own when the
+            // dropdowns leave too little room (24 pt text in a narrow dock).
+            if self.pager_shown(ui, cx) && ui.available_width() < pager_width(ui, s) + 6.0 * s {
+                wrapped = true;
+                return;
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.note(ui, cx, s));
         });
+        if wrapped {
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), height),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    self.note(ui, cx, s);
+                },
+            );
+        }
+    }
+
+    /// Whether the Go to row's note is the ◀ page ▶ pager.
+    fn pager_shown(&self, ui: &egui::Ui, cx: &PanelCtx) -> bool {
+        self.goto_error.is_none()
+            && !cx.run_view.live
+            && !(double_view(ui.ctx(), cx.settings.mem_format) && self.mode == ViewMode::Words)
     }
 
     /// The Go to row's right note: the go-to error, "● live snapshot", the
@@ -751,6 +777,13 @@ impl MemoryPanel {
         let rows = self.live_rows.get_or_update(cx.run_view.snapshot_gen, Default::default);
         *rows.borrow_mut().entry(addr).or_insert_with(read)
     }
+}
+
+/// The width of ◀ page ▶ (two [`page_button`]s, the label and 3 px gaps).
+fn pager_width(ui: &egui::Ui, s: f32) -> f32 {
+    let button = text::font(ui, TypeRole::Ui).size * 0.9;
+    let label = text::glyph_text(ui, TypeRole::Ui, "page", egui::Color32::PLACEHOLDER, TextWrapping::no_max_width());
+    2.0 * button + label.size().x + 2.0 * 3.0 * s
 }
 
 /// A ◀ / ▶ paging button: a painted triangle, `ink`, `accent` on hover.
