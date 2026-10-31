@@ -595,6 +595,7 @@ impl CodeViewPanel {
     }
 
     /// Select (and reveal) the row of a source line; `None` clears the selection.
+    #[cfg(test)]
     pub fn select_loc(&mut self, loc: Option<SourceLoc>) {
         self.selected = loc;
         self.reveal = loc;

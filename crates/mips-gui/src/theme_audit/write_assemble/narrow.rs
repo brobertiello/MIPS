@@ -9,7 +9,7 @@ use crate::panels::testing::scenarios::{Scenario, scenario};
 use crate::panels::testing::{self, TestCtx};
 use crate::panels::{Action, PanelCtx, Panels, Tab};
 use crate::settings::ThemeChoice;
-use crate::workbench::{LayoutMode, Stage};
+use crate::workbench::Stage;
 use eframe::egui::{self, Pos2, Rect, Shape, Vec2, pos2, vec2};
 
 /// A painted text run: its text, where it was painted and its clip rect.
@@ -135,7 +135,6 @@ fn tab_problems(s: Scenario, tab: Tab, width: f32) -> Vec<String> {
                 nav: &mut t.nav,
                 actions: &mut t.actions,
                 stage: s.stage(),
-                mode: LayoutMode::Medium,
                 ui: &t.ui,
                 run_view: &t.run_view,
                 breakpoints: &t.breakpoints,

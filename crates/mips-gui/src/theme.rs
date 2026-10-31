@@ -9,10 +9,8 @@
 //! `label` / `ok` / `warn` never on field, Dark `error` never on field), and
 //! `panels::testing::audit` checks them on painted frames.
 //!
-//! The canonical token names (`panel`, `ink`, `accent`, `cur_bg`, …) are the
-//! design system's. The legacy names (`current_line_bg`, `pc_marker`,
-//! `changed`, …) hold identical values, so code that still uses them restyles
-//! for free; new code uses the canonical names.
+//! The token names (`panel`, `ink`, `accent`, `cur_bg`, …) are the design
+//! system's.
 //!
 //! Colour values exist only in this file.
 
@@ -214,41 +212,6 @@ pub struct Palette {
     pub stage: [(Color32, Color32); 7],
     /// Distinct colours for instruction bit-fields (op, rs, rt, rd, shamt, funct / imm ...).
     pub fields: [Color32; 8],
-    // legacy aliases: identical values, kept so untouched code restyles for free
-    /// = `cur_bg`: background tint for the row/line of the instruction about to execute.
-    pub current_line_bg: Color32,
-    /// = `cur_bar`: accent for the current-PC arrow/marker.
-    pub pc_marker: Color32,
-    /// = `hi_ink`: text colour for values that changed in the last step / run.
-    pub changed: Color32,
-    /// = `hi_bg`: background tint for changed values / recently written memory.
-    pub changed_bg: Color32,
-    /// = `bp`: breakpoint dot.
-    pub breakpoint: Color32,
-    /// = `warn`.
-    pub warning: Color32,
-    /// = `ok`.
-    pub success: Color32,
-    /// = `accent`.
-    pub info: Color32,
-    /// = `syn.ins`.
-    pub syn_instruction: Color32,
-    /// = `syn.pseudo`.
-    pub syn_pseudo: Color32,
-    /// = `syn.dir`.
-    pub syn_directive: Color32,
-    /// = `syn.reg`.
-    pub syn_register: Color32,
-    /// = `syn.num`.
-    pub syn_number: Color32,
-    /// = `syn.string`.
-    pub syn_string: Color32,
-    /// = `syn.com`.
-    pub syn_comment: Color32,
-    /// = `syn.lab` (= `label`).
-    pub syn_label: Color32,
-    /// = `syn.mac`.
-    pub syn_macro: Color32,
 }
 
 impl Palette {
@@ -261,9 +224,6 @@ impl Palette {
         self.id == ThemeId::Phosphor
     }
 }
-
-/// The design system's name for the palette (sibling specs say `Tokens`).
-pub type Tokens = Palette;
 
 /// `#RRGGBB` as an opaque colour.
 const fn hex(rgb: u32) -> Color32 {
@@ -439,23 +399,6 @@ pub const LIGHT: Palette = Palette {
         hex(0xA21CAF),
         hex(0x4A5B74),
     ],
-    current_line_bg: hex(L_HI_BG),
-    pc_marker: hex(L_LABEL),
-    changed: hex(L_HI_INK),
-    changed_bg: hex(L_HI_BG),
-    breakpoint: hex(L_ERROR),
-    warning: hex(L_WARN),
-    success: hex(L_OK),
-    info: hex(L_ACCENT),
-    syn_instruction: L_SYN.ins,
-    syn_pseudo: L_SYN.pseudo,
-    syn_directive: L_SYN.dir,
-    syn_register: L_SYN.reg,
-    syn_number: L_SYN.num,
-    syn_string: L_SYN.string,
-    syn_comment: L_SYN.com,
-    syn_label: L_SYN.lab,
-    syn_macro: L_SYN.mac,
 };
 
 // ---------------------------------------------------------------------------
@@ -609,23 +552,6 @@ pub const DARK: Palette = Palette {
         hex(0xE39BD0),
         hex(0xB5BAC1),
     ],
-    current_line_bg: hex(D_HI_BG),
-    pc_marker: hex(D_AMBER),
-    changed: hex(D_AMBER),
-    changed_bg: hex(D_HI_BG),
-    breakpoint: hex(D_ERROR),
-    warning: hex(D_AMBER),
-    success: hex(D_OK),
-    info: hex(D_ACCENT),
-    syn_instruction: D_SYN.ins,
-    syn_pseudo: D_SYN.pseudo,
-    syn_directive: D_SYN.dir,
-    syn_register: D_SYN.reg,
-    syn_number: D_SYN.num,
-    syn_string: D_SYN.string,
-    syn_comment: D_SYN.com,
-    syn_label: D_SYN.lab,
-    syn_macro: D_SYN.mac,
 };
 
 // ---------------------------------------------------------------------------
@@ -776,23 +702,6 @@ pub const PHOSPHOR: Palette = Palette {
         hex(0xFF9B9B),
         hex(0x5ED27E),
     ],
-    current_line_bg: hex(P_GREEN),
-    pc_marker: hex(P_WHITE),
-    changed: hex(P_BLACK),
-    changed_bg: hex(P_GREEN),
-    breakpoint: hex(P_ERROR),
-    warning: hex(P_WARN),
-    success: hex(P_GREEN),
-    info: hex(P_MINT),
-    syn_instruction: P_SYN.ins,
-    syn_pseudo: P_SYN.pseudo,
-    syn_directive: P_SYN.dir,
-    syn_register: P_SYN.reg,
-    syn_number: P_SYN.num,
-    syn_string: P_SYN.string,
-    syn_comment: P_SYN.com,
-    syn_label: P_SYN.lab,
-    syn_macro: P_SYN.mac,
 };
 
 /// Palette matching the context's current visuals.
@@ -805,12 +714,8 @@ pub fn palette(ui: &Ui) -> Palette {
     *ThemeId::from_visuals(ui.visuals()).palette()
 }
 
-/// The design-system name of [`palette`].
-pub fn tokens(ui: &Ui) -> Palette {
-    palette(ui)
-}
-
 /// WCAG relative luminance of an opaque colour.
+#[cfg(test)]
 pub fn luminance(c: Color32) -> f32 {
     fn linear(c: u8) -> f32 {
         let c = f32::from(c) / 255.0;
@@ -820,6 +725,7 @@ pub fn luminance(c: Color32) -> f32 {
 }
 
 /// WCAG contrast ratio of two opaque colours (1 … 21).
+#[cfg(test)]
 pub fn contrast(a: Color32, b: Color32) -> f32 {
     let (la, lb) = (luminance(a), luminance(b));
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
@@ -832,26 +738,9 @@ mod tests {
     const THEMES: [&Palette; 3] = [&LIGHT, &DARK, &PHOSPHOR];
 
     #[test]
-    fn legacy_aliases_equal_their_canonical_tokens() {
+    fn syntax_tokens_follow_their_base_tokens() {
         for p in THEMES {
-            assert_eq!(p.current_line_bg, p.cur_bg);
-            assert_eq!(p.pc_marker, p.cur_bar);
-            assert_eq!(p.changed, p.hi_ink);
-            assert_eq!(p.changed_bg, p.hi_bg);
-            assert_eq!(p.breakpoint, p.bp);
-            assert_eq!(p.warning, p.warn);
-            assert_eq!(p.success, p.ok);
-            assert_eq!(p.info, p.accent);
-            assert_eq!(p.syn_instruction, p.syn.ins);
-            assert_eq!(p.syn_pseudo, p.syn.pseudo);
-            assert_eq!(p.syn_directive, p.syn.dir);
-            assert_eq!(p.syn_register, p.syn.reg);
-            assert_eq!(p.syn_number, p.syn.num);
-            assert_eq!(p.syn_string, p.syn.string);
-            assert_eq!(p.syn_comment, p.syn.com);
-            assert_eq!(p.syn_label, p.syn.lab);
-            assert_eq!(p.syn_macro, p.syn.mac);
-            // SS §1.1: syn_label = label, info = accent; WA §1.1: comments are faint.
+            // SS §1.1: syn_label = label; WA §1.1: comments are faint.
             assert_eq!(p.syn.lab, p.label);
             assert_eq!(p.syn.com, p.faint);
         }

@@ -97,6 +97,7 @@ pub fn format_label(ctx: &egui::Context, mem_format: NumFormat) -> &'static str 
 /// The choices of a memory-format selector: [`MEM_FORMATS`] with **Double**
 /// after Float, as kit menu rows (`wb::menu`) with a check on the format
 /// shown. The one list of formats, so every selector offers the same ones.
+#[cfg(test)]
 pub fn format_choices(ui: &mut egui::Ui, mem_format: &mut NumFormat) {
     let _ = pick_format(ui, mem_format);
 }
@@ -268,6 +269,7 @@ impl MemoryPanel {
     }
 
     /// The view shown.
+    #[cfg(test)]
     pub fn mode(&self) -> ViewMode {
         self.mode
     }

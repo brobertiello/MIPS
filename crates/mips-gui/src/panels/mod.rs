@@ -45,8 +45,8 @@ use crate::export::ExportKind;
 use crate::run_state::RunView;
 use crate::settings::{Settings, SettingsFocus};
 use crate::status_bar::NoteKind;
-use crate::workbench::{DockGroup, LayoutMode, Stage};
-use eframe::egui::{RichText, Ui};
+use crate::workbench::{DockGroup, Stage};
+use eframe::egui::Ui;
 use mips_core::cpu::CpuState;
 use mips_core::isa::Op;
 use mips_core::{Machine, SourceLoc};
@@ -239,7 +239,6 @@ pub struct TabBadge {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BadgeMark {
     Error,
-    Warn,
     Info,
     Partial,
     ErrorCross,
@@ -441,7 +440,6 @@ pub struct PanelCtx<'a> {
     pub nav: &'a mut Nav,
     pub actions: &'a mut Vec<Action>,
     pub stage: Stage,
-    pub mode: LayoutMode,
     pub ui: &'a UiState,
     pub run_view: &'a RunView,
     pub breakpoints: &'a BreakpointBook,
@@ -467,12 +465,6 @@ impl PanelCtx<'_> {
     pub fn note(&mut self, kind: NoteKind, text: impl Into<String>) {
         self.actions.push(Action::Note(kind, text.into()));
     }
-}
-
-/// The one-line notice a tab shows until its owner builds it.
-pub fn placeholder(ui: &mut Ui, tab: Tab) {
-    ui.add_space(8.0);
-    ui.label(RichText::new(format!("The {} tab is not available yet.", tab.title())).weak());
 }
 
 /// One instance of every panel.

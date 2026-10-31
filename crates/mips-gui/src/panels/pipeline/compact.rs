@@ -698,16 +698,13 @@ pub fn body(ui: &mut Ui, input: &BodyInput, view: &mut ViewState, grid: &mut Gri
         let y = rows_top + k as f32 * geo.pitch();
         let row = input.rows[r];
         if let Some(label) = input.labels.get(r) {
-            paint_label(
-                ui,
-                &painter,
-                Rect::from_min_size(pos2(rect.left(), y), vec2(geo.label_w - 4.0 * s, geo.row_h)),
+            let selected = matches!(row, RowRef::Entry(i) if view.selected_seq.is_some() && t.entries.get(i).map(|e| e.seq) == view.selected_seq);
+            let at = LabelAt {
+                rect: Rect::from_min_size(pos2(rect.left(), y), vec2(geo.label_w - 4.0 * s, geo.row_h)),
                 label,
-                t,
-                row,
-                view,
-                &p,
-            );
+                selected,
+            };
+            paint_label(ui, &painter, &at, &p);
         }
         for i in 0..geo.cols {
             let c = page_first + i;
@@ -890,20 +887,17 @@ pub fn body(ui: &mut Ui, input: &BodyInput, view: &mut ViewState, grid: &mut Gri
     events
 }
 
+/// A row label to paint: where, what, and whether its row is selected.
+struct LabelAt<'a> {
+    rect: Rect,
+    label: &'a RowLabel,
+    selected: bool,
+}
+
 /// Paint a row's label: Mono, cut with `…`; the newest or selected row
 /// bold; squashed rows `(squashed)` struck through in `disabled`.
-#[allow(clippy::too_many_arguments)]
-fn paint_label(
-    ui: &Ui,
-    painter: &egui::Painter,
-    r: Rect,
-    label: &RowLabel,
-    t: &PipelineTimeline,
-    row: RowRef,
-    view: &ViewState,
-    p: &Palette,
-) {
-    let selected = matches!(row, RowRef::Entry(i) if view.selected_seq.is_some() && t.entries.get(i).map(|e| e.seq) == view.selected_seq);
+fn paint_label(ui: &Ui, painter: &egui::Painter, at: &LabelAt, p: &Palette) {
+    let LabelAt { rect: r, label, selected } = *at;
     let weight = if (label.newest || selected) && !label.struck { Weight::SemiBold } else { Weight::Regular };
     let color = if label.struck {
         p.disabled

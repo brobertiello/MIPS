@@ -79,9 +79,7 @@ impl MipsApp {
             revision,
             diagnostics: report.diagnostics.clone(),
             files: report.files.clone(),
-            symbols: report.symbols.clone(),
             lints,
-            took,
             pending: false,
         };
         let key = LiveKey { revision, opts, lints: self.settings.lint_hints };

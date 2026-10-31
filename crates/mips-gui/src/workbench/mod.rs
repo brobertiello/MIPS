@@ -2,7 +2,7 @@
 //!
 //! Each stage keeps its own [`StageLayout`] with the default tree of SS §5.3.
 //! Every frame the active stage's dock is kept to the normalisation rules of
-//! SS §5.5 ([`layout::normalize`]); tabs hidden with `ToggleTab` stay hidden
+//! SS §5.5 ([`layout::normalize`]); tabs hidden with `toggle_tab` stay hidden
 //! until Focus, Go to panel or Reset layout shows them again.
 //!
 //! [`Workbench::prepare`] anchors the designed gaps to the px targets of the
@@ -120,7 +120,7 @@ pub struct StageLayout {
     /// View ▸ Console / Machine dock / Registers dock unticked.
     #[serde(default)]
     pub hidden_groups: Vec<DockGroup>,
-    /// Tabs hidden with `Command::ToggleTab`; normalisation never re-adds them.
+    /// Tabs hidden with [`Workbench::toggle_tab`]; normalisation never re-adds them.
     #[serde(default)]
     pub hidden_tabs: Vec<Tab>,
 }
@@ -274,15 +274,10 @@ impl Workbench {
     }
 
     /// The dock of the active stage, mutably.
+    #[cfg(test)]
     pub fn dock_mut(&mut self) -> &mut DockState<Tab> {
         let kind = self.active_kind();
         &mut self.kind_layout_mut(kind).dock
-    }
-
-    /// A stage's layout (Run uses `run_compact` in the Compact mode).
-    pub fn layout_for(&mut self, stage: Stage) -> &mut StageLayout {
-        let kind = self.kind_of(stage);
-        self.kind_layout_mut(kind)
     }
 
     /// Show a stage.
@@ -358,6 +353,7 @@ impl Workbench {
 
     /// Whether `tab` is open in its home stage's dock (the console tabs of the
     /// Compact Run dock live in the drawer).
+    #[cfg(test)]
     pub fn is_open(&self, tab: Tab) -> bool {
         let kind = self.kind_of(tab.stage());
         let layout = self.kind_layout(kind);
@@ -385,6 +381,7 @@ impl Workbench {
     /// Hide an open tab (it stays hidden, also through normalisation, until
     /// Focus, Go to panel or Reset layout), or show a hidden one in its home
     /// group. The stage does not change. A primary tab is always shown.
+    #[cfg(test)]
     pub fn toggle_tab(&mut self, tab: Tab) {
         let kind = self.kind_of(tab.stage());
         if !kind.holds(tab) {

@@ -69,32 +69,10 @@ use std::time::{Instant, SystemTime};
 const APP_TITLE: &str = "MIPS Assembly Simulator";
 
 /// The layer over everything (the drop hint, then Phosphor's scanlines):
-/// `Order::Debug`, above the modals at `Order::Tooltip` and their tooltips.
+/// the kit's overlay layer at `Order::Debug`, above the modals at
+/// `Order::Tooltip` and their tooltips (R74).
 pub fn overlay_layer() -> egui::LayerId {
-    egui::LayerId::new(egui::Order::Debug, egui::Id::new("mips-overlay"))
-}
-
-/// The layer `wb::canvas::scanlines` paints on.
-const KIT_SCANLINE_LAYER: &str = "wb-scanlines";
-
-/// Phosphor's scanlines over every layer (R74): the kit paints them on the
-/// foreground layer, which the modals (`Order::Tooltip`) and their tooltips
-/// cover, so the shell moves that mesh onto [`overlay_layer`], which egui
-/// paints last. Nothing in the other themes.
-pub fn paint_scanlines(ctx: &egui::Context) {
-    wb::canvas::scanlines(ctx, ctx.content_rect());
-    let kit = egui::LayerId::new(egui::Order::Foreground, egui::Id::new(KIT_SCANLINE_LAYER));
-    ctx.graphics_mut(|g| {
-        let Some(list) = g.get_mut(kit) else { return };
-        let shapes: Vec<egui::epaint::ClippedShape> = list.all_entries().cloned().collect();
-        for i in 0..shapes.len() {
-            list.reset_shape(egui::layers::ShapeIdx(i));
-        }
-        let top = g.entry(overlay_layer());
-        for shape in shapes {
-            top.add(shape.clip_rect, shape.shape);
-        }
-    });
+    wb::canvas::overlay_layer()
 }
 
 /// How far the toast stack sits above the bottom chrome (design px, scaled;
@@ -573,7 +551,6 @@ impl MipsApp {
                 let undo = NoticeAction::Undo(UndoToken::Layout(Box::new(before)));
                 self.notify(ctx, NoticeBuilder::new(NoticeKind::Info, "Layout reset").toast().action(undo));
             }
-            Command::ToggleTab(tab) => self.workbench.toggle_tab(tab),
             // View ▸ Console / Machine dock / Registers dock show the stage they change (SS §7.2).
             Command::ToggleGroup(group) => {
                 self.workbench.toggle_group(group);
@@ -584,8 +561,6 @@ impl MipsApp {
                 ShellWindow::About => self.shell.windows.show_about = true,
                 ShellWindow::Shortcuts => self.shell.windows.show_shortcuts = true,
                 ShellWindow::Welcome => self.shell.windows.show_welcome = true,
-                ShellWindow::Breakpoints => self.shell.windows.breakpoints.open = true,
-                ShellWindow::Statistics => self.shell.windows.statistics.open = true,
                 ShellWindow::Reference(target) => self.shell.windows.reference_window.open(target),
             },
             Command::Editor(cmd) => self.editor_command(cmd),
@@ -603,15 +578,8 @@ impl MipsApp {
                 self.note(ctx, NoteKind::Info, format!("Run speed: {}", speed_label(speed)));
             }
             Command::Toggle(toggle) => {
-                let s = &mut self.settings;
                 let flag = match toggle {
-                    SettingToggle::DelaySlots => &mut s.machine.delay_slots,
-                    SettingToggle::Pseudo => &mut s.allow_pseudo,
-                    SettingToggle::StartAtMain => &mut s.machine.start_at_main,
-                    SettingToggle::AutoAssemble => &mut s.auto_assemble,
-                    SettingToggle::SelfModifying => &mut s.machine.self_modifying_code,
-                    SettingToggle::RegNames => &mut s.reg_names,
-                    SettingToggle::HighlightChanges => &mut s.highlight_changes,
+                    SettingToggle::DelaySlots => &mut self.settings.machine.delay_slots,
                 };
                 *flag = !*flag;
             }
@@ -849,7 +817,6 @@ impl MipsApp {
             pending_prompt: self.pending_prompt(),
             file_label: self.display_name(),
             now,
-            unsaved_edits: self.doc.unsaved_edits(),
             dirty_since: self.doc.dirty_since(),
             stale_edits: self.doc.needs_assemble().then(|| self.doc.stale_hunks().len()),
             problem_counts: (problems.errors, problems.warnings),
@@ -1087,7 +1054,6 @@ impl MipsApp {
                 nav: &mut self.nav,
                 actions: &mut self.actions,
                 stage: self.workbench.stage,
-                mode,
                 ui: &self.shell.frame_ui,
                 run_view: &self.run_view,
                 breakpoints: &self.shell.breakpoints,
@@ -1181,7 +1147,7 @@ impl eframe::App for MipsApp {
         self.show_windows(&ctx, frame);
         self.show_toasts(&ctx, time);
         self.paint_drop_hint(&ctx);
-        paint_scanlines(&ctx);
+        wb::canvas::scanlines(&ctx, ctx.content_rect());
 
         // 11. What the frame asked for, then the frame's upkeep.
         self.process(&ctx, frame);

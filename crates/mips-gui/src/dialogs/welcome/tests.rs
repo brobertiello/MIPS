@@ -7,10 +7,9 @@
 use super::*;
 use crate::appearance::{self, StyleKey};
 use crate::breakpoint_list::BreakpointBook;
-use crate::commands::{Command, UiState};
+use crate::commands::UiState;
 use crate::dialogs::WindowCtx;
 use crate::document::Document;
-use crate::header::HeaderAnchors;
 use crate::notify::{Notifier, Surface};
 use crate::panels::testing::{self, audit};
 use crate::panels::{Action, MessageLog};
@@ -43,7 +42,6 @@ struct World {
     breakpoints: BreakpointBook,
     notifier: Notifier,
     actions: Vec<Action>,
-    commands: Vec<Command>,
     file_label: String,
     example: Option<String>,
     size: Vec2,
@@ -64,7 +62,6 @@ impl World {
             breakpoints: BreakpointBook::default(),
             notifier: Notifier::default(),
             actions: Vec::new(),
-            commands: Vec::new(),
             file_label: file_label.to_string(),
             example: example.map(str::to_string),
             size: Vec2::new(1440.0, 900.0),
@@ -90,10 +87,8 @@ impl World {
             now: 1.0,
             loaded: &loaded,
             actions: &mut self.actions,
-            commands: &mut self.commands,
             file_label: &self.file_label,
             example: self.example.as_deref(),
-            anchors: HeaderAnchors::default(),
         };
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),

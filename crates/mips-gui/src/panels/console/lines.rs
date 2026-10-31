@@ -118,6 +118,7 @@ impl LineIndex {
     }
 
     /// The soft-wrap width set with [`LineIndex::set_wrap_columns`].
+    #[cfg(test)]
     pub fn wrap_columns(&self) -> Option<usize> {
         self.wrap
     }

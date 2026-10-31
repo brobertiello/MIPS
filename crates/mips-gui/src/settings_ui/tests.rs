@@ -7,9 +7,8 @@
 use super::*;
 use crate::appearance::{self, StyleKey};
 use crate::breakpoint_list::BreakpointBook;
-use crate::commands::{Command, UiState};
+use crate::commands::UiState;
 use crate::document::Document;
-use crate::header::HeaderAnchors;
 use crate::panels::testing::{self, audit};
 use crate::panels::{Action, MessageLog};
 use crate::run_state::RunView;
@@ -45,7 +44,6 @@ struct World {
     breakpoints: BreakpointBook,
     notifier: Notifier,
     actions: Vec<Action>,
-    commands: Vec<Command>,
     loaded_args: Option<Vec<String>>,
     reason: Option<String>,
     screen: Rect,
@@ -67,7 +65,6 @@ impl World {
             breakpoints: BreakpointBook::default(),
             notifier: Notifier::default(),
             actions: Vec::new(),
-            commands: Vec::new(),
             loaded_args: None,
             reason: None,
             screen: SCREEN,
@@ -103,10 +100,8 @@ impl World {
             now: self.time,
             loaded: &loaded,
             actions: &mut self.actions,
-            commands: &mut self.commands,
             file_label: "fact.asm",
             example: None,
-            anchors: HeaderAnchors::default(),
         };
         let input = RawInput { screen_rect: Some(self.screen), time: Some(self.time), events, ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| ui_state.show(ui.ctx(), &mut wcx));

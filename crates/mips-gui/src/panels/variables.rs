@@ -289,16 +289,19 @@ impl VariablesPanel {
     }
 
     /// Whether the variable named `name` is watched (pinned at the top).
+    #[cfg(test)]
     pub fn is_watched(&self, name: &str) -> bool {
         self.watched.contains(name)
     }
 
     /// How the variable named `name` shows its integers.
+    #[cfg(test)]
     pub fn show_as(&self, name: &str) -> ShowAs {
         self.show_as.get(name).copied().unwrap_or_default()
     }
 
     /// Whether the variable named `name` lists its elements.
+    #[cfg(test)]
     pub fn is_expanded(&self, name: &str) -> bool {
         self.expanded.contains(name)
     }

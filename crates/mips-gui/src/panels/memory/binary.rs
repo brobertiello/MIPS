@@ -387,7 +387,8 @@ pub struct BinaryView {
 
 impl BinaryView {
     /// The row model of the last frame.
-    pub fn model(&self) -> Option<&BinaryModel> {
+    #[cfg(test)]
+    pub(crate) fn model(&self) -> Option<&BinaryModel> {
         self.model.as_ref()
     }
 

@@ -361,7 +361,7 @@ fn window_tool_shows_while_open_in_three_themes() {
             title: "Breakpoints · 2",
             subtitle: None,
             width: 520.0,
-            anchor: ToolAnchor::BelowRightOf(Rect::from_min_size(pos2(900.0, 10.0), vec2(120.0, 36.0)), vec2(0.0, 8.0)),
+            anchor: ToolAnchor::At(pos2(500.0, 54.0)),
             resizable: false,
             title_h: 0.0,
         };
@@ -390,16 +390,9 @@ fn window_tool_shows_while_open_in_three_themes() {
         });
         assert_eq!(shown, None);
     }
-    // The window opens under the right end of its anchor, inside the screen.
+    // The window opens where it is anchored, inside the screen.
     let screen_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
-    let at = window::tool_position(
-        ToolAnchor::BelowRightOf(Rect::from_min_size(pos2(900.0, 10.0), vec2(120.0, 36.0)), vec2(0.0, 8.0)),
-        520.0,
-        screen_rect,
-    );
-    assert_eq!(at, pos2(500.0, 54.0));
-    let centred = window::tool_position(ToolAnchor::Center, 520.0, screen_rect);
-    assert_eq!(centred.x, 380.0);
+    assert_eq!(window::tool_position(ToolAnchor::At(pos2(500.0, 54.0)), 520.0, screen_rect), pos2(500.0, 54.0));
     let clamped = window::tool_position(ToolAnchor::At(pos2(1200.0, 10.0)), 520.0, screen_rect);
     assert_eq!(clamped.x, 760.0);
 }

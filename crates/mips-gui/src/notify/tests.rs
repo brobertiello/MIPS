@@ -30,7 +30,7 @@ fn notes_show_in_the_status_bar_for_note_seconds() {
     assert!(n.status_note(2.0 + NOTE_SECONDS).is_none());
     // A pressed action runs once and closes the notice.
     let sticky =
-        n.push(10.0, NoticeBuilder::new(NoticeKind::Warning, "x").ttl(Ttl::Sticky).action(NoticeAction::Assemble));
+        n.push(10.0, NoticeBuilder::new(NoticeKind::Warning, "x").ttl(Ttl::Secs(1e9)).action(NoticeAction::Assemble));
     assert!(n.status_note(10.5).is_some());
     n.trigger(sticky);
     assert!(matches!(n.take_triggered().as_slice(), [NoticeAction::Assemble]));

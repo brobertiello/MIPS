@@ -23,18 +23,13 @@ use crate::workbench::Stage;
 use eframe::egui::text::TextWrapping;
 use eframe::egui::{self, Align, Id, Layout, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 
-/// What the user picked in the welcome window. Welcome emits `OpenExamples`
-/// and `Start`; `GettingStarted`, `OpenExample` and `Reference` are legacy
-/// choices that `app/windows.rs` still handles (INTEGRATION removes them).
+/// What the user picked in the welcome window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WelcomeChoice {
     /// Show the Examples tab.
     OpenExamples,
     /// Close and start with the loaded program.
     Start,
-    GettingStarted,
-    OpenExample(usize),
-    Reference,
 }
 
 /// One step card of the welcome window.
@@ -128,6 +123,7 @@ pub fn welcome_id() -> Id {
 }
 
 /// The rects of the last frame's Welcome window, if it was drawn.
+#[cfg(test)]
 pub fn welcome_rects(ctx: &egui::Context) -> Option<WelcomeRects> {
     ctx.data(|d| d.get_temp::<WelcomeRects>(welcome_id().with("rects")))
 }

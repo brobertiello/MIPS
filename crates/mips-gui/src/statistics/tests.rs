@@ -351,7 +351,7 @@ mod shots {
     }
 }
 
-pub use shots::{FACT, dismiss_toasts, fact_shot};
+pub use shots::{dismiss_toasts, fact_shot};
 
 /// R74: at the default text size both footer captions fit beside Copy as
 /// text (the window widens with the text), and in Phosphor the cycle bar's

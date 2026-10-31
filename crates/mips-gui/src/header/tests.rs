@@ -478,9 +478,8 @@ fn anchors_are_filled() {
     for stage in Stage::ALL {
         let (layout, _, _) = frame(&ctx, &fx, stage, &run, 1440.0, Vec::new());
         let anchors = layout.response.anchors;
-        assert_eq!(anchors.gear, rect_of(&layout, Part::Gear));
-        assert_eq!(anchors.help, rect_of(&layout, Part::Help));
-        assert!(anchors.gear.unwrap().right() <= anchors.help.unwrap().left(), "gear, then ?");
+        let (gear, help) = (rect_of(&layout, Part::Gear).unwrap(), rect_of(&layout, Part::Help).unwrap());
+        assert!(gear.right() <= help.left(), "gear, then ?");
         if stage == Stage::Run {
             assert_eq!(anchors.breakpoints, rect_of(&layout, Part::Breakpoints));
             assert!(anchors.breakpoints.is_some());

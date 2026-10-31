@@ -53,7 +53,7 @@ pub const FILTER_HINT: &str = "Filter text…";
 /// draws ⏎, which no bundled font has; ↵ is painted (`wb::icons::Icon::Return`).
 pub const LINE_JOIN: &str = " ↵ ";
 /// The badge in the tab bar while the program runs.
-pub const LIVE: &str = "● LIVE";
+const LIVE: &str = "● LIVE";
 /// Shown in the location column of a message without a location.
 pub const NO_LOCATION: &str = "—";
 
@@ -103,7 +103,7 @@ pub fn kind_label(entry: &LogEntry) -> &'static str {
 
 /// The colour family of an entry's kind word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KindTone {
+enum KindTone {
     Error,
     Warn,
     Ok,
@@ -112,7 +112,7 @@ pub enum KindTone {
 
 /// The tone of an entry's kind word: errors red, warnings amber, runtime
 /// (and successful runs) green, everything else muted.
-pub fn kind_tone(entry: &LogEntry) -> KindTone {
+fn kind_tone(entry: &LogEntry) -> KindTone {
     match entry.kind {
         LogKind::Error => KindTone::Error,
         LogKind::Warning => KindTone::Warn,
@@ -124,7 +124,7 @@ pub fn kind_tone(entry: &LogEntry) -> KindTone {
 
 /// The fill under a row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RowFill {
+enum RowFill {
     /// The panel colour.
     Plain,
     /// `raised` under the pointer.
@@ -150,7 +150,7 @@ impl RowFill {
 /// The colour of a tone on a fill. On the selected (`field`) row the
 /// coloured tones switch to their `_ink` shades: the design system never
 /// puts `ok` / `warn` (Light) or `error` (Dark) text on `field`.
-pub fn tone_color(tone: KindTone, fill: RowFill, p: &Palette) -> Color32 {
+fn tone_color(tone: KindTone, fill: RowFill, p: &Palette) -> Color32 {
     let selected = fill == RowFill::Selected;
     match tone {
         KindTone::Error if selected => p.error_ink,
@@ -186,7 +186,7 @@ pub fn location_label(entry: &LogEntry, files: &[SourceFile]) -> String {
 
 /// The text of a row that is not expanded: the lines of the message joined
 /// by [`LINE_JOIN`] (without carriage returns).
-pub fn one_line(text: &str) -> String {
+fn one_line(text: &str) -> String {
     if !text.contains('\n') {
         return text.trim_end_matches('\r').to_string();
     }

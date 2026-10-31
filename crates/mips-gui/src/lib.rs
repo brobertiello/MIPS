@@ -13,6 +13,7 @@ pub mod build_report;
 pub mod clock;
 pub mod commands;
 pub mod dialogs;
+#[cfg(test)]
 pub mod docking;
 pub mod document;
 pub mod examples;

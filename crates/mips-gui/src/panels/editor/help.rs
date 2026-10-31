@@ -145,6 +145,7 @@ impl HelpFooter {
     }
 
     /// The footer as plain text.
+    #[cfg(test)]
     pub fn text(&self) -> String {
         self.runs().into_iter().map(|(t, _)| t).collect()
     }

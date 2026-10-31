@@ -69,7 +69,6 @@ impl Fx {
             pending_prompt: None,
             file_label: "fact.asm".to_string(),
             now: SystemTime::UNIX_EPOCH,
-            unsaved_edits: None,
             dirty_since: None,
             stale_edits: None,
             problem_counts: (0, 0),

@@ -236,10 +236,7 @@ pub fn modal<R>(
 /// Where a tool window first appears.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ToolAnchor {
-    Center,
     At(Pos2),
-    /// Below the right edge of a rect (e.g. its header button), offset by the vector.
-    BelowRightOf(Rect, Vec2),
 }
 
 /// A non-modal tool window.
@@ -256,12 +253,7 @@ pub struct ToolSpec<'a> {
 
 /// The first position of a tool window of `width` (its top-left corner).
 pub fn tool_position(anchor: ToolAnchor, width: f32, screen: Rect) -> Pos2 {
-    let pos = match anchor {
-        ToolAnchor::Center => pos2(screen.center().x - width / 2.0, screen.top() + screen.height() * 0.18),
-        ToolAnchor::At(pos) => pos,
-        // The window's right edge lines up with the rect's right edge.
-        ToolAnchor::BelowRightOf(rect, offset) => pos2(rect.right() - width, rect.bottom()) + offset,
-    };
+    let ToolAnchor::At(pos) = anchor;
     let max_x = (screen.right() - width).max(screen.left());
     pos2(pos.x.clamp(screen.left(), max_x), pos.y.clamp(screen.top(), screen.bottom() - 40.0))
 }

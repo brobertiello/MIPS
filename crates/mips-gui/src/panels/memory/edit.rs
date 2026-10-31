@@ -104,6 +104,7 @@ pub struct MemEditPreview {
 
 impl MemEdit {
     /// An edit of `key`, starting from its current value in hex.
+    #[cfg(test)]
     pub fn new(key: MemEditKey, machine: &Machine) -> Self {
         Self::with_format(key, machine, NumFormat::Hex)
     }
@@ -122,6 +123,7 @@ impl MemEdit {
     }
 
     /// The memory format the text is read in.
+    #[cfg(test)]
     pub fn format(&self) -> NumFormat {
         self.fmt
     }

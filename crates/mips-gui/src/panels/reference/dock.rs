@@ -152,6 +152,7 @@ impl ReferenceDock {
     }
 
     /// The index, built on first use.
+    #[cfg(test)]
     pub fn index(&mut self) -> &RefIndex {
         self.index.get_or_insert_with(RefIndex::build)
     }

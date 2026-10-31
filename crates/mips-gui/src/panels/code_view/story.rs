@@ -557,6 +557,7 @@ fn back_to_review() -> (String, Action) {
 
 /// The banner of the situation, if any (RC §3.4: at most one, the first row
 /// of the B1–B27 table that applies).
+#[cfg(test)]
 pub fn banner(cx: &StoryCtx) -> Option<BannerSpec> {
     banner_with_selection(cx, None)
 }

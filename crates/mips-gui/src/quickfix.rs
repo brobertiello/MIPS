@@ -10,6 +10,7 @@
 use crate::build_report::QuickFix;
 use crate::panels::editor::ops::diagnostic_span;
 use mips_core::SourceLoc;
+#[cfg(test)]
 use std::collections::HashMap;
 
 /// The suggestion `X` of a message's `did you mean 'X'`, `did you mean the
@@ -54,6 +55,7 @@ pub fn extract(message: &str, line_text: &str, loc: SourceLoc, column: Option<u3
 /// replacement; pass the fixes of one message to group by (message,
 /// replacement) as WA §2.2 does. Applying every fix of a group is safe,
 /// because each one is a valid fix on its own.
+#[cfg(test)]
 pub fn fix_all(fixes: &[QuickFix]) -> Vec<QuickFix> {
     let mut unique: Vec<&QuickFix> = Vec::new();
     for f in fixes {

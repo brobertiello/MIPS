@@ -19,7 +19,9 @@ mod shots;
 mod tests;
 
 use super::cp0_notes::{self, CardNotes, ChipKey, ChipTone, Inputs};
-use super::model::{self, BitField};
+use super::model;
+#[cfg(test)]
+use super::model::BitField;
 use super::popover;
 use super::{Editing, F6_PAUSES, PAUSE_TO_EDIT, RegKey, RegTab, View, int_tooltip, value_menu};
 use crate::format::{self, NumFormat};
@@ -60,6 +62,7 @@ pub const NO_PROGRAM: &str = "No program loaded · these are the reset values ·
 /// Cause.IP7..IP0 are recomputed from the interrupt lines before every
 /// instruction (`Machine::mirror_interrupt_lines`), so toggling them would
 /// have no effect.
+#[cfg(test)]
 pub fn is_mirrored_bit(reg: usize, f: &BitField) -> bool {
     reg == CP0_CAUSE && f.is_flag() && (8..=15).contains(&f.lo)
 }

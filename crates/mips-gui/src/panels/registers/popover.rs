@@ -65,6 +65,7 @@ pub enum EditKind {
 
 /// How a target is edited when nothing else says so: FPU registers as
 /// singles, everything else as a 32-bit value in `fmt`.
+#[cfg(test)]
 pub fn default_kind(target: RegTarget, fmt: NumFormat) -> EditKind {
     match target {
         RegTarget::Fpr(_) => EditKind::Single,
@@ -184,13 +185,6 @@ fn target_salt(t: RegTarget) -> (u8, u8) {
         RegTarget::Fcc(i) => (5, i),
         RegTarget::Cp0(i) => (6, i),
     }
-}
-
-/// Draw the popover; saving commits through `edit_registers` and `mark_state_edited`.
-pub fn show(ui: &mut Ui, pop: &mut EditPopover, cx: &mut PanelCtx) -> PopoverOutcome {
-    let kind = default_kind(pop.target, cx.settings.reg_format);
-    let bounds = ui.clip_rect();
-    show_in(ui, pop, cx, kind, bounds)
 }
 
 /// [`show`] reading the text as `kind`, kept inside `bounds` (the dock).

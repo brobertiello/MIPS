@@ -4,7 +4,7 @@
 
 use crate::export::ExportKind;
 use crate::panels::editor::EditorRequest;
-use crate::panels::{Action, RefTarget, Tab};
+use crate::panels::{Action, RefTarget};
 use crate::settings::{SettingsPage, ThemeChoice};
 use crate::shortcuts;
 use crate::status_bar::StatusKind;
@@ -22,8 +22,6 @@ pub enum Command {
     Export(ExportKind),
     /// View › Reset layout.
     ResetLayout,
-    /// View › panel checkbox: close an open tab or re-open a closed one.
-    ToggleTab(Tab),
     /// Open one of the shell's windows.
     OpenWindow(ShellWindow),
     /// Edit menu commands, forwarded to the editor.
@@ -55,8 +53,6 @@ pub enum ShellWindow {
     About,
     Shortcuts,
     Welcome,
-    Breakpoints,
-    Statistics,
     /// The Reference window, optionally at a target.
     Reference(Option<RefTarget>),
 }
@@ -163,12 +159,6 @@ pub enum FontChange {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingToggle {
     DelaySlots,
-    Pseudo,
-    StartAtMain,
-    AutoAssemble,
-    SelfModifying,
-    RegNames,
-    HighlightChanges,
 }
 
 /// The state of the last assembly, for the header and menus.

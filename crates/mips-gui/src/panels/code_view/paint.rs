@@ -238,12 +238,9 @@ impl RowCache {
     }
 
     /// How many rows are laid out.
-    pub fn len(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
         self.rows.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
     }
 
     /// The laid-out texts of row `index`, laid out again when its look or hint changed.

@@ -12,12 +12,12 @@ fn leaf_of(dock: &DockState<Tab>, tab: Tab) -> Vec<Tab> {
     dock.leaf(path.node_path()).unwrap().tabs.clone()
 }
 
-/// ToggleTab hides a tab, which stays hidden across frames (normalisation
+/// `Workbench::toggle_tab` hides a tab, which stays hidden across frames (normalisation
 /// never re-adds it); Focus and Reset layout show it again.
 #[test]
 fn view_commands_change_the_dock() {
     let mut h = Harness::new();
-    h.app.shell.commands.push(Command::ToggleTab(Tab::Pipeline));
+    h.app.workbench.toggle_tab(Tab::Pipeline);
     h.frame();
     assert!(!h.app.workbench.is_open(Tab::Pipeline));
     h.act(Action::SwitchStage(Stage::Run));
@@ -26,7 +26,7 @@ fn view_commands_change_the_dock() {
     h.app.shell.commands.push(Command::Act(Action::Focus(Tab::Pipeline)));
     h.frame();
     assert!(h.app.workbench.is_open(Tab::Pipeline) && h.app.workbench.is_active(Tab::Pipeline));
-    h.app.shell.commands.push(Command::ToggleTab(Tab::Memory));
+    h.app.workbench.toggle_tab(Tab::Memory);
     h.frames(2);
     assert!(!h.app.workbench.is_open(Tab::Memory));
     h.app.shell.commands.push(Command::ResetLayout);
@@ -196,7 +196,7 @@ fn toggle_tab_survives_normalisation() {
     let mut h = Harness::new();
     h.act(Action::SwitchStage(Stage::Run));
     for tab in [Tab::Pipeline, Tab::Memory] {
-        h.app.shell.commands.push(Command::ToggleTab(tab));
+        h.app.workbench.toggle_tab(tab);
     }
     h.frames(3);
     assert_eq!(h.app.workbench.run.hidden_tabs, vec![Tab::Pipeline, Tab::Memory]);
@@ -205,7 +205,7 @@ fn toggle_tab_survives_normalisation() {
     h.frames(2);
     assert!(!h.app.workbench.is_open(Tab::Pipeline) && !h.app.workbench.is_open(Tab::Memory));
     h.act(Action::SwitchStage(Stage::Write));
-    h.app.shell.commands.push(Command::ToggleTab(Tab::Pipeline));
+    h.app.workbench.toggle_tab(Tab::Pipeline);
     h.frames(2);
     assert_eq!(h.app.workbench.stage, Stage::Write, "toggling never switches the stage");
     assert_eq!(leaf_of(&h.app.workbench.run.dock, Tab::Pipeline), layout::RUN_TOP.to_vec());

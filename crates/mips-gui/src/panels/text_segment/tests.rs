@@ -17,10 +17,11 @@ fn draw(panel: &mut TextSegmentPanel) -> impl FnMut(&mut Ui, &mut PanelCtx) + '_
     move |ui, cx| panel.ui(ui, cx)
 }
 
-/// The panel as the Run stage's Code view shows it (the PC from step 0 on).
-fn draw_run(panel: &mut TextSegmentPanel) -> impl FnMut(&mut Ui, &mut PanelCtx) + '_ {
+/// The panel once the program has run (the PC row and its controls show
+/// from the first step on).
+fn draw_live(panel: &mut TextSegmentPanel) -> impl FnMut(&mut Ui, &mut PanelCtx) + '_ {
     move |ui, cx| {
-        cx.stage = Stage::Run;
+        cx.machine.stats.instructions = cx.machine.stats.instructions.max(1);
         panel.ui(ui, cx)
     }
 }
@@ -124,13 +125,13 @@ fn renders_every_row_with_the_pc_anywhere() {
         panel.show_binary = k % 2 == 0;
         h.settings.reg_names = k % 3 != 0;
         h.settings.listing_show_expansions = k % 4 != 0;
-        h.frames(2, draw_run(&mut panel));
+        h.frames(2, draw_live(&mut panel));
         assert_eq!(panel.last_pc, Some(*addr));
         assert_eq!(panel.segment, segment_of(Section::of(*addr)), "Follow PC shows the PC's segment");
     }
     // A PC outside the program (e.g. after dropping off the end) is harmless.
     h.machine.cpu.set_pc(TEXT_BASE + 0x1000);
-    h.frames(2, draw_run(&mut panel));
+    h.frames(2, draw_live(&mut panel));
     assert!(h.actions.is_empty());
 }
 
@@ -150,10 +151,6 @@ fn the_pc_and_its_controls_show_once_the_program_runs() {
         assert!(text.contains(expected), "missing {expected:?}:\n{text}");
     }
     assert_eq!(panel.last_pc, Some(TEXT_BASE + 12));
-    // The Run stage's view shows the PC from step 0.
-    h.machine.stats.instructions = 0;
-    let text = h.frames(2, draw_run(&mut panel));
-    assert!(text.contains("Follow PC"), "{text}");
 }
 
 #[test]
@@ -199,9 +196,9 @@ fn mouse_clicks_select_toggle_and_open_source() {
     h.press_key(egui::Key::ArrowUp, over_table, draw(&mut panel));
     assert_eq!(panel.selected, Some(TEXT_BASE + 20));
     // Not while typing in the go-to box (shown while the program runs).
-    h.frames(1, draw_run(&mut panel));
-    h.click_text("address or label", false, draw_run(&mut panel));
-    h.press_key(egui::Key::ArrowUp, over_table, draw_run(&mut panel));
+    h.frames(1, draw_live(&mut panel));
+    h.click_text("address or label", false, draw_live(&mut panel));
+    h.press_key(egui::Key::ArrowUp, over_table, draw_live(&mut panel));
     assert_eq!(panel.selected, Some(TEXT_BASE + 20));
 }
 
@@ -210,7 +207,7 @@ fn navigation_reveals_without_selecting() {
     let mut h = Harness::new(loaded_machine(sample_program()));
     let mut panel = TextSegmentPanel::new();
     h.nav.text_addr = Some(TEXT_BASE + 20);
-    h.frames(2, draw_run(&mut panel));
+    h.frames(2, draw_live(&mut panel));
     // Programmatic navigation scrolls to the row and tints it, but does
     // not select it: that would pin the Inspector.
     assert_eq!(panel.selected, None);
@@ -221,38 +218,38 @@ fn navigation_reveals_without_selecting() {
 
     // Between two words: the next word is shown, with an explanation.
     h.nav.text_addr = Some(TEXT_BASE + 22);
-    h.frames(1, draw_run(&mut panel));
+    h.frames(1, draw_live(&mut panel));
     assert_eq!(panel.flash.map(|(a, _)| a), Some(TEXT_BASE + 24));
     assert!(panel.note.as_ref().is_some_and(|n| !n.error));
 
     // Outside the code and the data: an error and nothing else changes.
     h.nav.text_addr = Some(DATA_BASE + 0x100);
-    h.frames(1, draw_run(&mut panel));
+    h.frames(1, draw_live(&mut panel));
     assert!(panel.note.as_ref().is_some_and(|n| n.error));
     assert_eq!(panel.selected, None);
 
     // The PC row (assemble, reset, pause) is highlighted anyway: no tint.
     h.nav.text_addr = Some(TEXT_BASE);
-    h.frames(1, draw_run(&mut panel));
+    h.frames(1, draw_live(&mut panel));
     assert_eq!(panel.flash, None);
     assert_eq!(panel.selected, None);
 
     // A data address shows the .data view.
     h.nav.text_addr = Some(DATA_BASE + 2);
-    h.frames(1, draw_run(&mut panel));
+    h.frames(1, draw_live(&mut panel));
     assert_eq!(panel.segment, ListingSegment::Data);
     assert_eq!(panel.flash.map(|(a, _)| a), Some(DATA_BASE));
 
     // A kernel address shows .ktext.
     h.nav.text_addr = Some(EXCEPTION_HANDLER + 4);
-    h.frames(1, draw_run(&mut panel));
+    h.frames(1, draw_live(&mut panel));
     assert_eq!(panel.segment, ListingSegment::KText);
 
     // The tint fades out.
     h.nav.text_addr = Some(TEXT_BASE + 8);
-    h.frames(1, draw_run(&mut panel));
+    h.frames(1, draw_live(&mut panel));
     assert!(panel.flash.is_some());
-    h.frames((FLASH_SECONDS * 60.0) as usize + 5, draw_run(&mut panel));
+    h.frames((FLASH_SECONDS * 60.0) as usize + 5, draw_live(&mut panel));
     assert_eq!(panel.flash, None);
     assert!(h.actions.is_empty());
 }
@@ -432,17 +429,17 @@ fn segment_switching() {
 fn follow_pc_follows_into_ktext_and_back() {
     let mut h = Harness::new(loaded_machine(sample_program()));
     let mut panel = TextSegmentPanel::new();
-    h.frames(1, draw_run(&mut panel));
+    h.frames(1, draw_live(&mut panel));
     h.machine.cpu.set_pc(EXCEPTION_HANDLER);
-    h.frames(1, draw_run(&mut panel));
+    h.frames(1, draw_live(&mut panel));
     assert_eq!(panel.segment, ListingSegment::KText);
     h.machine.cpu.set_pc(TEXT_BASE + 4);
-    h.frames(1, draw_run(&mut panel));
+    h.frames(1, draw_live(&mut panel));
     assert_eq!(panel.segment, ListingSegment::Text);
     // Off: the view stays.
     panel.follow_pc = false;
     h.machine.cpu.set_pc(EXCEPTION_HANDLER);
-    h.frames(1, draw_run(&mut panel));
+    h.frames(1, draw_live(&mut panel));
     assert_eq!(panel.segment, ListingSegment::Text);
 }
 
@@ -462,7 +459,7 @@ fn expansion_toggle() {
     assert!(text.contains("+1"), "{text}");
     // The PC on a hidden word shows on its statement's row.
     h.machine.cpu.set_pc(TEXT_BASE + 8);
-    h.frames(2, draw_run(&mut panel));
+    h.frames(2, draw_live(&mut panel));
     h.click_text("Show pseudo expansions", false, draw(&mut panel));
     assert!(h.settings.listing_show_expansions);
 }
@@ -638,23 +635,6 @@ fn footer_texts_per_outcome() {
     assert_eq!(texts(&big).0[1], "4,112 words");
 }
 
-/// The Run stage's Code view wraps its own Listing: its selection is not the
-/// Assemble Listing's, so it leaves `nav.listing_selection` alone.
-#[test]
-fn the_run_stage_view_leaves_the_listing_selection_alone() {
-    let mut h = Harness::new(loaded_machine(sample_program()));
-    let mut panel = TextSegmentPanel::new();
-    let kept = Some(ListingSelection { addr: DATA_BASE, kind: ListingKind::Data });
-    h.nav.listing_selection = kept;
-    h.frames(2, draw_run(&mut panel));
-    h.click_text("00400014", false, draw_run(&mut panel));
-    assert_eq!(panel.selected(), Some(TEXT_BASE + 20));
-    assert_eq!(h.nav.listing_selection, kept);
-    // The Assemble Listing writes it every frame.
-    h.frames(1, draw(&mut panel));
-    assert_eq!(h.nav.listing_selection, Some(ListingSelection { addr: TEXT_BASE + 20, kind: ListingKind::Code }));
-}
-
 /// PLAN §0 rule 7: in a narrow pane (960 / 1024 px windows) Follow PC, Go to
 /// PC and the go-to box move to a second strip row instead of running off
 /// the pane; the table starts below it.
@@ -662,7 +642,7 @@ fn the_run_stage_view_leaves_the_listing_selection_alone() {
 fn the_live_controls_wrap_in_a_narrow_pane() {
     let mut h = Harness::new(loaded_machine(sample_program())).with_screen_size(1000.0, 700.0);
     let mut panel = TextSegmentPanel::new();
-    h.frames(2, draw_run(&mut panel));
+    h.frames(2, draw_live(&mut panel));
     let wide_box = h.text_rect("address or label").expect("the go-to box");
     let wide_header = h.text_rect("ADDRESS").unwrap();
     let hex = h.text_rect("Hex").unwrap();
@@ -670,7 +650,7 @@ fn the_live_controls_wrap_in_a_narrow_pane() {
 
     let mut h = Harness::new(loaded_machine(sample_program())).with_screen_size(560.0, 600.0);
     let mut panel = TextSegmentPanel::new();
-    h.frames(2, draw_run(&mut panel));
+    h.frames(2, draw_live(&mut panel));
     let go_to = h.text_rect("address or label").expect("the go-to box");
     let follow = h.text_rect("Follow PC").unwrap();
     let hex = h.text_rect("Hex").unwrap();
@@ -682,9 +662,9 @@ fn the_live_controls_wrap_in_a_narrow_pane() {
     // Go to PC still works there.
     panel.follow_pc = false;
     h.machine.cpu.set_pc(EXCEPTION_HANDLER);
-    h.frames(1, draw_run(&mut panel));
+    h.frames(1, draw_live(&mut panel));
     assert_eq!(panel.segment(), ListingSegment::Text, "Follow PC is off");
-    h.click_text("Go to PC", false, draw_run(&mut panel));
+    h.click_text("Go to PC", false, draw_live(&mut panel));
     assert_eq!(panel.segment(), ListingSegment::KText);
     assert!(h.actions.is_empty(), "{:?}", h.actions);
 }
@@ -709,28 +689,6 @@ fn line_numbers_are_grouped() {
     let (left, right) = footer_texts(&f);
     assert_eq!(left, vec!["4,112 words".to_string(), "▲ 1,071 warnings · lines 12, 1,840".into()]);
     assert_eq!(right, "selected: 0x00400068 → line 1,031");
-}
-
-/// The Run stage's Code view (transitional) never shows the Assemble banners
-/// or the failure view.
-#[test]
-fn the_run_stage_view_has_no_assemble_banners() {
-    let src = "        .text\nmain:   li $t0, 1\n        li $v0, 10\n        syscall 10\n";
-    let mut h = Harness::new(Machine::new(MachineConfig::default()));
-    assembled(&mut h, src, "fact.asm");
-    let mut panel = TextSegmentPanel::new();
-    let text = h.frames(2, draw_run(&mut panel));
-    assert!(!text.contains("Assembled with"), "{text}");
-    assert_eq!(panel.selected, None, "no warning row is preselected in Run");
-    // A failed build keeps the old program in Run (D18).
-    let program = h.machine.program.clone();
-    let bad = "main: jal fac\n";
-    let report = assemble_report(bad, &AsmOptions::default());
-    h.doc.last_build =
-        Some(Arc::new(BuildReport::build(&report, None, Duration::ZERO, 2, "fact.asm", SystemTime::now(), None)));
-    h.machine.program = program;
-    let text = h.frames(2, draw_run(&mut panel));
-    assert!(!text.contains("didn’t assemble") && text.contains("li $t0, 1"), "{text}");
 }
 
 /// WA §5.3.6 and board WbAssembleIncludeMissing: include problems first,

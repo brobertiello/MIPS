@@ -9,10 +9,6 @@
 //! the failure view ([`failure`]) instead of the table. The rows are drawn
 //! by hand inside one `ScrollArea` viewport, so only the visible rows are
 //! laid out each frame.
-//!
-//! The Run stage's transitional Code view wraps this panel (until R-CODE):
-//! there ([`Stage::Run`]) the Listing shows the PC from the first step on and
-//! no Assemble banners or failure view.
 
 pub mod data_model;
 pub mod failure;
@@ -288,13 +284,12 @@ impl Default for TextSegmentPanel {
 
 /// Whether the program has started: the PC row, Follow PC, Go to PC and the
 /// go-to box show from then on (WA §5.3.1, §5.3.3). Before its first step a
-/// freshly assembled program is a static build view; the Run stage shows the
-/// PC as soon as a program is loaded.
-fn is_live(machine: &Machine, run_stage: bool) -> bool {
+/// freshly assembled program is a static build view.
+fn is_live(machine: &Machine) -> bool {
     machine.program.is_some()
         && match machine.status {
             Status::Idle => false,
-            Status::Ready => run_stage || machine.stats.instructions > 0,
+            Status::Ready => machine.stats.instructions > 0,
             Status::WaitingForInput(_) | Status::Halted(_) => true,
         }
 }
@@ -330,7 +325,8 @@ impl TextSegmentPanel {
     }
 
     /// Select the code row at `addr`, as a click does, and show its segment
-    /// (used by the shell's tests and by the Run Code view, R14).
+    /// (used by the shell's tests, R14).
+    #[cfg(test)]
     pub fn select(&mut self, addr: u32) {
         self.selected = Some(addr);
         self.segment = segment_of(Section::of(addr));
@@ -344,6 +340,7 @@ impl TextSegmentPanel {
     }
 
     /// The segment shown.
+    #[cfg(test)]
     pub fn segment(&self) -> ListingSegment {
         self.segment
     }
@@ -351,13 +348,12 @@ impl TextSegmentPanel {
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut PanelCtx) {
         let p = palette(ui);
         let s = metrics(ui).s;
-        let run_stage = cx.stage == Stage::Run;
         let program = cx.machine.program.clone();
         let build = cx.doc.last_build.clone();
-        let failed = !run_stage && build.as_ref().is_some_and(|b| b.outcome == Outcome::Failed);
-        let state = if run_stage { BuildState::None } else { build_state(cx.doc, cx.ui) };
-        let models = program.as_ref().map(|p| self.models_for(p, cx.settings.listing_show_expansions, !run_stage));
-        let live = is_live(cx.machine, run_stage);
+        let failed = build.as_ref().is_some_and(|b| b.outcome == Outcome::Failed);
+        let state = build_state(cx.doc, cx.ui);
+        let models = program.as_ref().map(|p| self.models_for(p, cx.settings.listing_show_expansions));
+        let live = is_live(cx.machine);
         let pc = live.then_some(cx.machine.cpu.pc);
         if let Some(segment) = cx.nav.listing_segment.take() {
             self.segment = segment;
@@ -514,17 +510,11 @@ impl TextSegmentPanel {
             }
         }
 
-        // The selection, every frame (the Encoding tab reads it). The Run
-        // stage's Code view wraps its own Listing, whose selection is not the
-        // Assemble Listing's.
-        if !run_stage {
-            cx.nav.listing_selection = match self.segment {
-                ListingSegment::Data => {
-                    self.data_selected.map(|addr| ListingSelection { addr, kind: ListingKind::Data })
-                }
-                _ => self.selected().map(|addr| ListingSelection { addr, kind: ListingKind::Code }),
-            };
-        }
+        // The selection, every frame (the Encoding tab reads it).
+        cx.nav.listing_selection = match self.segment {
+            ListingSegment::Data => self.data_selected.map(|addr| ListingSelection { addr, kind: ListingKind::Data }),
+            _ => self.selected().map(|addr| ListingSelection { addr, kind: ListingKind::Code }),
+        };
 
         if program.is_some() || build.is_some() {
             let inputs = FooterInputs::of(self, cx, build.as_deref(), models.as_deref(), state, failed, selection_line);
@@ -536,7 +526,7 @@ impl TextSegmentPanel {
 
     /// The models for `program`, rebuilt only when a new program is loaded or
     /// Show pseudo expansions changes.
-    fn models_for(&mut self, program: &Arc<Program>, expansions: bool, assemble_view: bool) -> Arc<Models> {
+    fn models_for(&mut self, program: &Arc<Program>, expansions: bool) -> Arc<Models> {
         if let Some((cached, exp, models)) = &self.cache
             && Arc::ptr_eq(cached, program)
         {
@@ -558,7 +548,7 @@ impl TextSegmentPanel {
             self.data_selected = None;
         }
         // Assembled with warnings: the first warning's row is selected (WA §5.5).
-        if assemble_view && let Some(addr) = models.first_warning_addr(&program.diagnostics) {
+        if let Some(addr) = models.first_warning_addr(&program.diagnostics) {
             self.selected = Some(addr);
             self.segment = segment_of(Section::of(addr));
         }
@@ -1283,7 +1273,7 @@ pub struct FooterInputs {
 /// The outcome the footer describes (WA §5.3.4).
 #[derive(Clone, Debug, PartialEq)]
 pub enum FooterKind {
-    /// Assembled (or a program shown in the Run stage).
+    /// Assembled.
     Ok,
     /// Assembled with assembler warnings on these lines.
     Warnings {
@@ -1302,8 +1292,6 @@ pub enum FooterKind {
         errors: usize,
         follow_on: usize,
     },
-    /// The Run stage's view: the selection without the Encoding tab.
-    Run,
 }
 
 impl FooterInputs {
@@ -1325,7 +1313,6 @@ impl FooterInputs {
             (Some(b), true) => {
                 FooterKind::Failed { errors: b.error_count(), warnings: assemble_stage::report_warnings(cx.doc, b) }
             }
-            _ if cx.stage == Stage::Run => FooterKind::Run,
             _ => match state {
                 BuildState::Stale => FooterKind::Stale {
                     from: build.map_or_else(String::new, |b| header::time_label(b.when, std::time::SystemTime::now())),
@@ -1416,7 +1403,7 @@ pub fn footer_texts(f: &FooterInputs) -> (Vec<String>, String) {
                 count(f.data_bytes as usize, "byte", "bytes"),
                 count(f.declarations, "declaration", "declarations")
             ));
-            (left, selection(f.kind != FooterKind::Run))
+            (left, selection(true))
         }
         kind => {
             let mut left = Vec::new();
@@ -1443,10 +1430,6 @@ pub fn footer_texts(f: &FooterInputs) -> (Vec<String>, String) {
                     }
                     let noun = if lines.len() == 1 { "line" } else { "lines" };
                     left.push(format!("▲ {} · {noun} {}", count(*n, "warning", "warnings"), shown.join(", ")));
-                    (left, selection(false))
-                }
-                FooterKind::Run => {
-                    left.push(words);
                     (left, selection(false))
                 }
                 _ => {

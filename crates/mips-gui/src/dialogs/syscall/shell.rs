@@ -52,9 +52,8 @@ pub struct Shown<R> {
     /// This is the top modal (or no modal was on top last frame) and no popup
     /// is open: Esc belongs to it.
     pub top: bool,
-    /// The first frame the dialog is shown (after not being shown last frame).
-    pub first: bool,
     /// The dialog's frame on screen.
+    #[cfg(test)]
     pub rect: Rect,
 }
 
@@ -95,7 +94,12 @@ pub fn show<R>(ctx: &egui::Context, spec: DialogSpec<'_>, body: impl FnOnce(&mut
             framed.inner
         });
     let top = (shown.is_top_modal || top_before.is_none_or(|l| l == layer)) && !shown.any_popup_open;
-    Shown { inner: shown.inner, top, first, rect: frame_rect }
+    Shown {
+        inner: shown.inner,
+        top,
+        #[cfg(test)]
+        rect: frame_rect,
+    }
 }
 
 /// The y of the first row's baseline in a galley.

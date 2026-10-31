@@ -268,6 +268,7 @@ pub struct BitField {
 
 impl BitField {
     /// Mask of the field within the register.
+    #[cfg(test)]
     pub fn mask(&self) -> u32 {
         let width = (self.hi - self.lo + 1) as u32;
         let ones = if width >= 32 { u32::MAX } else { (1u32 << width) - 1 };
@@ -280,6 +281,7 @@ impl BitField {
     }
 
     /// Whether this is a single-bit flag (and can be toggled).
+    #[cfg(test)]
     pub fn is_flag(&self) -> bool {
         self.hi == self.lo
     }

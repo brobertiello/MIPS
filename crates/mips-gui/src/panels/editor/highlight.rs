@@ -473,6 +473,7 @@ pub struct CodeStyle {
 
 impl CodeStyle {
     /// One font for every token, rows of the font's height.
+    #[cfg(test)]
     pub fn plain(font: &FontId) -> Self {
         Self { font: font.clone(), strong: font.clone(), row_height: None }
     }
@@ -638,6 +639,7 @@ impl Highlighter {
     /// The highlighted galley for `text` in the plain style of `font` (no
     /// tinted rows), re-tokenising and laying out only the lines that
     /// changed since the last call.
+    #[cfg(test)]
     pub fn layout(&mut self, ui: &egui::Ui, text: &str, font: &FontId) -> Arc<egui::Galley> {
         self.layout_styled(ui, text, &CodeStyle::plain(font), &BTreeSet::new())
     }

@@ -107,18 +107,8 @@ impl MipsApp {
             self.shell.last_reassemble_reason = None;
         }
         let MipsApp { machine, doc, settings, log, run_view, actions, shell, workbench, .. } = self;
-        let Shell {
-            windows,
-            notifier,
-            commands,
-            loaded_args,
-            breakpoints,
-            frame_ui,
-            anchors,
-            workspace,
-            last_reassemble_reason,
-            ..
-        } = shell;
+        let Shell { windows, notifier, loaded_args, breakpoints, frame_ui, workspace, last_reassemble_reason, .. } =
+            shell;
         let loaded = LoadedState {
             program_args: loaded_args.as_deref(),
             last_reassemble_reason: last_reassemble_reason.clone(),
@@ -137,10 +127,8 @@ impl MipsApp {
             now,
             loaded: &loaded,
             actions,
-            commands,
             file_label: &file_label,
             example: example.as_deref(),
-            anchors: *anchors,
         };
         // Syscall dialogs (50-59).
         ev.dialog = windows.syscall_dialog.show(ctx, &mut wcx);

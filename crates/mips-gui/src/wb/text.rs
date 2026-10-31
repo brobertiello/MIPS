@@ -34,6 +34,7 @@ pub const MOCK_CODE_PX: f32 = 13.0;
 pub enum TypeRole {
     // SS §2.2
     Logo,
+    #[cfg(test)]
     Heading,
     StageTab,
     Button,
@@ -89,6 +90,7 @@ pub enum TypeRole {
 
 impl TypeRole {
     /// Every role, in declaration order.
+    #[cfg(test)]
     pub const ALL: [TypeRole; 45] = {
         use TypeRole::*;
         [
@@ -179,6 +181,7 @@ pub fn spec(role: TypeRole) -> RoleSpec {
     use Weight::{Bold, Regular, SemiBold};
     match role {
         R::Logo => plain(true, SemiBold, 17.0),
+        #[cfg(test)]
         R::Heading => lined(false, SemiBold, 16.0, 22.0),
         R::StageTab => plain(false, SemiBold, 13.0),
         R::Button => plain(false, SemiBold, 12.0),

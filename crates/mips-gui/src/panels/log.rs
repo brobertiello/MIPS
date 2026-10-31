@@ -187,6 +187,7 @@ impl Default for MessageLog {
 
 impl MessageLog {
     /// An empty log whose entries are stamped by `clock`.
+    #[cfg(test)]
     pub fn with_clock(clock: fn() -> Option<LogTime>) -> Self {
         Self { clock, ..Self::default() }
     }

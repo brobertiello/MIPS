@@ -516,7 +516,6 @@ mod tests {
                         nav: &mut t.nav,
                         actions: &mut t.actions,
                         stage: s.stage(),
-                        mode: s.mode(),
                         ui: &t.ui,
                         run_view: &t.run_view,
                         breakpoints: &t.breakpoints,

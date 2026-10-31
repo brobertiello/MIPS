@@ -113,6 +113,7 @@ impl std::fmt::Debug for HintEngine {
 }
 
 impl HintEngine {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }

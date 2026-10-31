@@ -15,7 +15,6 @@
 
 pub mod cp0;
 pub mod cp0_notes;
-pub mod edit;
 pub mod explain;
 pub mod fault;
 pub mod fpu;
@@ -38,6 +37,7 @@ use crate::panels::{Tab, TabBadge};
 use crate::run_state::GoalKind;
 use crate::theme::{self, Palette};
 use crate::wb::menu::{self, MenuItem};
+#[cfg(test)]
 use crate::wb::tabs::{SegStyle, segmented};
 use crate::wb::text::{self, Weight};
 use crate::wb::{Role, TypeRole, metrics};
@@ -175,7 +175,6 @@ pub struct View {
     pub heap_ptr: u32,
     pub pc_instr: Option<String>,
     pub pc_source: Option<String>,
-    pub handler: bool,
     /// Bad / warn outlines and their note.
     pub context: RegContext,
     /// The Registers tab's header note (RB §3.3).
@@ -183,17 +182,6 @@ pub struct View {
 }
 
 impl View {
-    /// Text and background colours for a value of the CP0 view.
-    pub fn colors(&self, changed: bool, muted: bool) -> (Color32, Color32) {
-        if changed {
-            (self.pal.hi_ink, self.pal.hi_bg)
-        } else if muted {
-            (self.pal.muted, Color32::TRANSPARENT)
-        } else {
-            (self.pal.ink, Color32::TRANSPARENT)
-        }
-    }
-
     /// The last line of a value's tooltip.
     pub fn edit_hint(&self) -> &'static str {
         if self.editable { "Double-click to edit; right-click for more." } else { PAUSE_TO_EDIT }
@@ -316,6 +304,7 @@ impl Editing {
 /// The Registers, FPU and CP0 tabs.
 pub struct RegistersPanel {
     /// The register file of the switched view ([`RegistersPanel::ui`]).
+    #[cfg(test)]
     tab: RegTab,
     pub gpr: gpr::GprPanel,
     pub fpu: fpu::FpuPanel,
@@ -334,6 +323,7 @@ impl RegistersPanel {
     /// The three views, nothing being edited.
     pub fn new() -> Self {
         Self {
+            #[cfg(test)]
             tab: RegTab::Integer,
             gpr: gpr::GprPanel::new(),
             fpu: fpu::FpuPanel::new(),
@@ -345,6 +335,7 @@ impl RegistersPanel {
 
     /// The three register files behind an Integer / Floating point /
     /// Coprocessor 0 switch (the dock shows each in a tab of its own).
+    #[cfg(test)]
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut PanelCtx) {
         let view = self.prepare(ui, cx);
         let bounds = ui.max_rect();
@@ -404,7 +395,6 @@ impl RegistersPanel {
             heap_ptr: snap.heap_ptr,
             pc_instr: snap.pc_instr,
             pc_source: snap.pc_source,
-            handler: machine.exception_handler_present(),
             note: explain::header_note(&inputs),
             context,
         }

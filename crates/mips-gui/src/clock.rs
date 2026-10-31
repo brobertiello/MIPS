@@ -33,6 +33,7 @@ pub fn hh_mm_ss(t: SystemTime) -> Option<String> {
 }
 
 /// `(hour, minute, second)` in local time; `None` when the local offset is unknown.
+#[cfg(test)]
 pub fn local_hms(t: SystemTime) -> Option<(u8, u8, u8)> {
     Some(hms_at(t, local_offset(t)?))
 }

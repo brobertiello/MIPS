@@ -310,7 +310,7 @@ fn table_sample(ui: &mut Ui) {
         table::dashed_rule(ui.painter(), row.top(), row.x_range(), p.dashed);
         let ink = table::row_ink(state, &p);
         let cells = [
-            (name, ink.unwrap_or(p.syn_label), Some(Weight::SemiBold), 0),
+            (name, ink.unwrap_or(p.syn.lab), Some(Weight::SemiBold), 0),
             (ty, ink.unwrap_or(p.ink), None, 1),
             (value, ink.unwrap_or(p.ink), None, 2),
             (addr, ink.unwrap_or(p.muted), None, 3),
@@ -462,10 +462,10 @@ fn code_states(ui: &mut Ui) {
         }
         let num = format!("{n:>3}");
         put(col(158.0), &num, TypeRole::Code, None, ink.unwrap_or(if tinted { p.muted } else { p.faint }));
-        put(col(190.0), label, TypeRole::Code, Some(Weight::SemiBold), ink.unwrap_or(p.syn_label));
-        put(col(276.0), mn, TypeRole::Code, Some(Weight::SemiBold), ink.unwrap_or(p.syn_instruction));
-        put(col(330.0), ops, TypeRole::Code, None, ink.unwrap_or(p.syn_register));
-        put(col(560.0), comment, TypeRole::Code, None, ink.unwrap_or(if tinted { p.muted } else { p.syn_comment }));
+        put(col(190.0), label, TypeRole::Code, Some(Weight::SemiBold), ink.unwrap_or(p.syn.lab));
+        put(col(276.0), mn, TypeRole::Code, Some(Weight::SemiBold), ink.unwrap_or(p.syn.ins));
+        put(col(330.0), ops, TypeRole::Code, None, ink.unwrap_or(p.syn.reg));
+        put(col(560.0), comment, TypeRole::Code, None, ink.unwrap_or(if tinted { p.muted } else { p.syn.com }));
         let (hint_color, hint_weight) = match row_state {
             RowState::Current => (ink.unwrap_or(p.hi_ink), Weight::Bold),
             RowState::Running => (p.run_bar, Weight::Bold),
@@ -946,7 +946,7 @@ fn tool_and_tip(ui: &mut Ui, marks: &Marks) {
                 ui.painter().circle_filled(pos2(r.left() + 20.0, r.center().y), 6.0, p.bp);
                 let cells = [
                     (48.0, addr, TypeRole::Values, ink.unwrap_or(p.muted)),
-                    (134.0, at, TypeRole::Values, ink.unwrap_or(p.syn_label)),
+                    (134.0, at, TypeRole::Values, ink.unwrap_or(p.syn.lab)),
                     (398.0, stmt, TypeRole::Values, ink.unwrap_or(p.ink)),
                     (690.0, hits, TypeRole::Values, ink.unwrap_or(p.ink)),
                 ];

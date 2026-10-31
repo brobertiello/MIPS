@@ -263,6 +263,7 @@ impl MenuRow {
     }
 
     /// The command a click gives, if the row gives one.
+    #[cfg(test)]
     pub fn command(&self) -> Option<&Command> {
         match &self.kind {
             RowKind::Command(cmd) => Some(cmd),
@@ -616,6 +617,7 @@ pub fn app_menu(ui: &mut Ui, logo: &Response, cx: &MenuCtx, out: &mut Vec<Comman
 /// the menu has room for every row. When it has not (a narrow window), each
 /// column gets its natural width scaled down alike, and long labels are cut
 /// with "…" (their full text is the tooltip).
+#[cfg(test)]
 pub fn column_widths(width: f32, natural: [f32; 5]) -> [f32; 5] {
     let w = stack_widths(width, &natural, &COLUMN_WEIGHTS);
     std::array::from_fn(|i| w[i])

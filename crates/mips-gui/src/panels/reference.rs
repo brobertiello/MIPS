@@ -27,12 +27,12 @@ pub mod isa_info;
 pub mod markdown;
 pub mod pages;
 #[cfg(test)]
+mod sweep_shots;
+#[cfg(test)]
 pub mod test_support;
 #[cfg(test)]
 mod tests;
 pub mod widgets;
-
-pub use dock::ReferenceDock;
 
 use super::{Action, PanelCtx, RefTarget};
 use crate::theme::{Palette, palette};
@@ -387,11 +387,13 @@ impl ReferenceBrowser {
     }
 
     /// The page shown.
+    #[cfg(test)]
     pub fn page(&self) -> &Page {
         &self.state.page
     }
 
     /// The tab whose list shows (when not searching).
+    #[cfg(test)]
     pub fn tab(&self) -> RefTab {
         self.state.tab
     }
@@ -402,6 +404,7 @@ impl ReferenceBrowser {
     }
 
     /// Whether a search is active (the list shows matches).
+    #[cfg(test)]
     pub fn searching(&self) -> bool {
         self.state.searching()
     }
@@ -452,17 +455,20 @@ impl ReferenceBrowser {
     }
 
     /// Focus the search field on the next frame.
+    #[cfg(test)]
     pub fn focus_search(&mut self) {
         self.state.focus_search = true;
     }
 
     /// Scroll the page to `y` points from its top on the next frame.
+    #[cfg(test)]
     pub fn scroll_page_to(&mut self, y: f32) {
         self.state.scroll_page = Some(y);
     }
 
     /// The panel on its own (theme audit, tests): a toolbar with the tabs on
     /// the left and the search on the right, then the body.
+    #[cfg(test)]
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut PanelCtx) {
         let s = metrics(ui).s;
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0 * s), Sense::hover());

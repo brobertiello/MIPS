@@ -99,8 +99,6 @@ pub struct StageInputs<'a> {
     pub pending_prompt: Option<String>,
     pub file_label: String,
     pub now: SystemTime,
-    /// "{n} unsaved edits".
-    pub unsaved_edits: Option<u64>,
     /// "CHANGED SINCE {hh:mm}".
     pub dirty_since: Option<SystemTime>,
     /// "({k} edits)" = `doc.stale_hunks().len()` when stale.
@@ -128,8 +126,6 @@ pub struct HeaderCtx<'a> {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HeaderAnchors {
     pub breakpoints: Option<Rect>,
-    pub gear: Option<Rect>,
-    pub help: Option<Rect>,
 }
 
 /// What the header returns: the logo's response and the anchors.
@@ -405,13 +401,17 @@ pub fn fit(stage: Stage, mode: LayoutMode, w: &FitWidths) -> HeaderFit {
 
 // ---------------------------------------------------------------- drawing
 
-/// The header as drawn: its response, where each part went and the arrangement.
+/// The header as drawn: its response and, for the tests, where each part
+/// went and the arrangement.
 pub struct HeaderLayout {
     pub response: HeaderResponse,
+    #[cfg(test)]
     pub parts: Vec<(Part, Rect)>,
+    #[cfg(test)]
     pub fit: HeaderFit,
     /// Drawn tight: smaller gaps and padding, no logo caret and no key on the
     /// primary (see [`TIGHT_GAP`]).
+    #[cfg(test)]
     pub tight: bool,
 }
 
@@ -777,7 +777,7 @@ pub fn show_layout(ui: &mut Ui, cx: &HeaderCtx, out: &mut Vec<Command>) -> Heade
         out.push(Command::OpenWindow(ShellWindow::Settings(None)));
     }
     parts.push((Part::Gear, gear.rect));
-    let mut anchors = HeaderAnchors { breakpoints: None, gear: Some(gear.rect), help: Some(help.rect) };
+    let mut anchors = HeaderAnchors { breakpoints: None };
     if is_run && !fit.extras_in_more {
         let tip = toolbar::breakpoints_tooltip();
         let bp = if fit.short {
@@ -884,7 +884,15 @@ pub fn show_layout(ui: &mut Ui, cx: &HeaderCtx, out: &mut Vec<Command>) -> Heade
     }
 
     ui.advance_cursor_after_rect(Rect::from_min_max(max.min, pos2(max.right(), bar.bottom())));
-    HeaderLayout { response: HeaderResponse { logo: logo_response, anchors }, parts, fit, tight }
+    HeaderLayout {
+        response: HeaderResponse { logo: logo_response, anchors },
+        #[cfg(test)]
+        parts,
+        #[cfg(test)]
+        fit,
+        #[cfg(test)]
+        tight,
+    }
 }
 
 #[cfg(test)]

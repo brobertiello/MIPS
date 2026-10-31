@@ -40,6 +40,7 @@ fn bytes_match(hay: &[u8], needle: &[u8], match_case: bool) -> bool {
 /// Every non-overlapping occurrence of `query` in `text`, in order (none
 /// when the query is an invalid regular expression). An empty query
 /// matches nothing.
+#[cfg(test)]
 pub fn find_all(text: &str, query: &str, opts: SearchOptions) -> Vec<Match> {
     search(text, query, opts).unwrap_or_default()
 }
@@ -218,6 +219,7 @@ pub fn prev_match(matches: &[Match], before: usize) -> Option<usize> {
 }
 
 /// `text` with every match replaced by `replacement`.
+#[cfg(test)]
 pub fn replace_all(text: &str, matches: &[Match], replacement: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;

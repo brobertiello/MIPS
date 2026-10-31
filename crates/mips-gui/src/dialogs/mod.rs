@@ -12,9 +12,8 @@ pub use unsaved::*;
 pub use welcome::*;
 
 use crate::breakpoint_list::BreakpointBook;
-use crate::commands::{Command, UiState};
+use crate::commands::UiState;
 use crate::document::Document;
-use crate::header::HeaderAnchors;
 use crate::notify::Notifier;
 use crate::panels::{Action, MessageLog};
 use crate::run_state::RunView;
@@ -43,11 +42,8 @@ pub struct WindowCtx<'a> {
     pub now: f64,
     pub loaded: &'a LoadedState<'a>,
     pub actions: &'a mut Vec<Action>,
-    pub commands: &'a mut Vec<Command>,
     /// The document's display name: the example name or the file name.
     pub file_label: &'a str,
     /// Some(example name) while the document is an unsaved example copy.
     pub example: Option<&'a str>,
-    /// Header button rects; the Breakpoints window anchors under its button.
-    pub anchors: HeaderAnchors,
 }
