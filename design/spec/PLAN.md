@@ -2929,6 +2929,15 @@ here with the final state.
 | R90 | **SWEEP**, besides R53/R62/R68/R83: `app::paint_scanlines` becomes a plain `wb::canvas::scanlines` call (remove `KIT_SCANLINE_LAYER` and the stale doc); remove the Run-stage branches and the "transitional Code view" doc in `text_segment.rs`; `panels/reference/pages.rs` uses `wb::text` roles; remove dead `BRANCH_ID_TIP` / `BRANCH_EX_TIP` and `reference::widgets::copy_button` if unused; drop the redundant `#[cfg(test)] mod shots;` in `theme_audit/windows.rs`. |
 | R91 | **DOCS**: the RB spec's ⮫ for "stepping out of" becomes ⮪, as the code uses. |
 
+### 9.11 Orchestrator rulings after FINISH
+
+| # | Ruling |
+|---|---|
+| R92 | **Warning counts** (FINISH, accepted): every Assemble/Run surface (listing strip and footer, header hint, Report and its badge, status lead and counts, Messages line) shows the Report's count (assembler warnings plus unused labels). Write's Problems also counts the write-only lints (the grouped delay-slot card, `$k0`/`$k1` writes), as WA §2.4 and DockWriteProblems say, so it may show more. The "warnings" look (warn hint, ▲ lead, listing strip, Report ▲ badge) still needs an assembler warning (`assemble_stage::warned`); lints alone show green ● ASSEMBLED with the count. |
+| R93 | **Report fold** (accepted): in the unscrolled view a list taller than the room folds after the last whole card with "… and N more messages · Show all", remembered per build. |
+| R94 | **DOCS**, besides R84/R91: `mips-core` docs topics (`basics.rs` ~31, `system.rs` ~428-430) and the core tests that quote them say "Step over (F10)" / "Step out (F11)". The RC B17 banner text stays verbatim. |
+| R95 | **SWEEP**, besides R90: check `assemble_stage::report_warnings` and the helpers FINISH replaced for dead code. |
+
 ---
 
 ## 10. Review resolution (PLAN-critique.md → revision 2)
