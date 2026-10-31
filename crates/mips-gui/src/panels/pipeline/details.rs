@@ -27,7 +27,7 @@ impl Default for ViewState {
         Self {
             pinned_cycle: None,
             selected_seq: None,
-            show_legend: true,
+            show_legend: false,
             show_stall_notes: true,
             show_forwarding_notes: true,
             show_control_notes: true,
@@ -156,6 +156,34 @@ fn stat(ui: &mut egui::Ui, label: &str, value: String, color: Color32, tip: &str
     .on_hover_text(tip);
 }
 
+/// Tooltip of the Instructions stat.
+pub const INSTRUCTIONS_TIP: &str = "Instructions in the timeline (the most recent part of the execution trace).";
+/// Tooltip of the Cycles stat.
+pub const CYCLES_TIP: &str = "Clock cycles from the first fetch in the timeline to the last write back. An ideal \
+    pipeline needs instructions + 4.";
+/// Tooltip of the Stalls stat.
+pub const STALLS_TIP: &str = "Bubbles inserted by the hazard detection unit because an operand was not ready.";
+/// Tooltip of the Flushed stat.
+pub const FLUSHED_TIP: &str =
+    "Wrong-path fetches squashed after taken branches and jumps (predict not-taken) and exceptions.";
+/// Tooltip of the Forwarded stat.
+pub const FORWARDED_TIP: &str = "Operands delivered over a forwarding path instead of the register file.";
+/// Tooltip of the dropped-instructions notice.
+pub const DROPPED_TIP: &str = "The execution trace keeps only the most recent instructions (see the trace capacity \
+    in the settings), and at most 4096 of them are replayed through the pipeline. Cycle numbers are counted from \
+    the oldest replayed instruction: instruction #N is fetched in cycle N + 1, as in an ideal pipeline (the stalls \
+    of the dropped instructions are not known), so the numbers keep advancing as you step. A row can still move \
+    back a cycle when the instruction dropped from the front had stalled. The statistics cover only the replayed \
+    instructions.";
+
+/// Tooltip of the CPI stat (`cpi`: the CPI with the fill cycles).
+pub fn cpi_tip(cpi: f64) -> String {
+    format!(
+        "Cycles per instruction, not counting the 4 cycles needed to fill the pipeline: (cycles - 4) / \
+         instructions. 1.00 means no stalls or flushes. Including the fill cycles the CPI is {cpi:.2}."
+    )
+}
+
 /// The statistics strip above the diagram. `skipped` executed instructions
 /// are older than the timeline (dropped from the trace, or not replayed).
 pub fn stats(ui: &mut egui::Ui, totals: &Totals, window: &WindowStats, skipped: u64) {
@@ -163,76 +191,30 @@ pub fn stats(ui: &mut egui::Ui, totals: &Totals, window: &WindowStats, skipped: 
     let normal = ui.visuals().text_color();
     let tone = |n: u64, c: Color32| if n > 0 { c } else { normal };
     ui.horizontal_wrapped(|ui| {
-        stat(
-            ui,
-            "Instructions",
-            totals.instructions.to_string(),
-            normal,
-            "Instructions in the timeline (the most recent part of the execution trace).",
-        );
-        stat(
-            ui,
-            "Cycles",
-            totals.cycles.to_string(),
-            normal,
-            "Clock cycles from the first fetch in the timeline to the last write back. An ideal pipeline needs \
-             instructions + 4.",
-        );
+        stat(ui, "Instructions", totals.instructions.to_string(), normal, INSTRUCTIONS_TIP);
+        stat(ui, "Cycles", totals.cycles.to_string(), normal, CYCLES_TIP);
         stat(
             ui,
             "CPI",
             format!("{:.2}", totals.steady_cpi),
             if totals.steady_cpi > 1.0005 { p.warning } else { p.success },
-            &format!(
-                "Cycles per instruction, not counting the 4 cycles needed to fill the pipeline: \
-                 (cycles - 4) / instructions. 1.00 means no stalls or flushes. Including the fill cycles \
-                 the CPI is {:.2}.",
-                totals.cpi
-            ),
+            &cpi_tip(totals.cpi),
         );
-        stat(
-            ui,
-            "Stalls",
-            totals.stalls.to_string(),
-            tone(totals.stalls, p.warning),
-            "Bubbles inserted by the hazard detection unit because an operand was not ready.",
-        );
-        stat(
-            ui,
-            "Flushed",
-            totals.squashed.to_string(),
-            tone(totals.squashed, p.error),
-            "Wrong-path fetches squashed after taken branches and jumps (predict not-taken) and exceptions.",
-        );
-        stat(
-            ui,
-            "Forwarded",
-            totals.forwards.to_string(),
-            tone(totals.forwards, p.info),
-            "Operands delivered over a forwarding path instead of the register file.",
-        );
+        stat(ui, "Stalls", totals.stalls.to_string(), tone(totals.stalls, p.warning), STALLS_TIP);
+        stat(ui, "Flushed", totals.squashed.to_string(), tone(totals.squashed, p.error), FLUSHED_TIP);
+        stat(ui, "Forwarded", totals.forwards.to_string(), tone(totals.forwards, p.info), FORWARDED_TIP);
         ui.separator();
-        ui.weak(format!(
-            "showing {} instr, cycles {}-{}: {} stalls, {} flushed",
-            window.instructions, window.first_cycle, window.last_cycle, window.stalls, window.squashed
-        ))
-        .on_hover_text("Statistics for the rows currently shown in the diagram.");
+        ui.weak(super::compact::window_line(window))
+            .on_hover_text("Statistics for the rows currently shown in the diagram.");
         if skipped > 0 {
-            ui.label(RichText::new(dropped_notice(skipped)).color(p.warning)).on_hover_text(
-                "The execution trace keeps only the most recent instructions (see the trace capacity in the \
-                 settings), and at most 4096 of them are replayed through the pipeline. Cycle numbers are \
-                 counted from the oldest replayed instruction: instruction #N is fetched in cycle N + 1, as in \
-                 an ideal pipeline (the stalls of the dropped instructions are not known), so the numbers keep \
-                 advancing as you step. A row can still move back a cycle when the instruction dropped from the \
-                 front had stalled. The statistics cover only the replayed instructions.",
-            );
+            ui.label(RichText::new(dropped_notice(skipped)).color(p.warning)).on_hover_text(DROPPED_TIP);
         }
     });
 }
 
 /// The notice shown when the `skipped` oldest executed instructions are no
 /// longer in the timeline.
-fn dropped_notice(skipped: u64) -> String {
+pub fn dropped_notice(skipped: u64) -> String {
     let older = if skipped == 1 { "#0 is".to_string() } else { format!("#0-#{} are", skipped - 1) };
     format!("Older instructions dropped: {older} not in this timeline; cycle {} = fetch of #{skipped}", skipped + 1)
 }

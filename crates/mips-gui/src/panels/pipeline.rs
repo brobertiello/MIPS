@@ -1,24 +1,35 @@
 //! 5-stage pipeline diagram with hazards, stalls and forwarding.
 //!
 //! The panel replays the machine's execution trace through the textbook
-//! IF/ID/EX/MEM/WB pipeline ([`mips_core::pipeline`]) and shows:
-//! * a toolbar with the model options (forwarding, branch stage, rows),
-//! * statistics (cycles, CPI, stalls, flushes, forwards),
-//! * the classic instruction x cycle diagram for the newest instructions,
-//! * a snapshot of the five stages in one cycle (the newest by default),
-//! * the list of hazards among the instructions shown, and a short
-//!   explanation of the model.
+//! IF/ID/EX/MEM/WB pipeline ([`mips_core::pipeline`]). Docked (narrower than
+//! [`SIDE_BY_SIDE_MIN_WIDTH`]) it uses the compact layout of RC §7.2
+//! ([`compact`]): the options row, a 10-column grid with a cycle pager, the
+//! hazard sentence, the stats, window and CPI lines and the dropped-trace
+//! strip, with the snapshot, the hazard list and the model explanation
+//! collapsed below. Wide (popped out) it keeps the side-by-side layout: the
+//! scrolling diagram ([`diagram`]) with the details beside it ([`details`]).
+//! The strip under the tab bar comes from `code_view::story::top_strip`.
 //!
 //! This is a timing visualisation of instructions that already executed; the
 //! simulator itself runs one whole instruction per step.
 
+pub mod compact;
 pub mod details;
 pub mod diagram;
 pub mod text;
 
-use super::{Action, PanelCtx};
+#[cfg(test)]
+mod shots;
+#[cfg(test)]
+mod ui_tests;
+
+use super::code_view::story::{self, StoryCtx};
+use super::{Action, PanelCtx, Tab};
 use crate::panels::TabBadge;
 use crate::settings::PipelineSettings;
+use crate::status_bar::NoteKind;
+use crate::theme::palette;
+use crate::wb::metrics;
 use details::{Labeler, ViewState};
 use diagram::{DiagramEvent, DiagramInput, RowLabel, RowRef};
 use eframe::egui;
@@ -30,12 +41,11 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 const MAX_ROWS: usize = 200;
 /// Only the newest part of a long trace is replayed (keeps each refresh cheap).
 const MAX_SIMULATED: usize = 4096;
-/// While the program runs continuously, refresh the model at most this often.
-const RUNNING_REFRESH_SECS: f64 = 0.25;
 /// Below this width the details go under the diagram instead of beside it.
-const SIDE_BY_SIDE_MIN_WIDTH: f32 = 880.0;
+pub const SIDE_BY_SIDE_MIN_WIDTH: f32 = 880.0;
 
-const ABOUT: &str = "This is a timing visualisation of instructions that have already executed. The simulator \
+/// The `(?)` tooltip: what the panel shows.
+pub const ABOUT: &str = "This is a timing visualisation of instructions that have already executed. The simulator \
     runs one whole instruction per step; this panel replays the recorded trace through the textbook 5-stage \
     pipeline (IF, ID, EX, MEM, WB) to show when each instruction would be in each stage, where the hazard \
     detection unit stalls, which values are forwarded and which fetches are squashed after taken branches. \
@@ -43,10 +53,27 @@ const ABOUT: &str = "This is a timing visualisation of instructions that have al
 
 /// Tooltip of the toolbar's delay-slot indicator: where the setting lives and
 /// what changing it does (app.rs reassembles and resets the program at once).
-const DELAY_SLOTS_TIP: &str = "Whether the program ran with branch delay slots (the instruction after a branch \
+pub const DELAY_SLOTS_TIP: &str = "Whether the program ran with branch delay slots (the instruction after a branch \
     always executes and fills the first slot after it). Change it with the Delay slots toggle (in the toolbar, \
     the Settings menu, or the Execution section of the settings window); a loaded program is reassembled and \
     reset right away.";
+
+/// Tooltip of the Forwarding option.
+pub const FORWARDING_TIP: &str = "On: results go straight from the EX/MEM and MEM/WB pipeline registers to the \
+    instructions that need them, so most data hazards cost no stall (a load followed by a use still costs 1).\nOff: \
+    an instruction must wait in ID until its operands have been written back to the register file.";
+/// Tooltip of `Branches resolve in`.
+pub const BRANCH_TIP: &str = "The stage in which a branch or jump decides where to go. The pipeline predicts \
+    not-taken and squashes the instructions fetched in the meantime when it is taken.";
+/// Tooltip of the ID segment.
+pub const BRANCH_ID_TIP: &str = "Resolved in ID (extra comparator in decode): a taken branch squashes 1 \
+    instruction, but a branch waits for operands produced just before it (1 stall after an ALU instruction, 2 \
+    after a load).";
+/// Tooltip of the EX segment.
+pub const BRANCH_EX_TIP: &str =
+    "Resolved by the ALU in EX: a taken branch squashes the 2 instructions fetched after it.";
+/// Tooltip of the Rows box.
+pub const ROWS_TIP: &str = "How many of the most recently executed instructions the diagram shows.";
 
 /// Identifies the inputs a computed timeline depends on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +102,20 @@ impl CacheKey {
     }
 }
 
+/// What decides, cheaply, whether the trace may have changed: the snapshot
+/// generation (D65: it changes with every step, rewind, edit or load, and at
+/// most 4× a second while running), the trace's length and newest record,
+/// and the options. Only when it changes is the trace hashed again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct QuickKey {
+    snapshot: u64,
+    len: usize,
+    newest: Option<u64>,
+    forwarding: bool,
+    branch_in_id: bool,
+    delay_slot_setting: bool,
+}
+
 /// Hash the fields of a record that the pipeline model uses.
 fn hash_record(r: &ExecRecord, h: &mut impl Hasher) {
     (r.seq, r.pc, r.word, r.op, r.taken, r.next_pc, r.in_delay_slot).hash(h);
@@ -89,14 +130,17 @@ struct Cache {
     /// trace ring buffer already dropped plus any cut by [`MAX_SIMULATED`]
     /// (the sequence number of the oldest simulated record).
     skipped: u64,
-    /// `ui.input().time` when computed.
-    computed_at: f64,
 }
 
 /// The Pipeline tab.
 pub struct PipelinePanel {
     cache: Option<Cache>,
+    quick: Option<QuickKey>,
     view: ViewState,
+    grid: compact::GridState,
+    /// Where the tab was drawn last (the shots crop the dock from the app).
+    #[cfg(test)]
+    shown: Option<egui::Rect>,
 }
 
 impl Default for PipelinePanel {
@@ -107,18 +151,143 @@ impl Default for PipelinePanel {
 
 impl PipelinePanel {
     pub fn new() -> Self {
-        Self { cache: None, view: ViewState::default() }
+        Self {
+            cache: None,
+            quick: None,
+            view: ViewState::default(),
+            grid: compact::GridState::default(),
+            #[cfg(test)]
+            shown: None,
+        }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
-        let now = ui.input(|i| i.time);
-        self.refresh(ui.ctx(), cx, now);
-        let delay_slots = self.cache.as_ref().map_or(cx.machine.config.delay_slots, |c| c.timeline.config.delay_slots);
+        #[cfg(test)]
+        {
+            self.shown = Some(ui.available_rect_before_wrap());
+        }
+        self.refresh(cx);
+        if let Some(pc) = cx.nav.pipeline_select.take() {
+            self.select_pc(pc, cx);
+        }
+        if cx.machine.program.is_some() {
+            let story = StoryCtx {
+                machine: cx.machine,
+                situation: &cx.run_view.situation,
+                run_view: cx.run_view,
+                breakpoints: cx.breakpoints,
+                settings: cx.settings,
+            };
+            if let Some((role, line)) = story::top_strip(&story) {
+                compact::top_strip(ui, role, &line);
+            }
+        }
+        if ui.available_width() >= SIDE_BY_SIDE_MIN_WIDTH {
+            self.wide(ui, cx);
+        } else {
+            self.docked(ui, cx);
+        }
+    }
+
+    /// Select the newest timeline row that ran `pc` and bring it into view
+    /// (`Show in Pipeline`, D27).
+    fn select_pc(&mut self, pc: u32, cx: &mut PanelCtx) {
+        let found = self.cache.as_ref().and_then(|c| c.timeline.entries.iter().rev().find(|e| e.pc == pc));
+        match found {
+            Some(e) => {
+                self.view.selected_seq = Some(e.seq);
+                self.grid.reveal_seq = Some(e.seq);
+            }
+            None => cx.note(
+                NoteKind::Info,
+                format!("0x{pc:08x} has not run recently, so it is not in the pipeline timeline."),
+            ),
+        }
+    }
+
+    /// The delay-slot mode the timeline ran with.
+    fn delay_slots(&self, cx: &PanelCtx) -> bool {
+        self.cache.as_ref().map_or(cx.machine.config.delay_slots, |c| c.timeline.config.delay_slots)
+    }
+
+    /// The docked layout (RC §7.2).
+    fn docked(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+        let s = metrics(ui).s;
+        let delay_slots = self.delay_slots(cx);
+        let margin = egui::Margin::symmetric((14.0 * s).round() as i8, (8.0 * s).round() as i8);
+        let before = cx.settings.pipeline;
+        let mut events = Vec::new();
+        egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+            let viewport_h = ui.available_height();
+            egui::ScrollArea::vertical().id_salt("pipeline_dock").auto_shrink([false, false]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let top = ui.cursor().top();
+                let gap = 5.0 * s;
+                compact::options_row(ui, &mut cx.settings.pipeline, &mut self.view, delay_slots, MAX_ROWS);
+                ui.add_space(gap);
+                if self.view.show_legend {
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        details::legend(ui);
+                    });
+                    ui.add_space(gap);
+                }
+                let Self { cache, view, grid, .. } = self;
+                let Some(cache) = cache.as_ref().filter(|c| !c.timeline.is_empty()) else {
+                    let (title, detail) = empty_texts(cx);
+                    empty_state(ui, title, detail);
+                    return;
+                };
+                let t = &cache.timeline;
+                let rows_setting = cx.settings.pipeline.rows.clamp(1, MAX_ROWS);
+                let start = t.len().saturating_sub(rows_setting);
+                let rows = diagram::build_rows(t, start);
+                let span = diagram::cycle_span(t, &rows).unwrap_or((1, 1));
+                let program = cx.machine.program.clone();
+                let labeler = Labeler { timeline: t, program: program.as_deref(), reg_names: cx.settings.reg_names };
+                let labels: Vec<RowLabel> = rows.iter().map(|&r| row_label(t, r, &labeler)).collect();
+                let used = ui.cursor().top() - top;
+                let input = compact::BodyInput {
+                    timeline: t,
+                    rows: &rows,
+                    labels: &labels,
+                    start,
+                    span,
+                    skipped: cache.skipped,
+                    rows_setting,
+                    viewport_h: viewport_h - used,
+                };
+                events = compact::body(ui, &input, view, grid);
+                // Below the fold: the snapshot, the hazard list and the model (collapsed).
+                ui.add_space(10.0 * s);
+                ui.spacing_mut().item_spacing.y = 4.0 * s;
+                egui::CollapsingHeader::new("This cycle in each stage")
+                    .id_salt("pipeline_dock_snapshot")
+                    .default_open(false)
+                    .show(ui, |ui| details::snapshot(ui, &labeler, view, span));
+                egui::CollapsingHeader::new("Hazard list")
+                    .id_salt("pipeline_dock_hazards")
+                    .default_open(false)
+                    .show(ui, |ui| details::hazard_list(ui, t, start, view));
+                details::about(ui, &t.config);
+            });
+        });
+        if cx.settings.pipeline != before {
+            // Show the effect of a changed option right away.
+            self.refresh(cx);
+            ui.ctx().request_repaint();
+        }
+        self.handle(events, cx);
+    }
+
+    /// The side-by-side layout of a wide (popped-out) panel.
+    fn wide(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+        let delay_slots = self.delay_slots(cx);
         let before = cx.settings.pipeline;
         toolbar(ui, &mut cx.settings.pipeline, &mut self.view, delay_slots);
         if cx.settings.pipeline != before {
             // Show the effect of a changed option right away.
-            self.refresh(ui.ctx(), cx, now);
+            self.refresh(cx);
         }
         if self.view.show_legend {
             details::legend(ui);
@@ -126,22 +295,7 @@ impl PipelinePanel {
         ui.separator();
 
         let Some(cache) = self.cache.as_ref().filter(|c| !c.timeline.is_empty()) else {
-            let (title, detail) = if cx.machine.trace.capacity() == 0 {
-                (
-                    "The execution trace is turned off (trace capacity 0).",
-                    "Raise the trace capacity in the settings to see the pipeline.",
-                )
-            } else if cx.machine.program.is_none() {
-                (
-                    "Assemble the program (F3) to see the pipeline.",
-                    "Then step through it (F7) to see instructions flow through the pipeline.",
-                )
-            } else {
-                (
-                    "Step through a program to see instructions flow through the pipeline.",
-                    "F7 executes one instruction; F5 runs. Each executed instruction appears as a row here.",
-                )
-            };
+            let (title, detail) = empty_texts(cx);
             empty_state(ui, title, detail);
             return;
         };
@@ -160,7 +314,7 @@ impl PipelinePanel {
         details::stats(ui, &t.totals, &pipeline::window_stats(&t.entries[start..]), cache.skipped);
         ui.add_space(2.0);
 
-        let mut input = DiagramInput {
+        let input = DiagramInput {
             timeline: t,
             rows: &rows,
             labels: &labels,
@@ -168,30 +322,24 @@ impl PipelinePanel {
             selected_seq: view.selected_seq,
             max_height: None,
         };
-        let events = if ui.available_width() >= SIDE_BY_SIDE_MIN_WIDTH {
-            egui::Panel::right(egui::Id::new("pipeline_details_panel"))
-                .resizable(true)
-                .default_size(380.0)
-                .size_range(260.0..=640.0)
-                .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 8, ..Default::default() }))
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("pipeline_details")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| details_view(ui, &labeler, view, start, span));
-                });
-            egui::CentralPanel::no_frame().show(ui, |ui| diagram::show(ui, &input)).inner
-        } else {
-            input.max_height = Some((ui.available_height() * 0.55).max(140.0));
-            let events = diagram::show(ui, &input);
-            ui.separator();
-            egui::ScrollArea::vertical()
-                .id_salt("pipeline_details")
-                .auto_shrink([false, false])
-                .show(ui, |ui| details_view(ui, &labeler, view, start, span));
-            events
-        };
+        egui::Panel::right(egui::Id::new("pipeline_details_panel"))
+            .resizable(true)
+            .default_size(380.0)
+            .size_range(260.0..=640.0)
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 8, ..Default::default() }))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("pipeline_details")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| details_view(ui, &labeler, view, start, span));
+            });
+        let events = egui::CentralPanel::no_frame().show(ui, |ui| diagram::show(ui, &input)).inner;
+        self.handle(events, cx);
+    }
 
+    /// Apply the grid's or the diagram's events.
+    fn handle(&mut self, events: Vec<DiagramEvent>, cx: &mut PanelCtx) {
+        let view = &mut self.view;
         for event in events {
             match event {
                 DiagramEvent::SelectCycle(c) => view.pinned_cycle = Some(c),
@@ -204,28 +352,57 @@ impl PipelinePanel {
         }
     }
 
-    /// Recompute the timeline when the trace or the options changed.
-    fn refresh(&mut self, ctx: &egui::Context, cx: &PanelCtx, now: f64) {
+    /// Recompute the timeline when the trace or the options changed. The
+    /// trace is hashed again only when the snapshot generation, its length,
+    /// its newest record or the options changed ([`QuickKey`]), so a live
+    /// run refreshes at most as often as its snapshot (D65).
+    fn refresh(&mut self, cx: &PanelCtx) {
         let trace = &cx.machine.trace;
-        let key = CacheKey::new(trace, &cx.settings.pipeline, cx.machine.config.delay_slots);
-        if let Some(c) = &self.cache {
-            if c.key == key {
-                return;
-            }
-            // While running flat out the trace changes every frame; refreshing a
-            // few times a second is plenty (the run loop keeps repainting).
-            let age = now - c.computed_at;
-            if cx.run.running && (0.0..RUNNING_REFRESH_SECS).contains(&age) {
-                ctx.request_repaint_after(std::time::Duration::from_secs_f64(RUNNING_REFRESH_SECS - age));
-                return;
-            }
+        let settings = &cx.settings.pipeline;
+        let quick = QuickKey {
+            snapshot: cx.run_view.snapshot_gen,
+            len: trace.len(),
+            newest: trace.last().map(|r| r.seq),
+            forwarding: settings.forwarding,
+            branch_in_id: settings.branch_in_id,
+            delay_slot_setting: cx.machine.config.delay_slots,
+        };
+        if self.cache.is_some() && self.quick == Some(quick) {
+            return;
+        }
+        self.quick = Some(quick);
+        let key = CacheKey::new(trace, settings, cx.machine.config.delay_slots);
+        if self.cache.as_ref().is_some_and(|c| c.key == key) {
+            return;
         }
         let records: Vec<ExecRecord> = trace.iter().skip(trace.len().saturating_sub(MAX_SIMULATED)).copied().collect();
-        let config = pipeline_config(&cx.settings.pipeline, &records, cx.machine.config.delay_slots);
+        let config = pipeline_config(settings, &records, cx.machine.config.delay_slots);
         let (timeline, skipped) = simulate_window(&records, &config);
-        self.cache = Some(Cache { key, timeline, skipped, computed_at: now });
-        // New contents: follow the newest cycle again.
+        self.cache = Some(Cache { key, timeline, skipped });
+        // New contents: follow the newest cycle and rows again.
         self.view.pinned_cycle = None;
+        self.grid.page_end = None;
+        self.grid.from_bottom = 0;
+    }
+}
+
+/// The empty-state texts: why there is no pipeline to show.
+fn empty_texts(cx: &PanelCtx) -> (&'static str, &'static str) {
+    if cx.machine.trace.capacity() == 0 {
+        (
+            "The execution trace is turned off (trace capacity 0).",
+            "Raise the trace capacity in the settings to see the pipeline.",
+        )
+    } else if cx.machine.program.is_none() {
+        (
+            "Assemble the program (F3) to see the pipeline.",
+            "Then step through it (F7) to see instructions flow through the pipeline.",
+        )
+    } else {
+        (
+            "Step through a program to see instructions flow through the pipeline.",
+            "F7 executes one instruction; F5 runs. Each executed instruction appears as a row here.",
+        )
     }
 }
 
@@ -252,28 +429,17 @@ fn pipeline_config(settings: &PipelineSettings, records: &[ExecRecord], delay_sl
     }
 }
 
+/// The toolbar of the wide layout.
 fn toolbar(ui: &mut egui::Ui, s: &mut PipelineSettings, view: &mut ViewState, delay_slots: bool) {
     ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut s.forwarding, "Forwarding").on_hover_text(
-            "On: results go straight from the EX/MEM and MEM/WB pipeline registers to the instructions that need \
-             them, so most data hazards cost no stall (a load followed by a use still costs 1).\nOff: an \
-             instruction must wait in ID until its operands have been written back to the register file.",
-        );
+        ui.checkbox(&mut s.forwarding, "Forwarding").on_hover_text(FORWARDING_TIP);
         ui.separator();
-        ui.label("Branches resolve in").on_hover_text(
-            "The stage in which a branch or jump decides where to go. The pipeline predicts not-taken and \
-             squashes the instructions fetched in the meantime when it is taken.",
-        );
-        ui.selectable_value(&mut s.branch_in_id, true, "ID").on_hover_text(
-            "Resolved in ID (extra comparator in decode): a taken branch squashes 1 instruction, but a branch \
-             waits for operands produced just before it (1 stall after an ALU instruction, 2 after a load).",
-        );
-        ui.selectable_value(&mut s.branch_in_id, false, "EX")
-            .on_hover_text("Resolved by the ALU in EX: a taken branch squashes the 2 instructions fetched after it.");
+        ui.label("Branches resolve in").on_hover_text(BRANCH_TIP);
+        ui.selectable_value(&mut s.branch_in_id, true, "ID").on_hover_text(BRANCH_ID_TIP);
+        ui.selectable_value(&mut s.branch_in_id, false, "EX").on_hover_text(BRANCH_EX_TIP);
         ui.separator();
         ui.label("Rows");
-        ui.add(egui::DragValue::new(&mut s.rows).range(1..=MAX_ROWS).speed(0.25))
-            .on_hover_text("How many of the most recently executed instructions the diagram shows.");
+        ui.add(egui::DragValue::new(&mut s.rows).range(1..=MAX_ROWS).speed(0.25)).on_hover_text(ROWS_TIP);
         ui.separator();
         let ds = if delay_slots { "Delay slots: on" } else { "Delay slots: off" };
         ui.weak(ds).on_hover_text(DELAY_SLOTS_TIP);
@@ -322,17 +488,18 @@ fn row_label(t: &PipelineTimeline, row: RowRef, labeler: &Labeler) -> RowLabel {
     }
 }
 
-/// Centred, weak explanatory text for when there is nothing to draw.
+/// Centred, muted explanatory text for when there is nothing to draw.
 fn empty_state(ui: &mut egui::Ui, title: &str, detail: &str) {
+    let p = palette(ui);
     ui.add_space((ui.available_height() * 0.3).min(120.0));
     ui.vertical_centered(|ui| {
-        ui.weak(title).on_hover_text(ABOUT);
+        ui.label(egui::RichText::new(title).color(p.muted)).on_hover_text(ABOUT);
         ui.add_space(4.0);
-        ui.label(egui::RichText::new(detail).small().weak());
+        ui.label(egui::RichText::new(detail).small().color(p.muted));
     });
 }
 
-/// Dock hooks (PLAN §3 C18): defaults until the owning package fills them.
+/// Dock hooks (PLAN §3 C18).
 impl PipelinePanel {
     /// The tab's badge (title suffix and mark).
     pub fn badge(&self, cx: &PanelCtx) -> Option<TabBadge> {
@@ -340,9 +507,11 @@ impl PipelinePanel {
         None
     }
 
-    /// Items drawn in the tab bar to the right of the tabs.
+    /// `Pop out ⤢` at the right of the tab bar.
     pub fn tab_bar_accessory(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
-        let _ = (ui, cx);
+        if compact::accent_link(ui, compact::POP_OUT, "Show the Pipeline tab in its own window").clicked() {
+            cx.act(Action::PopOut(Tab::Pipeline));
+        }
     }
 }
 
@@ -508,10 +677,14 @@ mod tests {
             false,
             base + 0x20,
         ));
-        for width in [1400.0, 700.0] {
+        // Wide: the side-by-side layout; docked (700): the compact grid of RC §7.2,
+        // whose cells read ** and ×, with the hazard sentence and the window line.
+        let wide = ["IF", "MEM", "WB", "stall", "Cycle", "load-use", "lw $t0, 0($sp)", "squashed", "Forwarding"];
+        let docked =
+            ["IF", "MEM", "WB", "**", "×", "stalls", "Cycles", "flush", "lw $t0, 0($sp)", "(squashed)", "Forwarding"];
+        for (width, needles) in [(1400.0, &wide[..]), (700.0, &docked[..])] {
             let texts = render(&mut machine, &mut settings, width);
-            for needle in ["IF", "MEM", "WB", "stall", "Cycle", "load-use", "lw $t0, 0($sp)", "squashed", "Forwarding"]
-            {
+            for needle in needles {
                 assert!(texts.iter().any(|t| t.contains(needle)), "'{needle}' missing at width {width}: {texts:?}");
             }
             assert!(!texts.iter().any(|t| t.contains("Double use") || t.contains("clash")), "{texts:?}");

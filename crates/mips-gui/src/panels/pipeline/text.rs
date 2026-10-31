@@ -202,6 +202,142 @@ pub fn slot_caption(
     }
 }
 
+/// Short name of an instruction in the hazard sentence: its mnemonic, with
+/// the target register of `jr` / `jalr` (`jr $ra`).
+pub fn short_name(e: &PipeEntry) -> String {
+    match e.op {
+        Some(Op::Jr | Op::Jalr) if e.word != 0 => {
+            let rs = ((e.word >> 21) & 31) as usize;
+            format!("{} {}", mnemonic(e), mips_core::isa::registers::gpr_display(rs, true))
+        }
+        _ => mnemonic(e).to_string(),
+    }
+}
+
+/// `1 cycle`, `2 cycles`.
+fn cycles(n: usize) -> String {
+    if n == 1 { "1 cycle".to_string() } else { format!("{n} cycles") }
+}
+
+/// The instructions squashed because of `e` (its taken branch or jump).
+fn squashed_by(t: &PipelineTimeline, seq: u64) -> usize {
+    t.entries.iter().map(|o| o.squashed.iter().filter(|s| s.cause_seq == seq).count()).sum()
+}
+
+/// Whether anything the hazard sentence describes happens in `cycle`: an own
+/// stall, a forwarded value, or a taken branch that squashes fetches.
+fn has_event(t: &PipelineTimeline, cycle: u64) -> bool {
+    let lo = t.entries.partition_point(|e| e.last_cycle() < cycle);
+    let hi = t.entries.partition_point(|e| e.first_cycle() <= cycle);
+    t.entries.get(lo..hi).unwrap_or(&[]).iter().any(|e| {
+        e.stalls.iter().any(|s| s.cycle == cycle && s.is_own())
+            || e.forwards.iter().any(|f| f.cycle == cycle)
+            || e.control.is_some_and(|c| c.taken && c.resolve_cycle == cycle && squashed_by(t, e.seq) > 0)
+    })
+}
+
+/// The newest cycle in `[from, to]` that the hazard sentence has something
+/// to say about.
+pub fn event_cycle(t: &PipelineTimeline, from: u64, to: u64) -> Option<u64> {
+    (from..=to).rev().find(|&c| has_event(t, c))
+}
+
+/// One or two sentences about what slows down (or is sped up for) the
+/// instructions in `cycle` (RC §7.2 item 4): a stall, a taken branch, a
+/// forwarded value. Empty when nothing happens.
+pub fn hazard_sentence(t: &PipelineTimeline, cycle: u64) -> String {
+    let lo = t.entries.partition_point(|e| e.last_cycle() < cycle);
+    let hi = t.entries.partition_point(|e| e.first_cycle() <= cycle);
+    let active = t.entries.get(lo..hi).unwrap_or(&[]);
+
+    // A stall: the consumer waits for a value.
+    let mut stalled: Option<u64> = None;
+    let mut stall = None;
+    for (k, e) in active.iter().enumerate() {
+        let Some(st) = e.stalls.iter().find(|s| s.cycle == cycle && s.is_own()) else { continue };
+        let StallCause::Data { reg, producer_seq } = st.cause else { continue };
+        let n = e.stalls.iter().filter(|s| matches!(s.cause, StallCause::Data { reg: r, .. } if r == reg)).count();
+        let producer = t.entry_by_seq(producer_seq);
+        let consumer = short_name(e);
+        let producer_name = producer.map_or_else(|| "an earlier instruction".to_string(), short_name);
+        stalled = Some(e.seq);
+        stall = Some(if !t.config.forwarding {
+            let when = producer.map(|p| format!(" (cycle {})", p.cycle(Stage::Wb))).unwrap_or_default();
+            format!(
+                "data hazard on {reg}: forwarding is off, so {consumer} must read {reg} from the register file in \
+                 ID, after {producer_name} writes it back in WB{when}."
+            )
+        } else if e.control.is_some() {
+            format!("{consumer} (in ID) waits {} for {reg}.", cycles(n))
+        } else if producer.and_then(|p| p.op).is_some_and(Op::is_load) {
+            // A branch right behind, waiting in ID for this instruction's result.
+            let tail = active
+                .get(k + 1..)
+                .unwrap_or(&[])
+                .iter()
+                .chain(t.entries.get(hi..hi + 2).unwrap_or(&[]))
+                .find_map(|b| {
+                    b.control?;
+                    let waits: Vec<_> = b
+                        .stalls
+                        .iter()
+                        .filter_map(|s| match s.cause {
+                            StallCause::Data { reg, producer_seq } if producer_seq == e.seq => Some(reg),
+                            _ => None,
+                        })
+                        .collect();
+                    let reg2 = *waits.first()?;
+                    Some(format!("; {} (in ID) waits {} more for {reg2}", short_name(b), waits.len()))
+                })
+                .unwrap_or_default();
+            format!("Load-use: {consumer} waits {} for {reg}{tail}.", cycles(n))
+        } else {
+            format!("{consumer} waits {} for {reg} from {producer_name}.", cycles(n))
+        });
+        break;
+    }
+
+    // A taken branch or jump that squashes the fetches after it.
+    let control = active.iter().find_map(|e| {
+        let c = e.control?;
+        if !(c.taken && c.resolve_cycle == cycle) {
+            return None;
+        }
+        let n = squashed_by(t, e.seq);
+        (n > 0).then(|| (short_name(e), n))
+    });
+
+    // A value forwarded without a stall.
+    let forward = active.iter().filter(|e| Some(e.seq) != stalled).find_map(|e| {
+        let f = e.forwards.iter().find(|f| f.cycle == cycle)?;
+        Some(format!("{} gets {} by forwarding — no stall.", short_name(e), f.reg))
+    });
+
+    let long = |(branch, n): &(String, usize)| {
+        let what = if *n == 1 { "instruction".to_string() } else { format!("{n} instructions") };
+        if t.config.branch_in_id {
+            if *n == 1 {
+                format!("{branch} resolves in ID, so only the 1 instruction fetched after it is squashed.")
+            } else {
+                format!("{branch} resolves in ID, so the {what} fetched after it are squashed.")
+            }
+        } else if *n == 1 {
+            format!("Branches in EX: {branch} squashes the 1 {what} fetched after it.")
+        } else {
+            format!("Branches in EX: {branch} squashes the {what} fetched after it.")
+        }
+    };
+    match (stall, control, forward) {
+        (Some(s), Some(c), _) => format!("{s} {}", long(&c)),
+        (Some(s), None, Some(f)) => format!("{s} {f}"),
+        (Some(s), None, None) => s,
+        (None, Some((branch, n)), Some(f)) => format!("{branch} → {n} flush. Next, {f}"),
+        (None, Some(c), None) => long(&c),
+        (None, None, Some(f)) => f,
+        (None, None, None) => String::new(),
+    }
+}
+
 /// Tooltip explaining a snapshot caption.
 pub fn slot_tooltip(slot: StageSlot) -> &'static str {
     match slot {
@@ -343,6 +479,90 @@ mod tests {
             ("load-use hazard on $t0:", " lw result is available after MEM: x")
         );
         assert_eq!(split_note("no colon here"), ("no colon here", ""));
+    }
+
+    fn timeline(recs: &[ExecRecord], forwarding: bool, branch_in_id: bool) -> PipelineTimeline {
+        simulate(recs, &PipelineConfig { forwarding, branch_in_id, delay_slots: false })
+    }
+
+    #[test]
+    fn hazard_sentence_load_use_and_forwarding() {
+        // lw $t0; add $t1, $t0, $t2 (1 stall in cycle 4); or $t3, $t1, $t1 (forwarded in 6).
+        let t = load_use();
+        assert_eq!(hazard_sentence(&t, 4), "Load-use: add waits 1 cycle for $t0.");
+        assert_eq!(hazard_sentence(&t, 6), "or gets $t1 by forwarding — no stall.");
+        assert_eq!(hazard_sentence(&t, 1), "");
+        assert_eq!(event_cycle(&t, 1, 7), Some(6));
+        assert_eq!(event_cycle(&t, 1, 3), None);
+    }
+
+    #[test]
+    fn hazard_sentence_without_forwarding() {
+        let recs = [
+            rec(0, Op::Lw, Fields { rt: 4, rs: 29, ..Default::default() }),
+            rec(1, Op::Mul, Fields { rd: 2, rs: 4, rt: 2, ..Default::default() }),
+        ];
+        let t = timeline(&recs, false, true);
+        let wb = t.entries[0].cycle(Stage::Wb);
+        let stall = t.entries[1].stalls.iter().find(|s| s.is_own()).expect("a stall").cycle;
+        assert_eq!(
+            hazard_sentence(&t, stall),
+            format!(
+                "data hazard on $a0: forwarding is off, so mul must read $a0 from the register file in ID, \
+                 after lw writes it back in WB (cycle {wb})."
+            )
+        );
+    }
+
+    #[test]
+    fn hazard_sentence_taken_branches() {
+        let jr = |seq| {
+            let mut r = rec(seq, Op::Jr, Fields { rs: 31, ..Default::default() });
+            r.taken = true;
+            r.next_pc = 0x0040_0040;
+            r
+        };
+        let mut target = rec(1, Op::Addi, Fields { rt: 8, ..Default::default() });
+        target.pc = 0x0040_0040;
+        // Resolved in ID: one squashed fetch.
+        let t = timeline(&[jr(0), target], true, true);
+        let c = t.entries[0].control.unwrap().resolve_cycle;
+        assert_eq!(
+            hazard_sentence(&t, c),
+            "jr $ra resolves in ID, so only the 1 instruction fetched after it is squashed."
+        );
+        // Resolved in EX: two.
+        let t = timeline(&[jr(0), target], true, false);
+        let c = t.entries[0].control.unwrap().resolve_cycle;
+        assert_eq!(hazard_sentence(&t, c), "Branches in EX: jr $ra squashes the 2 instructions fetched after it.");
+        // With a forwarded value in the same cycle: the short form.
+        let mut add = rec(1, Op::Add, Fields { rd: 9, rs: 8, rt: 8, ..Default::default() });
+        add.pc = 0x0040_0004;
+        let mut j = rec(2, Op::J, Fields { target: 0x0040_0040 >> 2, ..Default::default() });
+        j.pc = 0x0040_0008;
+        j.taken = true;
+        j.next_pc = 0x0040_0040;
+        let mut addi = rec(0, Op::Addi, Fields { rt: 8, ..Default::default() });
+        addi.pc = 0x0040_0000;
+        let mut after = rec(3, Op::Or, Fields { rd: 10, rs: 9, rt: 9, ..Default::default() });
+        after.pc = 0x0040_0040;
+        let t = timeline(&[addi, add, j, after], true, true);
+        let c = t.entries[2].control.unwrap().resolve_cycle;
+        let s = hazard_sentence(&t, c);
+        if t.entries.iter().any(|e| e.forwards.iter().any(|f| f.cycle == c)) {
+            assert!(s.starts_with("j → 1 flush. Next, "), "{s}");
+            assert!(s.ends_with("by forwarding — no stall."), "{s}");
+        } else {
+            assert_eq!(s, "j resolves in ID, so only the 1 instruction fetched after it is squashed.");
+        }
+    }
+
+    #[test]
+    fn short_names() {
+        let t = load_use();
+        assert_eq!(short_name(&t.entries[0]), "lw");
+        let jr = simulate(&[rec(0, Op::Jr, Fields { rs: 31, ..Default::default() })], &PipelineConfig::default());
+        assert_eq!(short_name(&jr.entries[0]), "jr $ra");
     }
 
     #[test]

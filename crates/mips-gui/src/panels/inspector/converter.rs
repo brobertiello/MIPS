@@ -11,7 +11,13 @@
 use crate::format::{bin32, double_text, float_text, hex32};
 use crate::panels::registers::values::{FloatKind, FloatParts, f32_parts, f64_parts};
 use crate::theme::Palette;
-use eframe::egui::{self, Align2, Color32, RichText, Sense, Stroke, StrokeKind, TextStyle, pos2, vec2};
+use crate::wb::chip::dropdown_chip;
+use crate::wb::input::{Field as Field_, FieldState, text_field_h};
+use crate::wb::menu::{self, MenuItem};
+use crate::wb::text::{self, Weight};
+use crate::wb::{TypeRole, metrics};
+use eframe::egui::text::{TextFormat, TextWrapping};
+use eframe::egui::{self, Color32, FontId, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
 /// How the typed text is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,54 +395,84 @@ fn shorten(s: &str, max: usize) -> String {
     }
 }
 
-/// One field of a bit strip: bits `hi..=lo`, a name and a colour.
+/// One field of a bit strip: bits `hi..=lo`, a name, its colour (name and
+/// border) and its fill.
 struct Field {
     hi: u32,
     lo: u32,
     name: &'static str,
     color: Color32,
+    fill: Color32,
+}
+
+/// The three IEEE-754 fields (RC §7.4): sign `label` on `hi_bg`, exponent
+/// `accent` on `field`, fraction `ok` on `ok_bg`.
+fn ieee_fields(p: &Palette, exp_hi: u32, frac_hi: u32) -> [Field; 3] {
+    [
+        Field { hi: exp_hi + 1, lo: exp_hi + 1, name: "sign", color: p.label, fill: p.hi_bg },
+        Field { hi: exp_hi, lo: frac_hi + 1, name: "exponent", color: p.accent, fill: p.field },
+        Field { hi: frac_hi, lo: 0, name: "fraction", color: p.ok, fill: p.ok_bg },
+    ]
+}
+
+/// Lay out one run on one line.
+fn one_line(ui: &egui::Ui, run: &str, format: TextFormat) -> text::GlyphText {
+    text::layout_glyphs(ui.ctx(), &[(run, format)], TextWrapping::no_max_width())
+}
+
+/// A text format of a role at another board size.
+fn sized(ui: &egui::Ui, role: TypeRole, weight: Weight, px: f32, color: Color32) -> TextFormat {
+    let font = text::font_weighted(ui, role, weight);
+    let size = font.size * px / text::spec(role).mock_px;
+    text::format_with(FontId::new(size, font.family), role, color)
 }
 
 /// Draw `width` bits of `bits` (most significant first, 32 per line) as
-/// boxes coloured by field. Returns the bit the user clicked, if any.
+/// cells of their field's colours under a legend of the field names (RC
+/// §7.4: `1fr` × 32, gap 2, Mono 11). A hovered cell gets a 2 px `ink`
+/// border and says which bit it is. Returns the bit the user clicked.
 fn bit_strip(ui: &mut egui::Ui, id: &str, bits: u64, width: u32, fields: &[Field]) -> Option<u32> {
-    let mono = TextStyle::Monospace.resolve(ui.style());
-    let small = TextStyle::Small.resolve(ui.style());
-    let cw = ui.fonts_mut(|f| f.glyph_width(&mono, '0'));
-    let gap = 2.0;
+    let p = crate::theme::palette(ui);
+    let s = metrics(ui).s;
+    let gap = 2.0 * s;
     let per_line = width.min(32);
-    let bw = ((ui.available_width() / per_line as f32) - gap).clamp(cw + 4.0, cw * 2.4).floor();
-    let bh = ui.text_style_height(&TextStyle::Monospace) + 6.0;
-    let label_h = ui.text_style_height(&TextStyle::Small) + 2.0;
+    let avail = ui.available_width();
+    let bw = ((avail - gap * (per_line as f32 - 1.0)) / per_line as f32).max(6.0);
+    let mono = sized(ui, TypeRole::MonoSmall, Weight::SemiBold, 11.0, p.ink);
+    let cell_h = 18.0 * mono.font_id.size / 11.0;
+    let legend_base = sized(ui, TypeRole::Micro, Weight::SemiBold, 10.0, p.ink);
+    let legend_fmt = |color| TextFormat { color, ..legend_base.clone() };
+    let legend_h = one_line(ui, "s", legend_fmt(p.ink)).size().y + 2.0 * s;
     let mut clicked = None;
     for line in 0..width / per_line {
         let top_bit = width - 1 - line * per_line;
-        let (rect, _) = ui.allocate_exact_size(vec2(per_line as f32 * (bw + gap), label_h + bh), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(vec2(avail, legend_h + cell_h), Sense::hover());
         let painter = ui.painter_at(rect.expand(2.0));
         for k in 0..per_line {
             let bit = top_bit - k;
             let field = fields.iter().find(|f| bit <= f.hi && bit >= f.lo);
-            let color = field.map_or(ui.visuals().text_color(), |f| f.color);
             let x = rect.left() + k as f32 * (bw + gap);
-            let cell = egui::Rect::from_min_size(pos2(x, rect.top() + label_h), vec2(bw, bh));
+            let cell = Rect::from_min_size(pos2(x, rect.top() + legend_h), vec2(bw, cell_h));
             if let Some(f) = field
-                && bit == f.hi
+                && (bit == f.hi || k == 0)
             {
                 // A one-bit field is too narrow for its name.
                 let name = if f.hi == f.lo { &f.name[..1] } else { f.name };
-                painter.text(pos2(x, rect.top()), Align2::LEFT_TOP, name, small.clone(), f.color);
+                one_line(ui, name, legend_fmt(f.color)).paint(&painter, pos2(x, rect.top()), f.color);
             }
             let resp = ui.interact(cell, ui.id().with((id, bit)), Sense::click());
-            let fill = color.gamma_multiply(if resp.hovered() { 0.45 } else { 0.18 });
-            painter.rect(cell, 2.0, fill, Stroke::new(1.0, color), StrokeKind::Inside);
+            let (fill, border) = field.map_or((p.panel, p.border), |f| (f.fill, f.color));
+            // Phosphor's highlight fill is inverted: its text is the dark highlight ink.
+            let ink = if fill == p.hi_bg && p.is_phosphor() { p.hi_ink } else { p.ink };
+            painter.rect_filled(cell, 0.0, fill);
+            if resp.hovered() {
+                painter.rect_stroke(cell, 0.0, Stroke::new(2.0, p.ink), StrokeKind::Inside);
+            } else {
+                painter.rect_stroke(cell, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
+            }
             let one = (bits >> bit) & 1 == 1;
-            painter.text(
-                cell.center(),
-                Align2::CENTER_CENTER,
-                if one { "1" } else { "0" },
-                mono.clone(),
-                ui.visuals().strong_text_color(),
-            );
+            let laid = one_line(ui, if one { "1" } else { "0" }, TextFormat { color: ink, ..mono.clone() });
+            laid.paint(&painter, cell.center() - laid.size() / 2.0, ink);
             let field_name = field.map_or("", |f| f.name);
             if resp.on_hover_text(format!("Bit {bit} ({field_name}). Click to flip it.")).clicked() {
                 clicked = Some(bit);
@@ -444,6 +480,18 @@ fn bit_strip(ui: &mut egui::Ui, id: &str, bits: u64, width: u32, fields: &[Field
         }
     }
     clicked
+}
+
+/// A section title: Sans 700 12 with a muted 11 px tail (`· .float, lwc1, add.s · bias 127`).
+fn section_title(ui: &mut egui::Ui, title: &str, tail: &str, color: Color32) {
+    let p = crate::theme::palette(ui);
+    let runs = [
+        (title, sized(ui, TypeRole::Ui, Weight::Bold, 12.0, color)),
+        (tail, sized(ui, TypeRole::Micro, Weight::Regular, 11.0, p.muted)),
+    ];
+    let laid = text::layout_glyphs(ui.ctx(), &runs, TextWrapping::wrap_at_width(ui.available_width().max(1.0)));
+    let (r, _) = ui.allocate_exact_size(laid.size(), Sense::hover());
+    laid.paint(ui.painter(), r.min, color);
 }
 
 /// State of the converter.
@@ -460,33 +508,66 @@ impl Default for Converter {
 
 impl Converter {
     pub fn ui(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        ui.strong("Number converter");
-        ui.weak(
-            "Type a value in any form to see how a MIPS program stores it: 42, -7, 0x2a, 0b101010, 'A', \
-             3.14, 1e-3, inf, nan, or a 64-bit pattern such as 0x3fb999999999999a. Click a bit to flip it.",
-        );
+        let s = metrics(ui).s;
+        ui.spacing_mut().item_spacing.y = 4.0 * s;
         ui.horizontal(|ui| {
-            ui.label("Value");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.input)
-                    .id_salt("converter_input")
-                    .hint_text("42, 0x2a, 'A', 0.1")
-                    .font(TextStyle::Monospace)
-                    .desired_width(200.0),
+            ui.spacing_mut().item_spacing.x = 6.0 * s;
+            ui.label(
+                text::rich(ui, TypeRole::Ui, "Value")
+                    .font(text::font_weighted(ui, TypeRole::Ui, Weight::SemiBold))
+                    .color(pal.ink),
             );
-            ui.label("read as");
-            egui::ComboBox::from_id_salt("converter_read_as").selected_text(self.read_as.label()).show_ui(ui, |ui| {
+            text_field_h(
+                ui,
+                Field_ {
+                    text: &mut self.input,
+                    id_salt: egui::Id::new("converter_input"),
+                    width: Some(crate::wb::metrics::text_w(ui, 150.0, true)),
+                    hint: "42, 0x2a, 'A', 0.1",
+                    state: FieldState::Normal,
+                    role: TypeRole::CodeHint,
+                },
+                24.0,
+            )
+            .on_hover_text(
+                "Type a value in any form to see how a MIPS program stores it: 42, -7, 0x2a, 0b101010, 'A', \
+                 3.14, 1e-3, inf, nan, or a 64-bit pattern such as 0x3fb999999999999a. Click a bit to flip it.",
+            );
+            ui.label(text::rich(ui, TypeRole::Ui, "read as").color(pal.ink));
+            let current = self.read_as;
+            let (chip, picked) = dropdown_chip(ui, "converter_read_as", current.label(), |ui| {
+                let mut picked = None;
                 for r in ReadAs::ALL {
-                    ui.selectable_value(&mut self.read_as, r, r.label());
+                    if menu::item(ui, MenuItem::new(r.label()).check(r == current)).clicked() {
+                        picked = Some(r);
+                    }
                 }
-            })
-            .response
-            .on_hover_text("Auto decides from the notation: 0x hex, 0b binary, quotes for characters, a point or e for real numbers.");
+                if picked.is_some() {
+                    ui.close();
+                }
+                picked
+            });
+            chip.on_hover_text(
+                "Auto decides from the notation: 0x hex, 0b binary, quotes for characters, a point or e for real \
+                 numbers.",
+            );
+            if let Some(Some(r)) = picked {
+                self.read_as = r;
+            }
+            let hint_fmt = sized(ui, TypeRole::Micro, Weight::Regular, 11.0, pal.faint);
+            let mut wrap = TextWrapping::truncate_at_width(ui.available_width().max(1.0));
+            wrap.max_rows = 1;
+            let hint = text::layout_glyphs(ui.ctx(), &[("Auto: a point or e → real number", hint_fmt)], wrap);
+            let (r, resp) = ui.allocate_exact_size(hint.size(), Sense::hover());
+            hint.paint(ui.painter(), r.min, pal.faint);
+            if hint.galley.elided {
+                resp.on_hover_text("Auto: a point or e → real number");
+            }
         });
         let value = match parse(&self.input, self.read_as) {
             Ok(v) => v,
             Err(e) => {
-                ui.colored_label(pal.error, e);
+                ui.label(text::rich(ui, TypeRole::Ui, e).color(pal.error));
                 return;
             }
         };
@@ -494,11 +575,10 @@ impl Converter {
         match value {
             Value::Word(w) => {
                 self.word_section(ui, pal, w, &mut new_input);
-                ui.add_space(6.0);
+                ui.add_space(4.0 * s);
                 if let Some(bits) = self.single_section(ui, pal, w, None) {
                     new_input = Some((format!("0x{bits:08x}"), ReadAs::Auto));
                 }
-                ui.add_space(6.0);
                 let d = f64::from(w as i32);
                 let title = format!("The integer {} as an IEEE-754 double (what cvt.d.w makes of it)", w as i32);
                 if let Some(bits) = self.double_section(ui, pal, &title, d.to_bits(), None) {
@@ -510,7 +590,6 @@ impl Converter {
                 if let Some(bits) = self.single_section(ui, pal, single, Some(&self.input.clone())) {
                     new_input = Some((format!("0x{bits:08x}"), ReadAs::Auto));
                 }
-                ui.add_space(6.0);
                 if let Some(bits) = self.double_section(
                     ui,
                     pal,
@@ -520,21 +599,27 @@ impl Converter {
                 ) {
                     new_input = Some((format!("0x{bits:016x}"), ReadAs::Auto));
                 }
-                ui.add_space(6.0);
-                egui::CollapsingHeader::new(RichText::new("The float's 32 bits as an integer").strong())
-                    .id_salt("converter_float_word")
-                    .default_open(false)
-                    .show(ui, |ui| rows_grid(ui, "converter_float_word_rows", &word_rows(single)));
+                ui.add_space(4.0 * s);
+                egui::CollapsingHeader::new(
+                    text::rich(ui, TypeRole::CardTitle, "The float's 32 bits as an integer").color(pal.ink),
+                )
+                .id_salt("converter_float_word")
+                .default_open(false)
+                .show(ui, |ui| rows_grid(ui, &word_rows(single)));
             }
             Value::Bits64(bits) => {
                 ui.label(
-                    RichText::new(format!(
-                        "A 64-bit pattern: high word {} and low word {} (in memory the low word comes first; \
-                         in $f0/$f1 the low word is in $f0).",
-                        hex32((bits >> 32) as u32),
-                        hex32(bits as u32)
-                    ))
-                    .weak(),
+                    text::rich(
+                        ui,
+                        TypeRole::Caption,
+                        format!(
+                            "A 64-bit pattern: high word {} and low word {} (in memory the low word comes first; \
+                             in $f0/$f1 the low word is in $f0).",
+                            hex32((bits >> 32) as u32),
+                            hex32(bits as u32)
+                        ),
+                    )
+                    .color(pal.muted),
                 );
                 if let Some(b) = self.double_section(ui, pal, "IEEE-754 double precision (64 bits)", bits, None) {
                     new_input = Some((format!("0x{b:016x}"), ReadAs::Auto));
@@ -548,21 +633,27 @@ impl Converter {
     }
 
     fn word_section(&self, ui: &mut egui::Ui, pal: &Palette, w: u32, new_input: &mut Option<(String, ReadAs)>) {
-        ui.label(RichText::new("As a 32-bit word (a register or a .word)").strong());
-        rows_grid(ui, "converter_word_rows", &word_rows(w));
+        section_title(ui, "As a 32-bit word", " · a register or a .word", pal.ink);
+        rows_grid(ui, &word_rows(w));
         let n = w as i32;
         if n != 0 {
             let as_float = (n as f32).to_bits();
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new(format!(
-                        "Note: the number {n} converted to a float (cvt.s.w) has different bits: {}.",
-                        hex32(as_float)
-                    ))
-                    .small()
+                    text::rich(
+                        ui,
+                        TypeRole::Caption,
+                        format!(
+                            "Note: the number {n} converted to a float (cvt.s.w) has different bits: {}.",
+                            hex32(as_float)
+                        ),
+                    )
                     .color(pal.muted),
                 );
-                if ui.small_button(format!("Show {n}.0")).on_hover_text("Convert the real number instead.").clicked() {
+                if crate::wb::button::small_button(ui, &format!("Show {n}.0"), true)
+                    .on_hover_text("Convert the real number instead.")
+                    .clicked()
+                {
                     *new_input = Some((format!("{n}.0"), ReadAs::Auto));
                 }
             });
@@ -573,36 +664,41 @@ impl Converter {
     /// user typed (to say whether it is stored exactly). Returns the new
     /// pattern when a bit was clicked.
     fn single_section(&self, ui: &mut egui::Ui, pal: &Palette, bits: u32, typed: Option<&str>) -> Option<u32> {
-        ui.label(RichText::new("IEEE-754 single precision (32 bits)").strong());
-        ui.weak(
-            "The format of .float, lwc1 / swc1 and add.s: 1 sign bit, 8 exponent bits (bias 127), 23 fraction bits.",
-        );
-        let fields = [
-            Field { hi: 31, lo: 31, name: "sign", color: pal.fields[0] },
-            Field { hi: 30, lo: 23, name: "exponent", color: pal.fields[1] },
-            Field { hi: 22, lo: 0, name: "fraction", color: pal.fields[2] },
-        ];
+        let s = metrics(ui).s;
+        ui.add_space(2.0 * s);
+        section_title(ui, "IEEE-754 single precision (32 bits)", " · .float, lwc1, add.s · bias 127", pal.ink);
+        let fields = ieee_fields(pal, 30, 22);
         let flipped = bit_strip(ui, "converter_f32", u64::from(bits), 32, &fields);
-        rows_grid_plain(ui, "converter_f32_rows", &f32_rows(bits));
+        ui.add_space(2.0 * s);
+        rows_grid_plain(ui, &f32_rows(bits));
         let exact = exact_f32(bits);
-        ui.label(RichText::new(format!("Stored value, exactly: {}", shorten(&exact, 60))).monospace())
-            .on_hover_text(exact.clone());
+        ui.label(
+            text::rich(ui, TypeRole::MonoSmall, format!("Stored value, exactly: {}", shorten(&exact, 60)))
+                .color(pal.ink),
+        )
+        .on_hover_text(exact.clone());
         if let Some(typed) = typed {
             match rounding_note(typed, &exact) {
                 Some(stored) => {
                     let x: f64 = typed.trim().parse().unwrap_or(f64::NAN);
                     let err = (f64::from(f32::from_bits(bits)) - x).abs();
                     ui.label(
-                        RichText::new(format!(
-                            "{} cannot be stored exactly as a float: the nearest float is {stored} \
-                             (off by about {err:.3e}). A float keeps about 7 significant digits.",
-                            typed.trim()
-                        ))
-                        .color(pal.warning),
+                        text::rich(
+                            ui,
+                            TypeRole::Caption,
+                            format!(
+                                "{} cannot be stored exactly as a float: the nearest float is {stored} \
+                                 (off by about {err:.3e}). A float keeps about 7 significant digits.",
+                                typed.trim()
+                            ),
+                        )
+                        .color(pal.warn),
                     );
                 }
                 None if f32::from_bits(bits).is_finite() => {
-                    ui.label(RichText::new(format!("{} is stored exactly.", typed.trim())).color(pal.success));
+                    ui.label(
+                        text::rich(ui, TypeRole::Caption, format!("{} is stored exactly.", typed.trim())).color(pal.ok),
+                    );
                 }
                 None => {}
             }
@@ -610,7 +706,7 @@ impl Converter {
         flipped.map(|b| bits ^ (1 << b))
     }
 
-    /// The double-precision fields of `bits`.
+    /// The double-precision fields of `bits`, under a dashed rule.
     fn double_section(
         &self,
         ui: &mut egui::Ui,
@@ -619,16 +715,22 @@ impl Converter {
         bits: u64,
         typed: Option<&str>,
     ) -> Option<u64> {
-        ui.label(RichText::new(title).strong());
-        ui.weak(
-            "The format of .double, ldc1 / sdc1 and add.d: 1 sign bit, 11 exponent bits (bias 1023), 52 fraction \
-             bits, in two words (the low word first in memory, and in the even register of a pair).",
+        let s = metrics(ui).s;
+        ui.add_space(2.0 * s);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+        crate::wb::table::dashed_rule(ui.painter(), r.center().y, r.x_range(), pal.dashed);
+        let head = format!("{title} · 0x{bits:016x}");
+        section_title(ui, &head, " · scroll ↓", pal.muted);
+        ui.label(
+            text::rich(
+                ui,
+                TypeRole::Caption,
+                "The format of .double, ldc1 / sdc1 and add.d: 1 sign bit, 11 exponent bits (bias 1023), 52 fraction \
+                 bits, in two words (the low word first in memory, and in the even register of a pair).",
+            )
+            .color(pal.muted),
         );
-        let fields = [
-            Field { hi: 63, lo: 63, name: "sign", color: pal.fields[0] },
-            Field { hi: 62, lo: 52, name: "exponent", color: pal.fields[1] },
-            Field { hi: 51, lo: 0, name: "fraction", color: pal.fields[2] },
-        ];
+        let fields = ieee_fields(pal, 62, 51);
         let flipped = bit_strip(ui, "converter_f64", bits, 64, &fields);
         let mut rows = f64_rows(bits);
         rows.insert(
@@ -638,24 +740,34 @@ impl Converter {
                 format!("0x{bits:016x} (high word {}, low word {})", hex32((bits >> 32) as u32), hex32(bits as u32)),
             ),
         );
-        rows_grid_plain(ui, "converter_f64_rows", &rows);
+        ui.add_space(2.0 * s);
+        rows_grid_plain(ui, &rows);
         let exact = exact_f64(bits);
-        ui.label(RichText::new(format!("Stored value, exactly: {}", shorten(&exact, 60))).monospace())
-            .on_hover_text(shorten(&exact, 1200));
+        ui.label(
+            text::rich(ui, TypeRole::MonoSmall, format!("Stored value, exactly: {}", shorten(&exact, 60)))
+                .color(pal.ink),
+        )
+        .on_hover_text(shorten(&exact, 1200));
         if let Some(typed) = typed {
             match rounding_note(typed, &exact) {
                 Some(stored) => {
                     ui.label(
-                        RichText::new(format!(
-                            "{} cannot be stored exactly as a double either: the nearest double is {stored}. \
-                             A double keeps about 16 significant digits.",
-                            typed.trim()
-                        ))
-                        .color(pal.warning),
+                        text::rich(
+                            ui,
+                            TypeRole::Caption,
+                            format!(
+                                "{} cannot be stored exactly as a double either: the nearest double is {stored}. \
+                                 A double keeps about 16 significant digits.",
+                                typed.trim()
+                            ),
+                        )
+                        .color(pal.warn),
                     );
                 }
                 None if f64::from_bits(bits).is_finite() => {
-                    ui.label(RichText::new(format!("{} is stored exactly.", typed.trim())).color(pal.success));
+                    ui.label(
+                        text::rich(ui, TypeRole::Caption, format!("{} is stored exactly.", typed.trim())).color(pal.ok),
+                    );
                 }
                 None => {}
             }
@@ -664,26 +776,45 @@ impl Converter {
     }
 }
 
-/// `(label, value, hint)` rows in a two-column grid.
-fn rows_grid(ui: &mut egui::Ui, id: &str, rows: &[(&str, String, &str)]) {
-    egui::Grid::new(id).num_columns(2).striped(true).spacing([14.0, 3.0]).show(ui, |ui| {
-        for (label, text, hint) in rows {
-            ui.weak(*label).on_hover_text(*hint);
-            ui.label(RichText::new(text).monospace());
-            ui.end_row();
+/// A rows grid: 128 px labels (Caption 11.5 `muted`), Mono 11.5 values cut with `…`.
+fn grid_rows(ui: &mut egui::Ui, rows: &[(&str, String, Option<&str>)]) {
+    let p = crate::theme::palette(ui);
+    let label_w = crate::wb::metrics::text_w(ui, 128.0, false);
+    let line_h = 16.0 * text::font(ui, TypeRole::Caption).size / 11.5;
+    for (label, value, hint) in rows {
+        let width = ui.available_width();
+        let (r, resp) = ui.allocate_exact_size(vec2(width, line_h), Sense::hover());
+        let l = one_line(ui, label, text::format(ui, TypeRole::Caption, p.muted));
+        l.paint(ui.painter(), pos2(r.left(), r.center().y - l.size().y / 2.0), p.muted);
+        let mut wrap = TextWrapping::truncate_at_width((width - label_w).max(1.0));
+        wrap.max_rows = 1;
+        let v = text::layout_glyphs(ui.ctx(), &[(value, text::format(ui, TypeRole::MonoSmall, p.ink))], wrap);
+        v.paint(ui.painter(), pos2(r.left() + label_w, r.center().y - v.size().y / 2.0), p.ink);
+        match (hint, v.galley.elided) {
+            (Some(h), true) => {
+                resp.on_hover_text(format!("{value}\n\n{h}"));
+            }
+            (Some(h), false) => {
+                resp.on_hover_text(*h);
+            }
+            (None, true) => {
+                resp.on_hover_text(value.as_str());
+            }
+            (None, false) => {}
         }
-    });
+    }
 }
 
-/// `(label, value)` rows in a two-column grid.
-fn rows_grid_plain(ui: &mut egui::Ui, id: &str, rows: &[(&str, String)]) {
-    egui::Grid::new(id).num_columns(2).striped(true).spacing([14.0, 3.0]).show(ui, |ui| {
-        for (label, text) in rows {
-            ui.weak(*label);
-            ui.label(RichText::new(text).monospace());
-            ui.end_row();
-        }
-    });
+/// `(label, value, hint)` rows.
+fn rows_grid(ui: &mut egui::Ui, rows: &[(&str, String, &str)]) {
+    let rows: Vec<(&str, String, Option<&str>)> = rows.iter().map(|(l, v, h)| (*l, v.clone(), Some(*h))).collect();
+    grid_rows(ui, &rows);
+}
+
+/// `(label, value)` rows.
+fn rows_grid_plain(ui: &mut egui::Ui, rows: &[(&str, String)]) {
+    let rows: Vec<(&str, String, Option<&str>)> = rows.iter().map(|(l, v)| (*l, v.clone(), None)).collect();
+    grid_rows(ui, &rows);
 }
 
 #[cfg(test)]

@@ -20,6 +20,26 @@ pub fn encoding_view(ui: &mut egui::Ui, instr: &Instr, pal: &Palette, id_salt: i
     field_table(ui, &spans, &colors, id_salt);
 }
 
+/// The card's field grid (RC §7.4): boxes as wide as their bits, 1 px `ink`
+/// borders, the bits over a Sans `name meaning` line, the opcode on `field`,
+/// the immediate / offset / target `hi_bg`, a faulting field `error_bg`;
+/// each box explains its field on hover.
+pub fn card_fields(ui: &mut egui::Ui, fields: &[super::card::CardField]) -> Vec<egui::Response> {
+    use crate::wb::bitfields::{BitFieldsStyle, FieldBox, bit_fields};
+    let boxes: Vec<FieldBox<'_>> = fields
+        .iter()
+        .map(|f| FieldBox {
+            bits: &f.bits,
+            name: &f.name,
+            value: "",
+            width_bits: f.width,
+            tone: f.tone,
+            tooltip: Some(f.help),
+        })
+        .collect();
+    bit_fields(ui, &boxes, BitFieldsStyle { show_bits: true, show_ranges: false, compact: true })
+}
+
 /// Bit range text: `bits 25–21` or `bit 17`.
 fn bit_range(span: &FieldSpan) -> String {
     if span.hi == span.lo { format!("bit {}", span.hi) } else { format!("bits {}–{}", span.hi, span.lo) }

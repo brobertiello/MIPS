@@ -1,31 +1,51 @@
 //! Instruction inspector: bit-field breakdown, binary/hex, meaning and live operand values.
 //!
-//! Shows one instruction word — the one selected in the Text Segment, or the
-//! one at the PC while "Follow PC" is on — in every form a student needs:
-//! hex, binary, disassembly, source line, format, a coloured bit-field
-//! diagram, the reference description, and what it would do with the current
-//! registers (operand values, memory address, branch decision, targets).
-//! A decoder playground decodes any typed word or assembles a single line,
-//! and a number converter shows any value in every representation
-//! (two's complement, hex, binary, characters, IEEE-754 single and double).
+//! Shows one instruction word — the one selected in the listing or the Run
+//! code view, or the one at the PC while "Follow PC" is on — as the card of
+//! RC §7.4 ([`card`]): the instruction and where it is, its fields as wide
+//! as their bits, the effect with live values, a note and links. The
+//! existing sections (the encoding table, the reference text and what it
+//! does with the current registers) follow, closed while docked. A decoder
+//! playground decodes any typed word or assembles a single line, and a
+//! number converter shows any value in every representation (two's
+//! complement, hex, binary, characters, IEEE-754 single and double). The
+//! strip under the tab bar (`code_view::story::top_strip`) shows in every mode.
 
 pub mod analysis;
+pub mod card;
 pub mod converter;
 pub mod fields;
 pub mod playground;
 
+#[cfg(test)]
+mod shots;
+#[cfg(test)]
+mod ui_tests;
+
 use self::analysis::{CondKind, Condition, MemAccess, RegRef};
+use super::code_view::story::{self, StoryCtx};
+use super::pipeline::compact;
 use super::text_segment::{empty_state, model};
-use super::{Action, PanelCtx, RefTarget};
+use super::{Action, PanelCtx, RefTarget, Tab};
 use crate::format::{bin32, double_text, float_text, hex32, printable};
 use crate::panels::TabBadge;
+use crate::run_state::{Phase, Stop};
 use crate::theme::{self, Palette};
+use crate::wb::button::checkbox16;
+use crate::wb::tabs::{SegStyle, segmented};
+use crate::wb::text::{self, Weight};
+use crate::wb::{Icon, TypeRole, metrics};
+use eframe::egui::text::TextWrapping;
 use eframe::egui::{self, RichText};
 use mips_core::isa::registers::{V0, gpr_display};
 use mips_core::isa::{self, DisasmOptions, Instr, Op};
 use mips_core::layout::Segment;
 use mips_core::program::{Program, TextEntry};
-use mips_core::{Machine, Status, docs};
+use mips_core::{Machine, Preview, Status, docs};
+
+/// Below this height (board px) the panel counts as docked: the sections
+/// under the card start closed.
+const DOCKED_BELOW: f32 = 420.0;
 
 /// Which view the panel shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +58,14 @@ enum Mode {
     Converter,
 }
 
+/// What the cached preview was made for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PreviewKey {
+    snapshot: u64,
+    pc: u32,
+    instructions: u64,
+}
+
 /// The Instruction Inspector panel.
 pub struct InspectorPanel {
     mode: Mode,
@@ -46,10 +74,20 @@ pub struct InspectorPanel {
     /// Address chosen by the user (selection in the Text Segment, prev/next, address box).
     pinned: Option<u32>,
     addr_input: String,
+    /// The ⌕ address box is open.
+    addr_open: bool,
     /// Error from the address box.
     note: Option<String>,
+    /// The preview of the instruction at the PC (for the card's live result).
+    preview: Option<(PreviewKey, Option<Preview>)>,
     playground: playground::Playground,
     converter: converter::Converter,
+    /// Where the tab was drawn last (the shots crop the dock from the app).
+    #[cfg(test)]
+    shown: Option<egui::Rect>,
+    /// The ◀, ▶ and ⌕ buttons of the last frame (tests click them).
+    #[cfg(test)]
+    nav_rects: [egui::Rect; 3],
 }
 
 impl Default for InspectorPanel {
@@ -65,70 +103,144 @@ impl InspectorPanel {
             follow_pc: true,
             pinned: None,
             addr_input: String::new(),
+            addr_open: false,
             note: None,
+            preview: None,
             playground: playground::Playground::default(),
             converter: converter::Converter::default(),
+            #[cfg(test)]
+            shown: None,
+            #[cfg(test)]
+            nav_rects: [egui::Rect::NOTHING; 3],
         }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
+        #[cfg(test)]
+        {
+            self.shown = Some(ui.available_rect_before_wrap());
+        }
         let pal = theme::palette(ui);
+        let s = metrics(ui).s;
         if let Some(addr) = cx.nav.inspect_addr.take() {
             self.pin(addr);
             self.mode = Mode::Instruction;
         }
         let program = cx.machine.program.clone();
         let pc = (program.is_some() && cx.machine.status != Status::Idle).then_some(cx.machine.cpu.pc);
-        self.toolbar(ui, program.as_deref(), if self.follow_pc { pc } else { self.pinned });
-        // The toolbar may have picked another address; show it this frame.
-        let target = if self.follow_pc { pc } else { self.pinned };
-        if let Some(note) = &self.note {
-            ui.colored_label(pal.error, note);
+        // The strip under the tab bar, in every mode (RC §7.5).
+        if program.is_some() {
+            let story = StoryCtx {
+                machine: cx.machine,
+                situation: &cx.run_view.situation,
+                run_view: cx.run_view,
+                breakpoints: cx.breakpoints,
+                settings: cx.settings,
+            };
+            if let Some((role, line)) = story::top_strip(&story) {
+                compact::top_strip(ui, role, &line);
+            }
         }
-
-        match self.mode {
-            Mode::Playground => {
-                egui::ScrollArea::both().id_salt("inspector_playground").auto_shrink([false, false]).show(ui, |ui| {
-                    self.playground.ui(ui, cx.settings, &pal);
-                });
+        let docked = ui.available_height() < DOCKED_BELOW * s;
+        let margin = egui::Margin::symmetric((14.0 * s).round() as i8, (10.0 * s).round() as i8);
+        egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0 * s;
+            self.mode_row(ui, program.as_deref(), if self.follow_pc { pc } else { self.pinned });
+            // The mode row may have picked another address; show it this frame.
+            let target = if self.follow_pc { pc } else { self.pinned };
+            if let Some(note) = &self.note {
+                ui.label(text::rich(ui, TypeRole::Ui, note).color(pal.error));
             }
-            Mode::Converter => {
-                egui::ScrollArea::both().id_salt("inspector_converter").auto_shrink([false, false]).show(ui, |ui| {
-                    self.converter.ui(ui, &pal);
-                });
-            }
-            Mode::Instruction => {
-                let Some(program) = program else {
-                    empty_state(
+            match self.mode {
+                Mode::Playground => {
+                    egui::ScrollArea::vertical().id_salt("inspector_playground").auto_shrink([false, false]).show(
                         ui,
-                        "Assemble the program (F3), then click an instruction in the Text Segment to inspect it.\n\
-                         The Decoder playground and the Number converter work at any time.",
+                        |ui| {
+                            self.playground.ui(ui, cx.settings, &pal);
+                        },
                     );
-                    return;
-                };
-                let Some(addr) = target else {
-                    empty_state(ui, "Click an instruction in the Text Segment to inspect it, or turn on Follow PC.");
-                    return;
-                };
-                let mut actions = Vec::new();
-                egui::ScrollArea::both().id_salt("inspector_view").auto_shrink([false, false]).show(ui, |ui| {
-                    let view = View {
-                        program: &program,
-                        machine: &*cx.machine,
-                        reg_names: cx.settings.reg_names,
-                        pal: &pal,
-                        pc,
-                    };
-                    view.show(ui, addr, &mut actions);
-                });
-                if !actions.is_empty() {
-                    // Other panels react to these on the next frame.
-                    ui.ctx().request_repaint();
                 }
-                for action in actions {
-                    cx.act(action);
+                Mode::Converter => {
+                    egui::ScrollArea::vertical().id_salt("inspector_converter").auto_shrink([false, false]).show(
+                        ui,
+                        |ui| {
+                            self.converter.ui(ui, &pal);
+                        },
+                    );
                 }
+                Mode::Instruction => self.instruction(ui, cx, program.as_deref(), pc, target, docked),
             }
+        });
+    }
+
+    /// The Instruction mode: the card and the sections below it.
+    fn instruction(
+        &mut self,
+        ui: &mut egui::Ui,
+        cx: &mut PanelCtx,
+        program: Option<&Program>,
+        pc: Option<u32>,
+        target: Option<u32>,
+        docked: bool,
+    ) {
+        let pal = theme::palette(ui);
+        let Some(program) = program else {
+            empty_state(
+                ui,
+                "Assemble the program (F3), then click an instruction in the Text Segment to inspect it.\n\
+                 The Decoder playground and the Number converter work at any time.",
+            );
+            return;
+        };
+        let Some(addr) = target else {
+            empty_state(ui, "Click an instruction in the Text Segment to inspect it, or turn on Follow PC.");
+            return;
+        };
+        let live = cx.run_view.live;
+        // The preview of the next instruction, cached per snapshot.
+        let preview = match pc.filter(|&p| p == addr && !live) {
+            Some(pc) => {
+                let key =
+                    PreviewKey { snapshot: cx.run_view.snapshot_gen, pc, instructions: cx.machine.stats.instructions };
+                if self.preview.as_ref().is_none_or(|(k, _)| *k != key) {
+                    self.preview = Some((key, cx.machine.preview_next()));
+                }
+                self.preview.as_ref().and_then(|(_, p)| p.clone())
+            }
+            None => None,
+        };
+        let fault = match &cx.run_view.situation.phase {
+            Phase::Stopped(Stop::MemFault { cause, pc, addr, align, .. }) => {
+                Some(card::MemFault { cause: *cause, pc: *pc, addr: *addr, align: *align })
+            }
+            _ => None,
+        };
+        let view = View { program, machine: &*cx.machine, reg_names: cx.settings.reg_names, pal: &pal, pc };
+        let not_assembled = program.text_at(addr).is_none().then(|| view.not_assembled_note(addr));
+        let built = card::build(&card::CardInput {
+            program,
+            machine: &*cx.machine,
+            addr,
+            reg_names: cx.settings.reg_names,
+            pc,
+            follow: self.follow_pc,
+            live,
+            fault,
+            preview: preview.as_ref(),
+            not_assembled,
+        });
+        let mut actions = Vec::new();
+        egui::ScrollArea::vertical().id_salt("inspector_view").auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0 * metrics(ui).s;
+            card_ui(ui, &built, addr, &mut actions);
+            view.sections(ui, addr, docked, &mut actions);
+        });
+        if !actions.is_empty() {
+            // Other panels react to these on the next frame.
+            ui.ctx().request_repaint();
+        }
+        for action in actions {
+            cx.act(action);
         }
     }
 
@@ -146,73 +258,251 @@ impl InspectorPanel {
         self.note = None;
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui, program: Option<&Program>, target: Option<u32>) {
+    /// The mode row (RC §7.4): `Instruction | Decoder playground | Number
+    /// converter`, and at the right ◀ ▶ ⌕ with Follow PC (Instruction) or
+    /// `works without a program`.
+    fn mode_row(&mut self, ui: &mut egui::Ui, program: Option<&Program>, target: Option<u32>) {
+        let pal = theme::palette(ui);
+        let s = metrics(ui).s;
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.mode, Mode::Instruction, "Instruction")
-                .on_hover_text("Inspect the selected instruction, or the one at the PC.");
-            ui.selectable_value(&mut self.mode, Mode::Playground, "Decoder playground")
-                .on_hover_text("Decode any machine word, or assemble one line, and see how it is encoded.");
-            ui.selectable_value(&mut self.mode, Mode::Converter, "Number converter").on_hover_text(
-                "See any number as signed, unsigned, hex, binary and characters, and how IEEE-754 stores it \
-                 as a float and a double.",
+            let modes = [
+                (Mode::Instruction, "Instruction", None),
+                (Mode::Playground, "Decoder playground", None),
+                (Mode::Converter, "Number converter", None),
+            ];
+            let seg = segmented(ui, &mut self.mode, &modes, SegStyle::Ink);
+            let seg_h = seg.rect.height();
+            seg.on_hover_text(
+                "Instruction: the selected instruction, or the one at the PC. Decoder playground: decode any \
+                 machine word, or assemble one line. Number converter: any number as signed, unsigned, hex, \
+                 binary, characters, float and double.",
             );
-            if self.mode != Mode::Instruction {
-                return;
-            }
-            ui.separator();
-            let follow = ui.checkbox(&mut self.follow_pc, "Follow PC").on_hover_text(
-                "Always show the next instruction to execute. \
-                 Turn it off to keep showing the instruction you picked.",
-            );
-            if follow.changed() {
-                if self.follow_pc {
-                    self.note = None;
-                } else {
-                    self.pinned = target;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0 * s;
+                if self.mode != Mode::Instruction {
+                    ui.label(text::rich(ui, TypeRole::Caption, "works without a program").color(pal.muted));
+                    return;
                 }
-            }
-            let text: &[TextEntry] = program.map(|p| p.text.as_slice()).unwrap_or(&[]);
-            let prev = target.and_then(|a| model::adjacent_entry(text, a, false));
-            let next = target.and_then(|a| model::adjacent_entry(text, a, true));
-            let prev_clicked = ui
-                .add_enabled(prev.is_some(), egui::Button::new("◀").small())
-                .on_hover_text("Inspect the previous instruction.")
-                .clicked();
-            let next_clicked = ui
-                .add_enabled(next.is_some(), egui::Button::new("▶").small())
-                .on_hover_text("Inspect the next instruction.")
-                .clicked();
-            let step = if prev_clicked {
-                prev
-            } else if next_clicked {
-                next
-            } else {
-                None
-            };
-            if let Some(a) = step {
-                self.pin(a);
-            }
-            let edit = ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.addr_input)
-                        .id_salt("inspector_addr")
-                        .hint_text("address or label")
-                        .desired_width(130.0),
+                let follow = checkbox16(ui, &mut self.follow_pc, "Follow PC").on_hover_text(
+                    "Always show the next instruction to execute. \
+                     Turn it off to keep showing the instruction you picked.",
+                );
+                if follow.changed() {
+                    if self.follow_pc {
+                        self.note = None;
+                    } else {
+                        self.pinned = target;
+                    }
+                }
+                ui.add_space(4.0 * s);
+                let text: &[TextEntry] = program.map(|p| p.text.as_slice()).unwrap_or(&[]);
+                let prev = target.and_then(|a| model::adjacent_entry(text, a, false));
+                let next = target.and_then(|a| model::adjacent_entry(text, a, true));
+                let [prev_b, next_b, find] = nav_group(
+                    ui,
+                    seg_h,
+                    [
+                        (Icon::Back, prev.is_some(), "Inspect the previous instruction."),
+                        (Icon::Play, next.is_some(), "Inspect the next instruction."),
+                        (Icon::Search, true, "Inspect the word at an address or a label."),
+                    ],
+                );
+                #[cfg(test)]
+                {
+                    self.nav_rects = [prev_b.rect, next_b.rect, find.rect];
+                }
+                if prev_b.clicked()
+                    && let Some(a) = prev
+                {
+                    self.pin(a);
+                } else if next_b.clicked()
+                    && let Some(a) = next
+                {
+                    self.pin(a);
+                }
+                if find.clicked() {
+                    self.addr_open = !self.addr_open;
+                }
+                if self.addr_open {
+                    self.address_box(ui, find.rect, program);
+                }
+            });
+        });
+    }
+
+    /// The ⌕ popup: an address or label, resolved on Enter.
+    fn address_box(&mut self, ui: &mut egui::Ui, anchor: egui::Rect, program: Option<&Program>) {
+        let pal = theme::palette(ui);
+        let s = metrics(ui).s;
+        let id = ui.id().with("inspector_addr_popup");
+        let width = crate::wb::metrics::text_w(ui, 150.0, true);
+        let pos = egui::pos2(anchor.right() - width - 16.0 * s, anchor.bottom() + 4.0 * s);
+        let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
+            crate::wb::popover_frame(&pal, pal.ink).inner_margin(8.0 * s).show(ui, |ui| {
+                ui.label(text::rich(ui, TypeRole::Caption, "Address or label, then Enter").color(pal.muted));
+                let field_id = egui::Id::new("inspector_addr");
+                let edit = crate::wb::input::text_field(
+                    ui,
+                    crate::wb::input::Field {
+                        text: &mut self.addr_input,
+                        id_salt: field_id,
+                        width: Some(width),
+                        hint: "0x00400010 or main",
+                        state: if self.note.is_some() {
+                            crate::wb::input::FieldState::Error
+                        } else {
+                            crate::wb::input::FieldState::Normal
+                        },
+                        role: TypeRole::CodeHint,
+                    },
                 )
                 .on_hover_text(
                     "Inspect the word at an address (0x00400010, 400010) or a label (main), then press Enter.",
                 );
-            if edit.changed() {
-                self.note = None;
-            }
-            if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                match model::resolve_address(&self.addr_input, program) {
-                    Ok(addr) => self.pin(addr),
-                    Err(message) => self.note = Some(message),
+                if !edit.has_focus() && !edit.lost_focus() {
+                    edit.request_focus();
                 }
-            }
+                if edit.changed() {
+                    self.note = None;
+                }
+                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if edit.lost_focus() && enter {
+                    match model::resolve_address(&self.addr_input, program) {
+                        Ok(addr) => {
+                            self.pin(addr);
+                            self.addr_open = false;
+                        }
+                        Err(message) => self.note = Some(message),
+                    }
+                }
+            });
         });
+        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let clicked_away = ui.input(|i| i.pointer.any_pressed())
+            && !area.response.contains_pointer()
+            && !ui.rect_contains_pointer(anchor);
+        if escape || clicked_away {
+            self.addr_open = false;
+        }
     }
+}
+
+/// The ◀ ▶ ⌕ buttons of the mode row: three narrow joined icon buttons
+/// (collapsed 1 px `border`s) as tall as the mode segments, so the row still
+/// fits a docked Inspector next to Follow PC. Returns their responses in order.
+fn nav_group(ui: &mut egui::Ui, height: f32, buttons: [(Icon, bool, &'static str); 3]) -> [egui::Response; 3] {
+    let p = theme::palette(ui);
+    let s = metrics(ui).s;
+    let w = 20.0 * s;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(3.0 * w - 2.0, height), egui::Sense::hover());
+    let mut out = Vec::with_capacity(3);
+    for (i, (icon, enabled, tip)) in buttons.into_iter().enumerate() {
+        let r = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + i as f32 * (w - 1.0), rect.top()),
+            egui::vec2(w, height),
+        );
+        let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+        let response = ui.interact(r, ui.id().with(("inspector_nav", i)), sense);
+        let fill = if enabled && response.hovered() { p.btn_hover } else { p.panel };
+        ui.painter().rect(r, 0.0, fill, egui::Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+        let side = (height * 0.5).min(w - 6.0 * s);
+        let color = if enabled { p.ink } else { p.disabled };
+        crate::wb::icons::paint(
+            ui.painter(),
+            egui::Rect::from_center_size(r.center(), egui::vec2(side, side)),
+            icon,
+            color,
+        );
+        crate::wb::focus::ring_part(ui, &response, r);
+        let response = if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
+        out.push(response.on_hover_text(tip));
+    }
+    [out[0].clone(), out[1].clone(), out[2].clone()]
+}
+
+/// Paint the instruction card (RC §7.4): title and meta, the field grid, the
+/// effect box, the note (or the RI box), a warning, and the links.
+fn card_ui(ui: &mut egui::Ui, card: &card::Card, addr: u32, actions: &mut Vec<Action>) {
+    let p = theme::palette(ui);
+    let s = metrics(ui).s;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0 * s;
+        let color = if card.title_bad { p.error } else { p.accent };
+        ui.label(text::rich(ui, TypeRole::Display, &card.title).color(color));
+        ui.label(text::rich(ui, TypeRole::Ui, &card.meta).color(p.muted)).on_hover_text(
+            "Address · nearest label + offset · format · category. snapshot: shown while running fast; faulted: \
+             this instruction stopped the program; pinned: Follow PC is off.",
+        );
+    });
+    fields::card_fields(ui, &card.fields);
+    if !card.effect.is_empty() {
+        let color = if card.effect_bad { p.error } else { p.ink };
+        egui::Frame::NONE
+            .fill(p.raised)
+            .inner_margin(egui::Margin::symmetric((8.0 * s).round() as i8, (6.0 * s).round() as i8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let laid = text::glyph_text(
+                    ui,
+                    TypeRole::CodeHint,
+                    &card.effect,
+                    color,
+                    TextWrapping::wrap_at_width(ui.available_width()),
+                );
+                let (r, _) = ui.allocate_exact_size(laid.size(), egui::Sense::hover());
+                laid.paint(ui.painter(), r.min, color);
+            });
+    }
+    if card.invalid {
+        playground::ri_box(ui, &card.note);
+    } else {
+        note_text(ui, &card.note, p.body);
+    }
+    if let Some(warning) = card.warning {
+        note_text(ui, warning, p.warn);
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0 * s;
+        if let Some(loc) = card.loc
+            && compact::text_link(ui, "Go to source", Weight::SemiBold, "Show this line in the editor.").clicked()
+        {
+            actions.push(Action::GotoSource(loc));
+        }
+        if compact::text_link(ui, "Show in memory", Weight::SemiBold, "See the four bytes of this word in memory.")
+            .clicked()
+        {
+            actions.push(Action::ShowInMemory(addr));
+        }
+        if let Some(op) = card.op {
+            let label = format!("Reference: {}", op.mnemonic());
+            if compact::text_link(ui, &label, Weight::SemiBold, "Open this instruction in the Reference.").clicked() {
+                actions.push(Action::ShowReference(RefTarget::Instruction(op)));
+            }
+        }
+        if compact::text_link(ui, "Show in listing", Weight::SemiBold, "Show this word in the listing.").clicked() {
+            actions.push(Action::ShowInText(addr));
+        }
+        let code = format!("machine code {}", hex32(card.word));
+        let laid = text::glyph_text(ui, TypeRole::Ui, &code, p.muted, TextWrapping::no_max_width());
+        let room = ui.available_width();
+        if room > laid.size().x {
+            ui.add_space(room - laid.size().x - 1.0);
+        }
+        let (r, resp) = ui.allocate_exact_size(laid.size(), egui::Sense::hover());
+        laid.paint(ui.painter(), r.min, p.muted);
+        resp.on_hover_text("The 32-bit word stored at this address, in hexadecimal.");
+    });
+}
+
+/// A wrapped note in the Body 12/18 style.
+fn note_text(ui: &mut egui::Ui, line: &str, color: egui::Color32) {
+    let k = text::font(ui, TypeRole::Ui).size / 12.0;
+    let mut format = text::format(ui, TypeRole::Ui, color);
+    format.line_height = Some(18.0 * k);
+    let laid =
+        text::layout_glyphs(ui.ctx(), &[(line, format)], TextWrapping::wrap_at_width(ui.available_width().max(1.0)));
+    let (r, _) = ui.allocate_exact_size(laid.size(), egui::Sense::hover());
+    laid.paint(ui.painter(), r.min, color);
 }
 
 /// Everything needed to describe one instruction word.
@@ -225,34 +515,35 @@ struct View<'a> {
 }
 
 impl View<'_> {
-    fn show(&self, ui: &mut egui::Ui, addr: u32, actions: &mut Vec<Action>) {
+    /// The sections under the card: `Encoding`, `What it does` and `With the
+    /// current registers`, closed while docked.
+    fn sections(&self, ui: &mut egui::Ui, addr: u32, docked: bool, actions: &mut Vec<Action>) {
         let word = self.machine.mem.peek_u32(addr);
         let entry = self.program.text_at(addr);
         let instr = isa::decode(word);
-
-        self.heading(ui, addr, entry, instr, actions);
-        if entry.is_none() {
-            ui.colored_label(self.pal.warning, self.not_assembled_note(addr));
-        }
-        ui.add_space(4.0);
-        self.overview(ui, addr, word, entry, instr);
-        let Some(instr) = instr else { return };
-
-        ui.add_space(4.0);
-        egui::CollapsingHeader::new(RichText::new("Encoding").strong())
-            .id_salt("inspector_encoding")
-            .default_open(true)
+        let title = |ui: &egui::Ui, t: &str| text::rich(ui, TypeRole::CardTitle, t).color(self.pal.ink);
+        egui::CollapsingHeader::new(title(ui, "Encoding"))
+            .id_salt(("inspector_encoding", docked))
+            .default_open(!docked)
             .show(ui, |ui| {
-                ui.weak("How the 32 bits are split into fields. Hover a field for an explanation.");
-                fields::encoding_view(ui, &instr, self.pal, "inspector");
+                self.overview(ui, addr, word, entry, instr);
+                if let Some(instr) = instr {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("How the 32 bits are split into fields. Hover a field for an explanation.")
+                            .color(self.pal.muted),
+                    );
+                    fields::encoding_view(ui, &instr, self.pal, "inspector");
+                }
             });
-        egui::CollapsingHeader::new(RichText::new("What it does").strong())
-            .id_salt("inspector_docs")
-            .default_open(true)
+        let Some(instr) = instr else { return };
+        egui::CollapsingHeader::new(title(ui, "What it does"))
+            .id_salt(("inspector_docs", docked))
+            .default_open(!docked)
             .show(ui, |ui| self.docs(ui, &instr, addr, actions));
-        egui::CollapsingHeader::new(RichText::new("With the current registers").strong())
-            .id_salt("inspector_live")
-            .default_open(true)
+        egui::CollapsingHeader::new(title(ui, "With the current registers"))
+            .id_salt(("inspector_live", docked))
+            .default_open(!docked)
             .show(ui, |ui| self.live(ui, &instr, addr, actions));
     }
 
@@ -288,51 +579,6 @@ impl View<'_> {
         }
     }
 
-    fn heading(
-        &self,
-        ui: &mut egui::Ui,
-        addr: u32,
-        entry: Option<&TextEntry>,
-        instr: Option<Instr>,
-        actions: &mut Vec<Action>,
-    ) {
-        let pal = self.pal;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(hex32(addr)).monospace().strong());
-            if let Some(place) = model::label_offset_text(&self.program.symbols, addr) {
-                ui.label(RichText::new(place).monospace().color(pal.syn_label))
-                    .on_hover_text("The nearest label at or before this address, plus the byte offset from it.");
-            }
-            ui.weak(format!("in {}", Segment::of(addr).name()));
-            if self.pc == Some(addr) {
-                ui.label(RichText::new("▶ next to execute (PC)").color(pal.pc_marker))
-                    .on_hover_text("The PC points here: this instruction runs on the next step.");
-            }
-            if self.machine.breakpoints.contains(&addr) {
-                ui.label(RichText::new("breakpoint").color(pal.breakpoint))
-                    .on_hover_text("Running stops before this instruction.");
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            if let Some(e) = entry
-                && ui.small_button("Go to source").on_hover_text("Show this line in the editor.").clicked()
-            {
-                actions.push(Action::GotoSource(e.loc));
-            }
-            if ui.small_button("Show in Text Segment").clicked() {
-                actions.push(Action::ShowInText(addr));
-            }
-            if ui.small_button("Show in Memory").on_hover_text("See the four bytes of this word in memory.").clicked() {
-                actions.push(Action::ShowInMemory(addr));
-            }
-            if let Some(i) = instr
-                && ui.small_button(format!("Reference: {}", i.op.mnemonic())).clicked()
-            {
-                actions.push(Action::ShowReference(RefTarget::Instruction(i.op)));
-            }
-        });
-    }
-
     fn overview(&self, ui: &mut egui::Ui, addr: u32, word: u32, entry: Option<&TextEntry>, instr: Option<Instr>) {
         let pal = self.pal;
         egui::Grid::new("inspector_overview").num_columns(2).spacing([14.0, 4.0]).striped(true).show(ui, |ui| {
@@ -347,6 +593,19 @@ impl View<'_> {
             ui.weak("As a number");
             ui.label(format!("{word} unsigned, {} signed", word as i32));
             ui.end_row();
+
+            ui.weak("Where");
+            let mut place = format!("in {}", Segment::of(addr).name());
+            if self.pc == Some(addr) {
+                place.push_str(", where the PC points: it runs on the next step");
+            }
+            ui.label(place);
+            ui.end_row();
+            if self.machine.breakpoints.contains(&addr) {
+                ui.weak("Breakpoint");
+                ui.label(RichText::new("set: running stops before this instruction").color(pal.breakpoint));
+                ui.end_row();
+            }
 
             ui.weak("Instruction");
             match instr {
@@ -793,7 +1052,7 @@ impl View<'_> {
     }
 }
 
-/// Dock hooks (PLAN §3 C18): defaults until the owning package fills them.
+/// Dock hooks (PLAN §3 C18).
 impl InspectorPanel {
     /// The tab's badge (title suffix and mark).
     pub fn badge(&self, cx: &PanelCtx) -> Option<TabBadge> {
@@ -801,9 +1060,11 @@ impl InspectorPanel {
         None
     }
 
-    /// Items drawn in the tab bar to the right of the tabs.
+    /// `Pop out ⤢` at the right of the tab bar.
     pub fn tab_bar_accessory(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx) {
-        let _ = (ui, cx);
+        if compact::accent_link(ui, compact::POP_OUT, "Show the Inspector in its own window").clicked() {
+            cx.act(Action::PopOut(Tab::Inspector));
+        }
     }
 }
 
@@ -823,7 +1084,7 @@ mod tests {
         // The playground works without a program.
         panel.mode = Mode::Playground;
         let text = h.frames(2, |ui, cx| panel.ui(ui, cx));
-        assert!(text.contains("Decode a machine word"), "{text}");
+        assert!(text.contains("DECODE") && text.contains("ASSEMBLE"), "{text}");
         assert!(text.contains("add $t0, $t1, $t2"), "{text}");
         assert!(text.contains("funct"), "{text}");
     }
@@ -843,8 +1104,8 @@ mod tests {
             h.machine.cpu.set_pc(*addr);
             h.machine.config.delay_slots = k % 2 == 1;
             let text = h.frames(2, |ui, cx| panel.ui(ui, cx));
-            assert!(text.contains(&hex32(*addr)), "{addr:#x} not shown:\n{text}");
-            assert!(text.contains("next to execute"), "{text}");
+            assert!(text.contains(&format!("{} · ", hex32(*addr))), "{addr:#x} not shown:\n{text}");
+            assert!(!text.contains(" · pinned"), "{text}");
         }
         assert!(panel.follow_pc);
         assert!(h.actions.is_empty());
@@ -890,7 +1151,7 @@ mod tests {
         // An invalid word and a data address.
         h.nav.inspect_addr = Some(TEXT_BASE + 40);
         let text = h.frames(2, |ui, cx| panel.ui(ui, cx));
-        assert!(text.contains("Not a valid MIPS32 instruction"), "{text}");
+        assert!(text.contains("Not a MIPS32 instruction."), "{text}");
         h.nav.inspect_addr = Some(DATA_BASE);
         let text = h.frames(2, |ui, cx| panel.ui(ui, cx));
         assert!(text.contains("no source line"), "{text}");
@@ -951,7 +1212,8 @@ mod tests {
             "0.100000001490116119384765625",
             "cannot be stored exactly as a float",
             "0x3fb999999999999a",
-            "01111111011 = 1019 → 1019 - 1023 = -4",
+            "01111111011 = 1019",
+            "1019 - 1023 = -4",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }
@@ -975,14 +1237,16 @@ mod tests {
         panel.pin(TEXT_BASE + 8);
         h.frames(3, |ui, cx| panel.ui(ui, cx));
 
-        // Previous / next step through the instruction words.
-        h.click_text("◀", false, |ui, cx| panel.ui(ui, cx));
+        // Previous / next (painted ◀ ▶ buttons) step through the instruction words.
+        let prev = panel.nav_rects[0].center();
+        h.click_at(prev, false, |ui, cx| panel.ui(ui, cx));
         assert_eq!(panel.pinned, Some(TEXT_BASE + 4));
-        h.click_text("▶", false, |ui, cx| panel.ui(ui, cx));
+        let next = panel.nav_rects[1].center();
+        h.click_at(next, false, |ui, cx| panel.ui(ui, cx));
         assert_eq!(panel.pinned, Some(TEXT_BASE + 8));
 
         // Buttons in the heading become actions for the shell.
-        h.click_text("Show in Memory", false, |ui, cx| panel.ui(ui, cx));
+        h.click_text("Show in memory", false, |ui, cx| panel.ui(ui, cx));
         assert_eq!(h.actions, vec![Action::ShowInMemory(TEXT_BASE + 8)]);
         h.actions.clear();
         h.click_text("Reference: ori", false, |ui, cx| panel.ui(ui, cx));
@@ -992,7 +1256,8 @@ mod tests {
         h.click_text("Follow PC", false, |ui, cx| panel.ui(ui, cx));
         assert!(panel.follow_pc);
         let text = h.frames(1, |ui, cx| panel.ui(ui, cx));
-        assert!(text.contains("next to execute"), "{text}");
+        assert!(text.contains(&format!("{} · main", hex32(h.machine.cpu.pc))), "{text}");
+        assert!(!text.contains(" · pinned"), "{text}");
 
         // Switching to the playground and back.
         h.click_text("Decoder playground", false, |ui, cx| panel.ui(ui, cx));
@@ -1003,7 +1268,8 @@ mod tests {
 
     #[test]
     fn halted_machine_and_navigation() {
-        let mut h = Harness::new(loaded_machine(sample_program()));
+        // The sections under the card reach below a 700-point window.
+        let mut h = Harness::new(loaded_machine(sample_program())).with_screen_size(1000.0, 2000.0);
         h.machine.status = Status::Halted(Halt::Exited { code: 0 });
         let mut panel = InspectorPanel::new();
         let text = h.frames(2, |ui, cx| panel.ui(ui, cx));
@@ -1022,7 +1288,7 @@ mod tests {
         panel.mode = Mode::Playground;
         // Whatever the assembler says (words or diagnostics), the view renders.
         let text = h.frames(3, |ui, cx| panel.ui(ui, cx));
-        assert!(text.contains("Assemble one line"), "{text}");
+        assert!(text.contains("ASSEMBLE"), "{text}");
         // An invalid word is explained.
         panel.playground = playground::Playground::default();
         let text = h.frames(1, |ui, cx| panel.ui(ui, cx));

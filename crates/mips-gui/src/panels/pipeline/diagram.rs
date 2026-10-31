@@ -184,26 +184,30 @@ pub fn tone_color(p: &Palette, tone: Tone, normal: Color32) -> Color32 {
     }
 }
 
-/// Paint one cell.
+/// Paint one cell in the stage colours (`Palette::stage`, RC §1): stages in
+/// their own colours, stalls and waits in the stall colours, squashed and
+/// cancelled work in the flushed colours, an exception in the error colours.
 pub fn paint_cell(painter: &egui::Painter, rect: Rect, look: CellLook, p: &Palette, font: &FontId) {
+    use super::compact::pipe_stage;
+    use crate::theme::PipeStage;
     let rect = rect.shrink(1.0);
-    let (fill, stroke, text) = match look {
-        CellLook::Stage(s) => {
-            let c = p.fields[s.index()];
-            (c.gamma_multiply(0.28), Stroke::new(1.0, c), c)
-        }
-        CellLook::Stall => (p.warning.gamma_multiply(0.22), Stroke::new(1.0, p.warning), p.warning),
-        CellLook::Wait => (Color32::TRANSPARENT, Stroke::new(1.0, p.muted.gamma_multiply(0.7)), p.muted),
-        CellLook::Flushed => (Color32::TRANSPARENT, Stroke::new(1.0, p.muted.gamma_multiply(0.5)), p.muted),
-        CellLook::Squashed(_) => (p.muted.gamma_multiply(0.15), Stroke::new(1.0, p.muted.gamma_multiply(0.6)), p.muted),
-        CellLook::Exception(_) => (p.error.gamma_multiply(0.3), Stroke::new(1.5, p.error), p.error),
+    let (fill, text) = match look {
+        CellLook::Stage(s) => p.stage(pipe_stage(s)),
+        CellLook::Stall | CellLook::Wait => p.stage(PipeStage::Stall),
+        CellLook::Flushed | CellLook::Squashed(_) => p.stage(PipeStage::Flushed),
+        CellLook::Exception(_) => (p.error_bg, p.error),
     };
-    painter.rect(rect, 3.0, fill, stroke, StrokeKind::Inside);
+    let stroke = match look {
+        CellLook::Exception(_) => Stroke::new(1.5, p.error),
+        CellLook::Flushed | CellLook::Squashed(_) => Stroke::new(1.0, p.cell_border),
+        _ => Stroke::NONE,
+    };
+    painter.rect(rect, 0.0, fill, stroke, StrokeKind::Inside);
     painter.text(rect.center(), Align2::CENTER_CENTER, look.text(), font.clone(), text);
     if let CellLook::Squashed(_) = look {
         // Strike through: this work is thrown away.
         let y = rect.center().y;
-        painter.line_segment([pos2(rect.left() + 3.0, y), pos2(rect.right() - 3.0, y)], Stroke::new(1.0, p.muted));
+        painter.line_segment([pos2(rect.left() + 3.0, y), pos2(rect.right() - 3.0, y)], Stroke::new(1.0, text));
     }
 }
 
@@ -427,7 +431,8 @@ pub fn show(ui: &mut egui::Ui, input: &DiagramInput) -> Vec<DiagramEvent> {
                     p.current_line_bg,
                 );
             }
-            let color = if selected { p.pc_marker } else { p.muted };
+            // Phosphor inverts the highlight: its text is `cur_ink`.
+            let color = if selected { p.cur_ink.unwrap_or(p.pc_marker) } else { p.muted };
             painter.text(pos, Align2::CENTER_CENTER, c.to_string(), cell_font.clone(), color);
         }
         painter.hline(header.x_range(), header.bottom(), Stroke::new(1.0, p.muted.gamma_multiply(0.4)));
@@ -533,56 +538,70 @@ fn row_entry(t: &PipelineTimeline, row: RowRef) -> Option<&mips_core::pipeline::
 fn tooltip_for(t: &PipelineTimeline, input: &DiagramInput, hit: Hit) -> Option<String> {
     match hit {
         Hit::Header(c) => Some(format!("Cycle {c}. Click to show what every stage is doing in this cycle.")),
-        Hit::Label(r) => {
-            let label = input.labels.get(r)?;
-            match *input.rows.get(r)? {
-                RowRef::Entry(i) => {
-                    let e = t.entries.get(i)?;
-                    let mut s = format!(
-                        "{}\nInstruction #{} at 0x{:08x} (machine code 0x{:08x})\nIF {}  ID {}  EX {}  MEM {}  WB {}",
-                        label.text,
-                        e.seq,
-                        e.pc,
-                        e.word,
-                        e.cycles[0],
-                        e.cycles[1],
-                        e.cycles[2],
-                        e.cycles[3],
-                        e.cycles[4]
-                    );
-                    let own = e.own_stalls();
-                    if own > 0 {
-                        s.push_str(&format!("\nStalls: {own}"));
-                    }
-                    if e.in_delay_slot {
-                        s.push_str("\nIn a branch delay slot (always executes).");
-                    }
-                    for n in &e.notes {
-                        s.push_str(&format!("\n- {}", n.text));
-                    }
-                    s.push_str("\nDouble-click to show it in the Text Segment.");
-                    Some(s)
-                }
-                RowRef::Squashed { owner, slot } => {
-                    let sq = t.entries.get(owner)?.squashed.get(slot)?;
-                    Some(text::squashed_tooltip(t, owner, slot, sq.fetch_cycle, &label.text))
-                }
-            }
-        }
+        Hit::Label(r) => label_tooltip(t, *input.rows.get(r)?, &input.labels.get(r)?.text),
         Hit::Cell(r, c) => {
             let label = input.labels.get(r).map_or("", |l| l.text.as_str());
-            match *input.rows.get(r)? {
-                RowRef::Entry(i) => {
-                    let kind = t.entries.get(i)?.cell_at(c)?;
-                    Some(text::cell_tooltip(t, i, c, kind, label))
-                }
-                RowRef::Squashed { owner, slot } => {
-                    t.entries.get(owner)?.squashed.get(slot)?.stage_at(c)?;
-                    Some(text::squashed_tooltip(t, owner, slot, c, label))
-                }
-            }
+            cell_tip(t, *input.rows.get(r)?, c, label)
         }
         Hit::Nothing => None,
+    }
+}
+
+/// Tooltip of a row's instruction label (`label`: its text).
+pub fn label_tooltip(t: &PipelineTimeline, row: RowRef, label: &str) -> Option<String> {
+    match row {
+        RowRef::Entry(i) => {
+            let e = t.entries.get(i)?;
+            let mut s = format!(
+                "{label}
+Instruction #{} at 0x{:08x} (machine code 0x{:08x})
+IF {}  ID {}  EX {}  MEM {}  WB {}",
+                e.seq, e.pc, e.word, e.cycles[0], e.cycles[1], e.cycles[2], e.cycles[3], e.cycles[4]
+            );
+            let own = e.own_stalls();
+            if own > 0 {
+                s.push_str(&format!(
+                    "
+Stalls: {own}"
+                ));
+            }
+            if e.in_delay_slot {
+                s.push_str(
+                    "
+In a branch delay slot (always executes).",
+                );
+            }
+            for n in &e.notes {
+                s.push_str(&format!(
+                    "
+- {}",
+                    n.text
+                ));
+            }
+            s.push_str(
+                "
+Double-click to show it in the listing.",
+            );
+            Some(s)
+        }
+        RowRef::Squashed { owner, slot } => {
+            let sq = t.entries.get(owner)?.squashed.get(slot)?;
+            Some(text::squashed_tooltip(t, owner, slot, sq.fetch_cycle, label))
+        }
+    }
+}
+
+/// Tooltip of the cell of `row` in `cycle` (`label`: the row's instruction text).
+pub fn cell_tip(t: &PipelineTimeline, row: RowRef, cycle: u64, label: &str) -> Option<String> {
+    match row {
+        RowRef::Entry(i) => {
+            let kind = t.entries.get(i)?.cell_at(cycle)?;
+            Some(text::cell_tooltip(t, i, cycle, kind, label))
+        }
+        RowRef::Squashed { owner, slot } => {
+            t.entries.get(owner)?.squashed.get(slot)?.stage_at(cycle)?;
+            Some(text::squashed_tooltip(t, owner, slot, cycle, label))
+        }
     }
 }
 
