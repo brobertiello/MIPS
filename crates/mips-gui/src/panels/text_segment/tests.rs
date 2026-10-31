@@ -290,13 +290,14 @@ fn assembling_and_stepping_keep_the_inspector_following_the_pc() {
     };
     h.nav.text_addr = Some(h.machine.cpu.pc);
     let shown = h.frames(3, &mut both);
-    assert!(shown.contains("next to execute"), "{shown}");
+    let pc = h.machine.cpu.pc;
+    assert!(shown.contains(&format!("0x{pc:08x} · ")) && !shown.contains(" · pinned"), "{shown}");
     for k in 1..=4 {
         let pc = TEXT_BASE + 4 * k;
         h.machine.cpu.set_pc(pc);
         h.nav.text_addr = Some(pc);
         let shown = h.frames(2, &mut both);
-        assert!(shown.contains("next to execute"), "PC {pc:#x}: {shown}");
+        assert!(shown.contains(&format!("0x{pc:08x} · ")) && !shown.contains(" · pinned"), "PC {pc:#x}: {shown}");
     }
     assert!(h.nav.inspect_addr.is_none());
     assert!(inspector.follows_pc(), "programmatic navigation must not pin the Inspector");

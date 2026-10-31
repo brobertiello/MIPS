@@ -126,7 +126,9 @@ fn audit(theme: ThemeChoice) -> Vec<(String, AuditProblem)> {
     check!("memory", memory::MemoryPanel::new());
     check!("pipeline", pipeline::PipelinePanel::new());
     check!("reference", reference::ReferenceBrowser::new(), "Getting Started");
+    h.chrome.accessory_hidden = true;
     check!("console", console::ConsolePanel::new());
+    h.chrome.accessory_hidden = false;
     check!("bitmap", bitmap::BitmapPanel::new());
     check!("keyboard", keyboard::KeyboardPanel::new());
     // A pinned Inspector (after a click in the Text Segment).
@@ -134,7 +136,9 @@ fn audit(theme: ThemeChoice) -> Vec<(String, AuditProblem)> {
     check!("inspector (pinned)", inspector::InspectorPanel::new());
     // The console waiting for an integer, with an invalid line typed.
     h.machine.status = mips_core::Status::WaitingForInput(mips_core::IoRequest::ReadInt);
+    h.chrome.accessory_hidden = true;
     check!("console (waiting)", console::ConsolePanel::new());
+    h.chrome.accessory_hidden = false;
     problems
 }
 

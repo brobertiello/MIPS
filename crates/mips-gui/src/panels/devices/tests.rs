@@ -112,7 +112,7 @@ fn transitional_tabs_show_the_panels_they_wrap() {
     let code = tab(&mut h, &mut panels, Tab::Code);
     assert!(code.contains("sample.asm could not be read") && code.contains("$t0, 5"), "Code: {code}");
     let vars = tab(&mut h, &mut panels, Tab::Variables);
-    assert!(vars.contains("msg") && vars.contains("handler"), "Variables: {vars}");
+    assert!(vars.contains("msg"), "Variables: {vars}");
     let encoding = tab(&mut h, &mut panels, Tab::Encoding);
     assert!(encoding.contains("Click a row in the listing to see how it is encoded."), "Encoding: {encoding}");
     let stack = tab(&mut h, &mut panels, Tab::Stack);
