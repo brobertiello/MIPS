@@ -604,3 +604,49 @@ fn context_menus_fit_their_widest_row() {
     assert!(menus[0].width() > 300.0 && menus[0].width() < 600.0, "{menus:?}");
     assert!((menus[0].width() - widest).abs() < 12.0, "the widest row sets the width: {menus:?} {rows:?}");
 }
+
+/// R49: a tool window carries the boards' hard 8/8 px shadow in ink at 22 %
+/// in Light; Dark and Phosphor keep their soft shadow.
+#[test]
+fn tool_windows_cast_the_boards_hard_shadow() {
+    use crate::theme::{DARK, LIGHT, PHOSPHOR};
+    let light = window::tool_shadow(&LIGHT);
+    assert_eq!((light.offset, light.blur, light.spread), ([8, 8], 0, 0));
+    assert_eq!(light.color, LIGHT.ink.gamma_multiply(0.22));
+    assert_eq!(window::tool_shadow(&DARK), DARK.shadow);
+    assert_eq!(window::tool_shadow(&PHOSPHOR), PHOSPHOR.shadow);
+}
+
+/// R73: a tool window that resizes downwards only keeps its width.
+#[test]
+fn a_tool_window_can_resize_in_one_direction_only() {
+    let ctx = themed(ThemeChoice::Light);
+    let spec = ToolSpec {
+        id: egui::Id::new("wb-test-tall-tool"),
+        title: "Breakpoints · 2",
+        subtitle: None,
+        width: 520.0,
+        anchor: ToolAnchor::At(pos2(100.0, 100.0)),
+        resizable: true,
+        title_h: 0.0,
+    };
+    let mut open = true;
+    let mut width = 0.0;
+    for _ in 0..3 {
+        let _ = run(&ctx, screen(1280.0, 800.0), |ui| {
+            window::tool_window_resizing(
+                ui.ctx(),
+                &mut open,
+                spec,
+                egui::Vec2b::new(false, true),
+                |_| {},
+                |ui| {
+                    width = ui.available_width();
+                    ui.label("No breakpoints yet.");
+                },
+            );
+        });
+    }
+    let frame_w = palette_ctx(&ctx).frame.width;
+    assert!((width - (520.0 - 2.0 * frame_w)).abs() < 1.0, "the spec's width, not egui's: {width}");
+}

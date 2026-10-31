@@ -99,6 +99,19 @@ impl Role {
     }
 }
 
+/// The painter of a kit control that picks its disabled colours from the
+/// tokens: the ui's painter with a disabled ui's fade undone, so disabled text
+/// is the `disabled` token (2.3–3.1 : 1, SS §1.2) and never faded again
+/// below it. Other fades (an area fading in) stay.
+pub fn token_painter(ui: &Ui) -> egui::Painter {
+    let mut painter = ui.painter().clone();
+    let alpha = ui.visuals().disabled_alpha();
+    if !ui.is_enabled() && alpha > 0.0 {
+        painter.set_opacity((painter.opacity() / alpha).min(1.0));
+    }
+    painter
+}
+
 /// Panel fill, frame stroke, radius.
 pub fn panel_frame(p: &Palette) -> egui::Frame {
     egui::Frame::new().fill(p.panel).stroke(p.frame).corner_radius(p.radius)

@@ -46,6 +46,12 @@ pub fn seg_look(style: SegStyle, p: &Palette, selected: bool, hovered: bool, gre
     }
 }
 
+/// A segment of a disabled control: `disabled` text, the selected one on
+/// `raised` (disabled controls lose their strong fill and border, SS §1.2).
+pub fn disabled_seg_look(p: &Palette, selected: bool) -> SegLook {
+    SegLook { bg: if selected { p.raised } else { p.panel }, fg: p.disabled }
+}
+
 /// The border between and around the segments of `style`.
 fn seg_border(style: SegStyle, p: &Palette) -> Stroke {
     match style {
@@ -89,15 +95,21 @@ fn segment_row(ui: &mut Ui, segments: &[Segment<'_>], style: SegStyle, pad: egui
         response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, enabled, selected, &label));
         if ui.is_rect_visible(seg_rect) {
             let hovered = enabled && response.hovered();
-            let look = seg_look(style, &p, seg.selected, hovered, seg.greyed || !enabled);
+            // In a disabled control even the selected segment is greyed.
+            let look = if ui.is_enabled() {
+                seg_look(style, &p, seg.selected, hovered, seg.greyed || !enabled)
+            } else {
+                disabled_seg_look(&p, seg.selected)
+            };
             let corners = CornerRadius {
                 nw: if i == 0 { r } else { 0 },
                 sw: if i == 0 { r } else { 0 },
                 ne: if i == last { r } else { 0 },
                 se: if i == last { r } else { 0 },
             };
-            ui.painter().rect_filled(seg_rect, corners, look.bg);
-            seg.text.paint(ui.painter(), seg_rect.center() - seg.text.size() / 2.0, look.fg);
+            let painter = super::token_painter(ui);
+            painter.rect_filled(seg_rect, corners, look.bg);
+            seg.text.paint(&painter, seg_rect.center() - seg.text.size() / 2.0, look.fg);
         }
         let response = match (seg.reason, seg.tip) {
             (Some(reason), _) => response.on_hover_text(reason),

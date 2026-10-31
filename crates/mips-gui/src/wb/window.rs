@@ -12,19 +12,21 @@
 //!   (unless the spec hides it), and on a backdrop click where the spec allows
 //!   it; the caller acts on the reason. It is `size` tall, or as tall as its
 //!   content (at most `size`) with `auto_height`.
-//! * [`tool_window`]: a movable `egui::Window` without egui's title bar. The
-//!   kit's title bar stays non-interactive except for its buttons, so it is
-//!   the drag handle. Esc closes it while it (or a child) has keyboard focus.
+//! * [`tool_window`]: a movable `egui::Window` without egui's title bar, with
+//!   the boards' hard offset shadow in Light ([`tool_shadow`]). The kit's
+//!   title bar stays non-interactive except for its buttons, so it is the drag
+//!   handle. Esc closes it while it (or a child) has keyboard focus.
+//!   [`tool_window_resizing`] limits resizing to one direction.
 
 use super::metrics::metrics_ctx;
 use super::table::dashed_rule;
 use super::text::{self, GlyphText};
 use super::{Icon, Tone, TypeRole, focus, icons, metrics};
-use crate::theme::{Palette, palette, palette_ctx};
+use crate::theme::{Palette, ThemeId, palette, palette_ctx};
 use eframe::egui::text::TextWrapping;
 use eframe::egui::{
     self, Align, Color32, Context, CornerRadius, Frame, Key, Layout, Modifiers, Pos2, Rect, Response, Sense, Ui,
-    UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    UiBuilder, Vec2, Vec2b, WidgetInfo, WidgetType, pos2, vec2,
 };
 
 /// How dark the backdrop behind a modal is.
@@ -264,11 +266,35 @@ pub fn tool_position(anchor: ToolAnchor, width: f32, screen: Rect) -> Pos2 {
     pos2(pos.x.clamp(screen.left(), max_x), pos.y.clamp(screen.top(), screen.bottom() - 40.0))
 }
 
-/// Draw a tool window while `open`; returns the body's result.
+/// The shadow of a tool window: in Light the boards' hard 8/8 px offset
+/// shadow in ink at 22 % (R49); Dark and Phosphor keep their soft `shadow`.
+pub fn tool_shadow(p: &Palette) -> egui::Shadow {
+    match p.id {
+        ThemeId::Light => egui::Shadow { offset: [8, 8], blur: 0, spread: 0, color: p.ink.gamma_multiply(0.22) },
+        ThemeId::Dark | ThemeId::Phosphor => p.shadow,
+    }
+}
+
+/// Draw a tool window while `open`; returns the body's result. It resizes in
+/// both directions when `spec.resizable`.
 pub fn tool_window<R>(
     ctx: &Context,
     open: &mut bool,
     spec: ToolSpec<'_>,
+    title_extras: impl FnOnce(&mut Ui),
+    body: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
+    tool_window_resizing(ctx, open, spec, Vec2b::new(spec.resizable, spec.resizable), title_extras, body)
+}
+
+/// [`tool_window`] that resizes only in the directions `resize` allows (the
+/// Breakpoints window grows downwards only, R73); `spec.resizable` is ignored.
+/// A window that does not resize sideways keeps `spec.width`.
+pub fn tool_window_resizing<R>(
+    ctx: &Context,
+    open: &mut bool,
+    spec: ToolSpec<'_>,
+    resize: Vec2b,
     title_extras: impl FnOnce(&mut Ui),
     body: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
@@ -283,8 +309,8 @@ pub fn tool_window<R>(
     let shown = egui::Window::new(spec.title)
         .id(spec.id)
         .title_bar(false)
-        .frame(window_frame(&p))
-        .resizable(spec.resizable)
+        .frame(window_frame(&p).shadow(tool_shadow(&p)))
+        .resizable(resize)
         .collapsible(false)
         .movable(true)
         .constrain(true)
@@ -293,7 +319,7 @@ pub fn tool_window<R>(
         .show(ctx, |ui| {
             let spacing = ui.spacing().item_spacing;
             ui.spacing_mut().item_spacing.y = 0.0;
-            let inner_w = if spec.resizable { ui.available_width() } else { width - 2.0 * p.frame.width };
+            let inner_w = if resize.x { ui.available_width() } else { width - 2.0 * p.frame.width };
             ui.set_width(inner_w);
             close_clicked = title_bar(
                 ui,

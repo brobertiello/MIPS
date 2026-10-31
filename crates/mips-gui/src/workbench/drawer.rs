@@ -39,6 +39,11 @@ pub const OPEN_TIP: &str = "Show the console (it opens by itself when the progra
 /// Tooltip of the open drawer's ▾.
 pub const CLOSE_TIP: &str = "Hide the console (Esc)";
 
+/// The narrowest room (px) the closed bar shows the last console line in;
+/// with less (narrow windows, large text) it is left out rather than shown as
+/// a lone "…".
+pub const LAST_LINE_MIN_W: f32 = 80.0;
+
 /// Whether the drawer is open, and on which tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DrawerState {
@@ -119,7 +124,8 @@ fn closed_bar(ui: &mut Ui, state: &mut DrawerState, panels: &mut Panels, cx: &mu
     left.spacing_mut().item_spacing.x = 10.0 * s;
     let title = RichText::new("Console").font(text::font_weighted(ui, TypeRole::Ui, Weight::Bold)).color(p.ink);
     left.add(Label::new(title).selectable(false).wrap_mode(egui::TextWrapMode::Extend));
-    if !summary.last_line.is_empty() {
+    // The last line only where it has room for more than its ellipsis.
+    if !summary.last_line.is_empty() && left.available_width() >= LAST_LINE_MIN_W * s {
         let line = RichText::new(format!("last line: {}", summary.last_line))
             .font(text::font(ui, TypeRole::CodeHint))
             .color(p.muted);

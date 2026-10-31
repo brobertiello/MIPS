@@ -420,10 +420,17 @@ fn glyph_uv(f: &mut eframe::egui::epaint::text::FontsView<'_>, font: &FontId, c:
 fn glyph_metrics(icon: Icon) -> (f32, f32) {
     match icon {
         Icon::Dot => (0.62, 0.44),
+        // The boards' ▲: 0.75 em wide, 0.67 em tall.
+        Icon::Triangle | Icon::TriangleDown => (0.92, 0.74),
         Icon::Ring | Icon::HalfDot | Icon::QuarterDot => (0.78, 0.6),
         Icon::CaretDown | Icon::CaretUp | Icon::CaretRight | Icon::CaretLeft => (0.62, 0.52),
         Icon::Ellipsis => (1.0, 0.82),
         Icon::Pause => (0.66, 0.6),
+        // ◀ and ▶ in button labels: 0.6 × 0.67 em as on the header boards,
+        // in the same room as before (the header's width budget, R26).
+        Icon::Back | Icon::Play => (0.8, 0.7),
+        // ↺ in "↺ write back $a0 ← 2": about 9 px at 12.5 px text (R49).
+        Icon::UndoRound => (0.86, 0.74),
         Icon::Expand | Icon::Gear | Icon::Warn | Icon::Hourglass => (0.86, 0.72),
         Icon::ArrowRight | Icon::ArrowLeft | Icon::ArrowUp | Icon::ArrowDown => (0.9, 0.7),
         _ => (0.8, 0.62),

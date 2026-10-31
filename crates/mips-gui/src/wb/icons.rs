@@ -61,11 +61,16 @@ pub enum Icon {
     Ellipsis,
     /// ★ (added by KIT: C5 lists ★ among the glyphs `glyph_icon` covers).
     Star,
+    /// ↺: the round counter-clockwise arrow with its head on top (the Undo
+    /// disc of WinToasts, the write-back bracket of the Machine tab; R49).
+    UndoRound,
+    /// ⇧: the Shift key arrow (R60).
+    Shift,
 }
 
 impl Icon {
     /// Every icon, in declaration order.
-    pub const ALL: [Icon; 46] = {
+    pub const ALL: [Icon; 48] = {
         use Icon::*;
         [
             CaretDown,
@@ -114,6 +119,8 @@ impl Icon {
             Search,
             Ellipsis,
             Star,
+            UndoRound,
+            Shift,
         ]
     };
 }
@@ -231,8 +238,10 @@ fn draw(pen: &Pen<'_>, icon: Icon) {
         Icon::CaretLeft => pen.fill(&[(0.72, 0.1), (0.72, 0.9), (0.24, 0.5)]),
         Icon::ChevronLeft => pen.line(&[(0.66, 0.14), (0.3, 0.5), (0.66, 0.86)]),
         Icon::ChevronRight => pen.line(&[(0.34, 0.14), (0.7, 0.5), (0.34, 0.86)]),
-        Icon::Back => pen.fill(&[(0.86, 0.1), (0.86, 0.9), (0.14, 0.5)]),
-        Icon::Play => pen.fill(&[(0.14, 0.1), (0.86, 0.5), (0.14, 0.9)]),
+        // The boards' ◀ ("◀ Back F8"): 8 × 9 px at 12 px text, Play mirrored.
+        Icon::Back => pen.fill(&[(0.92, 0.04), (0.92, 0.96), (0.06, 0.5)]),
+        // WbRunRunning's ▶: about 9 × 10 px in a 10 px square.
+        Icon::Play => pen.fill(&[(0.08, 0.04), (0.94, 0.5), (0.08, 0.96)]),
         Icon::Pause => {
             pen.rect(0.18, 0.1, 0.4, 0.9);
             pen.rect(0.6, 0.1, 0.82, 0.9);
@@ -253,7 +262,8 @@ fn draw(pen: &Pen<'_>, icon: Icon) {
             pts.push(pen.p(0.5, 0.5));
             pen.fill_points(pts);
         }
-        Icon::Triangle => pen.fill(&[(0.5, 0.1), (0.94, 0.88), (0.06, 0.88)]),
+        // The boards' ▲ ("Stack ▲"): 9 px wide, 8 px tall at 12 px text.
+        Icon::Triangle => pen.fill(&[(0.5, 0.06), (1.0, 0.94), (0.0, 0.94)]),
         Icon::TriangleDown => pen.fill(&[(0.06, 0.12), (0.94, 0.12), (0.5, 0.9)]),
         Icon::Cross => {
             pen.line(&[(0.16, 0.16), (0.84, 0.84)]);
@@ -274,9 +284,11 @@ fn draw(pen: &Pen<'_>, icon: Icon) {
             pen.fill(&[(0.44, 0.42), (0.82, 0.42), (0.36, 0.98)]);
         }
         Icon::StepOver => {
-            // Over the line and down onto the next one.
-            pen.arc_arrow(0.5, 0.62, 0.34, PI, 2.0 * PI - 0.2);
-            pen.disc(0.16, 0.86, 0.08);
+            // The boards' ⮩ (WbRunStepOver): a short drop on the left, then a
+            // heavy bar to the right ending in an arrowhead.
+            let heavy = Pen { width: (pen.width * 1.4).min(pen.side * 0.22), ..*pen };
+            heavy.line(&[(0.12, 0.3), (0.12, 0.62), (0.66, 0.62)]);
+            pen.head(pen.p(0.96, 0.62), vec2(1.0, 0.0), 0.36);
         }
         Icon::StepOut => {
             // Up out of the call and back to the caller.
@@ -285,6 +297,8 @@ fn draw(pen: &Pen<'_>, icon: Icon) {
         }
         Icon::Refresh => pen.arc_arrow(0.5, 0.52, 0.34, -1.2, -1.2 + 1.7 * PI),
         Icon::Undo => pen.arc_arrow(0.55, 0.62, 0.32, 0.0, -PI),
+        // ↺: Refresh mirrored, counter-clockwise with the head on top.
+        Icon::UndoRound => pen.arc_arrow(0.5, 0.54, 0.38, PI + 1.2, PI + 1.2 - 1.7 * PI),
         Icon::Redo => pen.arc_arrow(0.45, 0.62, 0.32, PI, 2.0 * PI),
         Icon::Expand => {
             pen.line(&[(0.26, 0.74), (0.74, 0.26)]);
@@ -350,6 +364,10 @@ fn draw(pen: &Pen<'_>, icon: Icon) {
                 pen.disc(x, 0.55, 0.09);
             }
         }
+        Icon::Shift => {
+            // ⇧: an outlined arrow pointing up.
+            pen.outline(&[(0.5, 0.06), (0.94, 0.5), (0.7, 0.5), (0.7, 0.92), (0.3, 0.92), (0.3, 0.5), (0.06, 0.5)]);
+        }
         Icon::Star => {
             let (cx, cy, outer, inner) = (0.5, 0.54, 0.48, 0.2);
             let point = |k: usize, r: f32| {
@@ -368,13 +386,15 @@ fn draw(pen: &Pen<'_>, icon: Icon) {
     }
 }
 
-/// A straight arrow from `from` to its head at `to`.
+/// A straight arrow from `from` to its head at `to`: a thin shaft and a small
+/// head, as the boards' → in running text and on the data path.
 fn arrow(pen: &Pen<'_>, from: (f32, f32), to: (f32, f32)) {
     let (a, b) = (pen.p(from.0, from.1), pen.p(to.0, to.1));
     let dir = b - a;
-    let stop = b - dir.normalized() * (0.3 * pen.side);
-    pen.painter.add(Shape::line_segment([a, stop], pen.stroke()));
-    pen.head(b, dir, 0.36);
+    let stop = b - dir.normalized() * (0.24 * pen.side);
+    let thin = Stroke::new((pen.width * 0.8).max(1.0), pen.color);
+    pen.painter.add(Shape::line_segment([a, stop], thin));
+    pen.head(b, dir, 0.32);
 }
 
 /// The inner mark of the round icons: i, ! or ?.
@@ -468,7 +488,9 @@ pub fn glyph_icon(ch: char) -> Option<Icon> {
         '↵' => Icon::Return,
         '⮩' => Icon::StepOver,
         '⮪' => Icon::StepOut,
-        '↺' | '↶' => Icon::Undo,
+        '↶' => Icon::Undo,
+        '↺' => Icon::UndoRound,
+        '⇧' => Icon::Shift,
         '↻' => Icon::Refresh,
         '↷' => Icon::Redo,
         '⚡' => Icon::Bolt,

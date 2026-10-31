@@ -34,7 +34,8 @@ fn of_sizes(body: f32, mono: f32) -> Metrics {
         s,
         header_h: 56.0 * s,
         button_h: 36.0 * s,
-        footer_button_h: 32.0 * s,
+        // The window boards' footer buttons are 34 px tall (R73).
+        footer_button_h: 34.0 * s,
         small_button_h: 26.0 * s,
         tab_bar_h: 36.0 * s,
         history_h: 30.0 * s,

@@ -3,8 +3,9 @@
 //! All of them sit on their [`Role`]'s tint and write in its ink:
 //!
 //! * [`banner`]: full width, padding 8 × 14, a bold one-line title, one line
-//!   of text cut with "…", 1–3 action buttons on the right, and a 2 px rule
-//!   in the role's line colour along the bottom.
+//!   of text cut with "…" (the whole text is then its tooltip), 1–3 action
+//!   buttons on the right, and a 2 px rule in the role's line colour along the
+//!   bottom.
 //! * [`notice`]: inside docks and dialogs, a 4 px bar in the line colour on
 //!   the left, padding 5 × 10, a bold lead-in, wraps.
 //! * [`notice_strip`]: full width, padding 7 × 12, an 18 px icon square in the
@@ -146,7 +147,21 @@ pub fn banner(ui: &mut Ui, role: Role, title: &str, text: &str, actions: &[&str]
         let left = rect.right() - pad.x - actions_w;
         clicked = show_actions(ui, &response, &laid_actions, actions, left, cy, &c);
     }
+    // A title or text cut with "…" (or dropped for room) shows in full on hover (R49).
+    let cut = title_laid.galley.elided || text_laid.as_ref().map_or(!text.is_empty(), |t| t.galley.elided);
+    if cut {
+        response.on_hover_text(banner_tooltip(title, text));
+    }
     clicked
+}
+
+/// The full title and text of a banner, as its tooltip shows them.
+pub fn banner_tooltip(title: &str, text: &str) -> String {
+    match (title.is_empty(), text.is_empty()) {
+        (false, false) => format!("{title} {text}"),
+        (false, true) => title.to_owned(),
+        _ => text.to_owned(),
+    }
 }
 
 /// A notice inside docks and dialogs (4 px left bar, wraps).
@@ -220,6 +235,12 @@ pub fn notice_strip(ui: &mut Ui, role: Role, icon: Option<Icon>, text: &str, act
     show_actions(ui, &response, &laid_actions, actions, left, cy, &c)
 }
 
+/// The colour of a notice's tail: `muted`, or the role's ink on Phosphor's
+/// inverted highlight, where only #050805 reads (SS §1.2).
+pub fn tail_ink(p: &Palette, c: &RoleColors) -> Color32 {
+    if p.cur_ink.is_some() && c.bg == p.hi_bg { c.ink } else { p.muted }
+}
+
 /// A notice with a muted tail ("Pause the program…  F6 pauses").
 pub fn notice_tail(ui: &mut Ui, role: Role, text: &str, tail: &str) -> Response {
     let p = palette(ui);
@@ -229,7 +250,8 @@ pub fn notice_tail(ui: &mut Ui, role: Role, text: &str, tail: &str) -> Response 
     let bar = 4.0 * s;
     let gap = 12.0 * s;
     let width = ui.available_width();
-    let tail_laid = text::glyph_text(ui, TypeRole::Ui, tail, p.muted, TextWrapping::no_max_width());
+    let tail_color = tail_ink(&p, &c);
+    let tail_laid = text::glyph_text(ui, TypeRole::Ui, tail, tail_color, TextWrapping::no_max_width());
     let room = width - bar - 2.0 * pad.x - if tail.is_empty() { 0.0 } else { tail_laid.size().x + gap };
     let bold = text::format_with(text::font_weighted(ui, TypeRole::Ui, Weight::SemiBold), TypeRole::Ui, c.ink);
     let laid = text::layout_glyphs(ui.ctx(), &[(text, bold)], TextWrapping::truncate_at_width(room.max(1.0)));
@@ -241,7 +263,7 @@ pub fn notice_tail(ui: &mut Ui, role: Role, text: &str, tail: &str) -> Response 
         laid.paint(ui.painter(), pos2(rect.left() + bar + pad.x, cy - laid.size().y / 2.0), c.ink);
         if !tail.is_empty() {
             let at: Pos2 = pos2(rect.right() - pad.x - tail_laid.size().x, cy - tail_laid.size().y / 2.0);
-            tail_laid.paint(ui.painter(), at, p.muted);
+            tail_laid.paint(ui.painter(), at, tail_color);
         }
     }
     response
@@ -282,6 +304,14 @@ mod tests {
         run(&ctx, vec![click(true)]);
         let (clicked, _) = run(&ctx, vec![click(false)]);
         assert_eq!(clicked, Some(1));
+    }
+
+    #[test]
+    fn tails_turn_to_ink_on_the_inverted_highlight() {
+        use crate::theme::{LIGHT, PHOSPHOR};
+        assert_eq!(tail_ink(&PHOSPHOR, &Role::Hi.colors(&PHOSPHOR)), PHOSPHOR.hi_ink);
+        assert_eq!(tail_ink(&PHOSPHOR, &Role::Warn.colors(&PHOSPHOR)), PHOSPHOR.muted);
+        assert_eq!(tail_ink(&LIGHT, &Role::Hi.colors(&LIGHT)), LIGHT.muted);
     }
 
     #[test]

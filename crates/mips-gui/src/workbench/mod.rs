@@ -14,6 +14,10 @@
 pub mod drawer;
 pub mod layout;
 #[cfg(test)]
+mod narrow_tests;
+#[cfg(test)]
+mod polish_shots;
+#[cfg(test)]
 mod shots;
 pub mod viewer;
 

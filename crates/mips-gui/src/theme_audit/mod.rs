@@ -6,10 +6,14 @@
 //! placement rules (SS §1.2).
 //!
 //! The area child modules (`write_assemble`, `run`, `windows`) belong to the
-//! POLISH packages.
+//! POLISH packages; `kit`, `workbench` and `glyphs` (the kit, the workbench
+//! chrome and the glyph sweep) to POLISH-KIT.
 
+pub mod glyphs;
+pub mod kit;
 pub mod run;
 pub mod windows;
+pub mod workbench;
 pub mod write_assemble;
 
 use crate::appearance::{self, StyleKey};
@@ -18,7 +22,7 @@ use crate::panels::testing::paint::{Harness, loaded_machine, sample_program};
 use crate::panels::{LogKind, PanelCtx, bitmap, console, editor, inspector, keyboard, memory, messages, pipeline};
 use crate::panels::{reference, registers, symbols, text_segment};
 use crate::settings::{Settings, ThemeChoice};
-use crate::theme::{self, Palette, ThemeId, contrast};
+use crate::theme::{self, ThemeId, contrast};
 use eframe::egui::{self, Color32};
 use mips_core::program::SourceLoc;
 
@@ -142,73 +146,12 @@ fn audit(theme: ThemeChoice) -> Vec<(String, AuditProblem)> {
     problems
 }
 
-/// Which runs of a known problem are tolerated: only text on the surface, or
-/// in the colour, that the owner's fix changes, so a new problem of the same
-/// rule in the same panel still fails.
-#[derive(Clone, Copy)]
-enum Where {
-    /// Text painted on this surface token.
-    On(fn(&Palette) -> Color32),
-    /// Text painted in this colour token.
-    In(fn(&Palette) -> Color32),
-}
-
-/// Problems in panels that later packages restyle, tolerated here until they
-/// do (PLAN §0 rule 12: TOKENS reports them, the owners fix them). Each entry
-/// is (theme, panel, rule, where, owner and fix); a panel matches its clicked
-/// views too ("reference / Getting Started"). Any other problem fails the test.
-const KNOWN_ELSEWHERE: [(ThemeChoice, &str, AuditRule, Where, &str); 10] = [
-    // Code blocks sit on `code_bg_color` (= field) with syntax colours; WN §1.1 draws them on `screen`.
-    (ThemeChoice::Light, "reference", AuditRule::FaintOffPanel, Where::On(|p| p.field), "REFWIN: code on screen"),
-    (ThemeChoice::Light, "reference", AuditRule::LightRoleOnField, Where::On(|p| p.field), "REFWIN: code on screen"),
-    (ThemeChoice::Dark, "reference", AuditRule::FaintOffPanel, Where::On(|p| p.field), "REFWIN: code on screen"),
-    (ThemeChoice::Phosphor, "reference", AuditRule::FaintOffPanel, Where::On(|p| p.field), "REFWIN: code on screen"),
-    // Phosphor inverts the current line: text on cur_bg must switch to cur_ink (WA §1.1).
-    (ThemeChoice::Phosphor, "editor", AuditRule::Contrast, Where::On(|p| p.cur_bg), "W-EDITOR: raised + cur_bar"),
-    (
-        ThemeChoice::Phosphor,
-        "editor",
-        AuditRule::PhosphorHighlight,
-        Where::On(|p| p.cur_bg),
-        "W-EDITOR: raised + cur_bar",
-    ),
-    (
-        ThemeChoice::Phosphor,
-        "text segment",
-        AuditRule::Contrast,
-        Where::On(|p| p.cur_bg),
-        "A-LISTING: hi_ink on the PC row",
-    ),
-    (
-        ThemeChoice::Phosphor,
-        "text segment",
-        AuditRule::PhosphorHighlight,
-        Where::On(|p| p.cur_bg),
-        "A-LISTING: hi_ink on the PC row",
-    ),
-    // `changed` (= hi_ink, #050805 in Phosphor) painted without its `changed_bg` fill.
-    (ThemeChoice::Phosphor, "labels", AuditRule::Contrast, Where::In(|p| p.changed), "A-LABELS-ENC: chg_bg behind it"),
-    (ThemeChoice::Phosphor, "memory", AuditRule::Contrast, Where::In(|p| p.changed), "B-MEMORY: chg_bg behind it"),
-];
-
-fn known_elsewhere(theme: ThemeChoice, panel: &str, problem: &AuditProblem) -> bool {
-    let p = theme_id(theme).palette();
-    KNOWN_ELSEWHERE.iter().any(|&(t, name, rule, place, _)| {
-        let matches = match place {
-            Where::On(token) => problem.fill == token(p),
-            Where::In(token) => problem.color == token(p),
-        };
-        t == theme && rule == problem.rule && matches && (panel == name || panel.starts_with(&format!("{name} / ")))
-    })
-}
-
-/// Audit every panel in a theme; panic with every problem that is not known elsewhere.
+/// Audit every panel in a theme; panic with every problem. The owners fixed
+/// the Phosphor defects TOKENS listed as known elsewhere (R19, R40, R60,
+/// R77), so no problem is tolerated any more.
 fn assert_panels_readable(theme: ThemeChoice) {
-    let problems: Vec<String> = audit(theme)
-        .iter()
-        .filter(|(panel, p)| !known_elsewhere(theme, panel, p))
-        .map(|(panel, p)| format!("{panel}: {}", readability::describe(p)))
-        .collect();
+    let problems: Vec<String> =
+        audit(theme).iter().map(|(panel, p)| format!("{panel}: {}", readability::describe(p))).collect();
     assert!(problems.is_empty(), "hard-to-read text in the {theme:?} theme:\n{}", problems.join("\n"));
 }
 
@@ -240,29 +183,6 @@ fn the_panel_audit_reports_foreign_colours() {
     });
     assert_eq!(problems.len(), 8, "{problems:?}");
     assert!(problems.iter().all(|(name, p)| name == "foreign" && p.rule == AuditRule::Contrast));
-    assert!(!known_elsewhere(ThemeChoice::Light, "foreign", &problems[0].1));
-    // A known entry tolerates only its own surface or colour, in its own panel and theme.
-    let light = theme::LIGHT;
-    let faint_on = |fill: Color32| AuditProblem {
-        rule: AuditRule::FaintOffPanel,
-        text: "# comment".into(),
-        rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(60.0, 16.0)),
-        color: light.faint,
-        fill,
-        contrast: contrast(light.faint, fill),
-    };
-    assert!(known_elsewhere(ThemeChoice::Light, "reference / Getting Started", &faint_on(light.field)));
-    assert!(!known_elsewhere(ThemeChoice::Light, "reference / Getting Started", &faint_on(light.raised)));
-    assert!(!known_elsewhere(ThemeChoice::Light, "registers", &faint_on(light.field)));
-    let phosphor = theme::PHOSPHOR;
-    let dark_text = AuditProblem { rule: AuditRule::Contrast, color: phosphor.changed, ..faint_on(phosphor.panel) };
-    assert!(known_elsewhere(ThemeChoice::Phosphor, "memory", &dark_text));
-    assert!(!known_elsewhere(
-        ThemeChoice::Phosphor,
-        "memory",
-        &AuditProblem { color: phosphor.disabled, ..dark_text.clone() }
-    ));
-    assert!(!known_elsewhere(ThemeChoice::Dark, "memory", &dark_text));
 }
 
 /// Every palette colour that is used for text, with its name.

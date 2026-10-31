@@ -1,6 +1,6 @@
 //! Chips: small tinted labels, toggles and dropdowns (SS §3.6, RB §1.3).
 //!
-//! Padding 2 × 7, `btn_radius` corners, Caption-size text (11.5 board px).
+//! Padding 2 × 7, `btn_radius` corners, 11 px text (the boards' chips, R40).
 //! Each kind has a border, fill, text colour and weight ([`chip_look`]);
 //! glyphs in the text (the ▾ of a dropdown) are painted.
 
@@ -38,6 +38,9 @@ pub struct ChipLook {
     pub weight: Weight,
 }
 
+/// The text role of every chip: 11 board px (R40).
+pub const CHIP_ROLE: TypeRole = TypeRole::Micro;
+
 /// The look of a chip kind (SS §3.6 table, RB §1.3 tones); disabled chips are
 /// `disabled` text on a `cell_border` line.
 pub fn chip_look(kind: ChipKind, p: &Palette, enabled: bool) -> ChipLook {
@@ -57,11 +60,14 @@ pub fn chip_look(kind: ChipKind, p: &Palette, enabled: bool) -> ChipLook {
         ChipKind::Bad => look(2.0, p.error, p.panel, p.error, SemiBold),
         ChipKind::Warn => look(2.0, p.warn, p.panel, p.warn, SemiBold),
         ChipKind::Selected => look(1.0, p.primary_bg, p.primary_bg, p.primary_fg, SemiBold),
-        ChipKind::Dropdown => look(1.0, p.btn_border, p.raised, p.ink, SemiBold),
-        ChipKind::Link => look(0.0, Color32::TRANSPARENT, Color32::TRANSPARENT, p.accent, SemiBold),
+        // "Hex ▾" on the Memory and Console boards: panel, a 1 px ink line, 400 (R40).
+        ChipKind::Dropdown => look(1.0, p.ink, p.panel, p.ink, Regular),
+        ChipKind::Link => look(0.0, Color32::TRANSPARENT, Color32::TRANSPARENT, p.accent, Regular),
         ChipKind::On => look(2.0, p.accent, p.field, p.ink, SemiBold),
-        ChipKind::Off => look(1.0, p.cell_border, p.panel, p.muted, Regular),
-        ChipKind::Alert => look(2.0, p.error, p.error_bg, p.error_ink, SemiBold),
+        // The CP0 bit chips (DockRunBottomCp0): an off bit is ink on panel,
+        // an alerting bit is error on its tint (R49).
+        ChipKind::Off => look(1.0, p.cell_border, p.panel, p.ink, Regular),
+        ChipKind::Alert => look(2.0, p.error, p.error_bg, p.error, SemiBold),
         ChipKind::Outline => look(1.0, p.ink, p.panel, p.ink, Regular),
     }
 }
@@ -72,7 +78,7 @@ pub fn chip_with(ui: &mut Ui, text: &str, kind: ChipKind, enabled: bool) -> Resp
     let p = palette(ui);
     let s = metrics(ui).s;
     let look = chip_look(kind, &p, enabled);
-    let font = text::font_weighted(ui, TypeRole::Caption, look.weight);
+    let font = text::font_weighted(ui, CHIP_ROLE, look.weight);
     let format = TextFormat { font_id: font, color: Color32::PLACEHOLDER, ..Default::default() };
     let shown =
         if kind == ChipKind::Dropdown && !text.contains('▾') { format!("{text} ▾") } else { text.to_owned() };
@@ -81,6 +87,9 @@ pub fn chip_with(ui: &mut Ui, text: &str, kind: ChipKind, enabled: bool) -> Resp
     // Room for the widest (2 px) border, so every kind has the same height.
     let size = laid.size() + 2.0 * pad + vec2(4.0, 4.0);
     let (rect, response) = allocate(ui, size, enabled, Sense::click());
+    // A chip in a disabled ui looks disabled too.
+    let enabled = enabled && ui.is_enabled();
+    let look = chip_look(kind, &p, enabled);
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, text));
     if ui.is_rect_visible(rect) {
         let hovered = enabled && response.hovered();
@@ -88,12 +97,13 @@ pub fn chip_with(ui: &mut Ui, text: &str, kind: ChipKind, enabled: bool) -> Resp
             ChipKind::Dropdown | ChipKind::Neutral | ChipKind::Off | ChipKind::Outline if hovered => p.btn_hover,
             _ => look.bg,
         };
-        ui.painter().rect(rect, CornerRadius::same(p.btn_radius), bg, look.border, StrokeKind::Inside);
+        let painter = super::token_painter(ui);
+        painter.rect(rect, CornerRadius::same(p.btn_radius), bg, look.border, StrokeKind::Inside);
         let pos = rect.center() - laid.size() / 2.0;
-        laid.paint(ui.painter(), pos, look.fg);
+        laid.paint(&painter, pos, look.fg);
         if kind == ChipKind::Link && hovered {
             let y = pos.y + laid.size().y - 1.0;
-            ui.painter().hline(pos.x..=pos.x + laid.size().x, y, Stroke::new(1.0, look.fg));
+            painter.hline(pos.x..=pos.x + laid.size().x, y, Stroke::new(1.0, look.fg));
         }
         focus::ring(ui, &response);
     }
@@ -161,18 +171,27 @@ mod tests {
             let ok = chip_look(ChipKind::Ok, &p, true);
             assert_eq!((ok.border, ok.fg, ok.weight), (Stroke::new(2.0, p.ok), p.ok, Weight::SemiBold));
             assert_eq!(chip_look(ChipKind::Bad, &p, true).border, Stroke::new(2.0, p.error));
+            // R40: the dropdown chip is panel with an ink line, in regular weight.
             let dropdown = chip_look(ChipKind::Dropdown, &p, true);
-            assert_eq!((dropdown.border, dropdown.bg), (Stroke::new(1.0, p.btn_border), p.raised));
+            assert_eq!(
+                (dropdown.border, dropdown.bg, dropdown.weight),
+                (Stroke::new(1.0, p.ink), p.panel, Weight::Regular)
+            );
+            // R66: link chips are regular weight.
             let link = chip_look(ChipKind::Link, &p, true);
-            assert_eq!((link.border, link.fg), (Stroke::NONE, p.accent));
+            assert_eq!((link.border, link.fg, link.weight), (Stroke::NONE, p.accent, Weight::Regular));
+            // R49: CP0 bit chips as on the boards.
+            assert_eq!(chip_look(ChipKind::Off, &p, true).fg, p.ink);
             assert_eq!(chip_look(ChipKind::On, &p, true).border, Stroke::new(2.0, p.accent));
             assert_eq!(chip_look(ChipKind::Off, &p, true).border, Stroke::new(1.0, p.cell_border));
             let alert = chip_look(ChipKind::Alert, &p, true);
-            assert_eq!((alert.bg, alert.border.color), (p.error_bg, p.error));
+            assert_eq!((alert.bg, alert.border.color, alert.fg), (p.error_bg, p.error, p.error));
             let selected = chip_look(ChipKind::Selected, &p, true);
             assert_eq!((selected.bg, selected.fg), (p.primary_bg, p.primary_fg));
             assert_eq!(chip_look(ChipKind::Ok, &p, false).fg, p.disabled);
         }
+        // R40: chip text is 11 board px.
+        assert_eq!(crate::wb::text::spec(CHIP_ROLE).mock_px, 11.0);
     }
 
     #[test]
