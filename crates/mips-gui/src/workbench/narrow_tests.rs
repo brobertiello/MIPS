@@ -85,12 +85,13 @@ fn write_and_assemble_docks_keep_their_minimum_width() {
         let mut a = scenario_app(scenario);
         for size in SIZES {
             for text in TEXT_SIZES {
-                resize(&mut a, size, text);
+                let out = resize(&mut a, size, text);
                 let what = format!("{} at {}×{} and {text} pt", scenario.name(), size.x, size.y);
                 check_body(&a, &what);
                 let (side, main) = (leaf(&a, side_tab), leaf(&a, main_tab));
                 assert!(side.width() >= SIDE_MIN - 0.5, "{what}: the side dock is {} wide", side.width());
                 assert!(main.width() > 0.0 && main.right() <= side.left(), "{what}: {main:?} beside {side:?}");
+                titles_inside(&a, &out, side, &what);
             }
         }
     }
@@ -171,6 +172,23 @@ fn large_text_keeps_the_merged_panel_and_a_clean_drawer_bar() {
         .filter(|(t, r)| t.starts_with("last line") && bar.contains(r.center()) && r.width() < 40.0)
         .collect();
     assert!(slivers.is_empty(), "no lone ellipsis in the drawer bar: {slivers:?}");
+}
+
+/// Every tab title in the bar of the leaf `leaf` ends inside the leaf: a
+/// leaf too narrow for its titles cuts the tabs behind with "…" instead of
+/// letting the last one run past the dock's border.
+fn titles_inside(a: &ScenarioApp, out: &egui::FullOutput, leaf: Rect, what: &str) {
+    let m = metrics_ctx(&a.ctx);
+    let bar = Rect::from_min_size(leaf.min, vec2(leaf.width(), m.tab_bar_h));
+    let titles: Vec<(String, Rect)> =
+        text_rects(out).into_iter().filter(|(t, r)| !t.trim().is_empty() && bar.contains(r.center())).collect();
+    assert!(titles.len() >= 2, "{what}: the side leaf's tabs: {titles:?}");
+    for (t, r) in &titles {
+        assert!(
+            r.right() <= leaf.right() - 2.0,
+            "{what}: the tab {t:?} runs past the dock's border: {r:?} in {leaf:?}"
+        );
+    }
 }
 
 /// Every text painted in a frame, with its rect.

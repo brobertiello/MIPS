@@ -143,6 +143,7 @@ fn audit_scenario(s: Scenario) -> (Vec<String>, Vec<String>) {
             chrome.extend(c);
             body.extend(b);
             let menu = open_more(&mut a);
+            assert!(!menu.is_empty(), "{what}: More ▾ opens its menu");
             let (c, b) = audit_frame(&mut a, &format!("{what} More menu"), &menu);
             chrome.extend(c);
             body.extend(b);
@@ -222,8 +223,8 @@ fn popup_rects(a: &ScenarioApp) -> Vec<Rect> {
     })
 }
 
-/// Every chrome problem of every scenario (the Write and Assemble ones also
-/// with a tab popped out into a floating window).
+/// Every chrome problem of every scenario (floating dock windows are
+/// audited by `floating_dock_windows_are_readable_in_every_theme`).
 fn chrome_problems(scenarios: &[Scenario]) -> (Vec<String>, Vec<String>) {
     let (mut chrome, mut body) = (Vec::new(), Vec::new());
     for &s in scenarios {

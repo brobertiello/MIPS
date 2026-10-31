@@ -386,7 +386,6 @@ fn draw(pen: &Pen<'_>, icon: Icon) {
     }
 }
 
-/// A straight arrow from `from` to its head at `to`.
 /// A straight arrow from `from` to its head at `to`: a thin shaft and a small
 /// head, as the boards' → in running text and on the data path.
 fn arrow(pen: &Pen<'_>, from: (f32, f32), to: (f32, f32)) {

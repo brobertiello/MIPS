@@ -579,3 +579,54 @@ fn the_shared_layers_take_every_colour_from_the_tokens() {
     assert!(files.len() > 20, "{} files", files.len());
     assert!(found.is_empty(), "colour literals outside theme.rs:\n{}", found.join("\n"));
 }
+
+/// Shapes stroked in the focus ring's colour and width (solid rects, or the
+/// dashes of Phosphor's ring).
+fn ring_shapes(out: &egui::FullOutput, focus: egui::Color32) -> usize {
+    fn visit(shape: &egui::Shape, focus: egui::Color32, n: &mut usize) {
+        match shape {
+            egui::Shape::Rect(r) if r.stroke.color == focus && r.stroke.width == focus::RING_W => *n += 1,
+            egui::Shape::LineSegment { stroke, .. } if stroke.color == focus && stroke.width == focus::RING_W => {
+                *n += 1
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| visit(s, focus, n)),
+            _ => {}
+        }
+    }
+    let mut n = 0;
+    out.shapes.iter().for_each(|c| visit(&c.shape, focus, &mut n));
+    n
+}
+
+/// Consistency (POLISH-KIT brief): every kit control that takes Tab focus
+/// shows the keyboard focus ring, in every theme, except menu rows, which
+/// show keyboard focus with the hot fill.
+#[test]
+fn every_focusable_kit_control_shows_the_focus_ring() {
+    for theme in THEMES {
+        let mut focusable = 0;
+        let mut missing = Vec::new();
+        for widget in widgets().iter().filter(|(name, _)| *name != "menu") {
+            let ctx = themed(theme);
+            let p = crate::theme::palette_ctx(&ctx);
+            for i in 0..4 {
+                run(&ctx, vec![key(Key::Tab)], |ui| {
+                    draw_one(ui, widget);
+                });
+                let out = run(&ctx, Vec::new(), |ui| {
+                    draw_one(ui, widget);
+                });
+                if ctx.memory(|m| m.focused()).is_none() {
+                    continue;
+                }
+                focusable += 1;
+                if ring_shapes(&out, p.focus) == 0 {
+                    missing.push(format!("{} (Tab {i})", widget.0));
+                }
+            }
+        }
+        assert!(focusable > 100, "{theme:?}: the Tab key reached the kit's controls ({focusable} times)");
+        missing.dedup();
+        assert!(missing.is_empty(), "{theme:?}: focused without a ring:\n{}", missing.join("\n"));
+    }
+}

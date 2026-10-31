@@ -62,6 +62,53 @@ const MORE_MENU_W: f32 = 180.0;
 const CAPTION_PAD: Vec2 = vec2(12.0, 8.0);
 /// The largest share of the merged leaf's body the caption may take.
 pub const CAPTION_MAX_SHARE: f32 = 0.25;
+/// The narrowest a tab behind is cut to when its leaf's tabs do not fit
+/// even without spacing (px at the default text size, the "…" included).
+pub const TITLE_CAP_MIN: f32 = 28.0;
+
+/// The memory key of the tab-title caps measured last frame.
+fn caps_id() -> Id {
+    Id::new("wb-tab-title-caps")
+}
+
+/// The widest each tab behind may be cut to (`None`: shown whole) so that
+/// tabs whose whole titles are `full` (text widths) and need `overflow` px
+/// fewer fit: the widest titles are cut first, to one common cap.
+pub fn title_cap(full: &[f32], overflow: f32, min_cap: f32) -> Option<f32> {
+    if overflow <= 0.0 || full.is_empty() {
+        return None;
+    }
+    let cut = |cap: f32| full.iter().map(|w| (w - cap).max(0.0)).sum::<f32>();
+    let widest = full.iter().copied().fold(0.0, f32::max);
+    if cut(min_cap) < overflow {
+        return Some(min_cap);
+    }
+    let (mut lo, mut hi) = (min_cap, widest);
+    for _ in 0..24 {
+        let mid = (lo + hi) / 2.0;
+        if cut(mid) >= overflow { lo = mid } else { hi = mid }
+    }
+    Some(lo.floor())
+}
+
+/// `label` cut with "…" to at most `cap` px in `font` (whole when it fits).
+pub fn elide_title(ctx: &egui::Context, label: &str, font: &FontId, cap: f32) -> String {
+    let width =
+        |s: &str| ctx.fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font.clone(), Color32::PLACEHOLDER).size().x);
+    if width(label) <= cap {
+        return label.to_owned();
+    }
+    let chars: Vec<char> = label.chars().collect();
+    let mut n = chars.len();
+    while n > 1 {
+        n -= 1;
+        let cut: String = chars[..n].iter().collect::<String>().trim_end().to_owned() + "…";
+        if width(&cut) <= cap {
+            return cut;
+        }
+    }
+    format!("{}…", chars.first().copied().unwrap_or_default())
+}
 /// The caption's second sentence (board `SysNarrow1024`).
 pub const CAPTION_DRAG: &str = "Tabs can still be dragged out into their own window.";
 
@@ -336,6 +383,13 @@ pub struct Viewer<'a, 'b> {
     /// not fit their bar last frame), and the same measured now.
     tight: u32,
     tight_next: u32,
+    /// The cap on each tab's title text from last frame (0: whole), and the
+    /// whole and shown title text widths of this frame (POLISH-KIT: a leaf
+    /// whose tabs do not fit even tight cuts its tabs behind with "…").
+    caps: [f32; Tab::ALL.len()],
+    full_w: [f32; Tab::ALL.len()],
+    shown_w: [f32; Tab::ALL.len()],
+    ctx: Option<egui::Context>,
     /// The chrome each tab saw while it was drawn (tests).
     #[cfg(test)]
     pub chrome_seen: Vec<(Tab, Chrome)>,
@@ -364,6 +418,10 @@ impl<'a, 'b> Viewer<'a, 'b> {
             merged_bar: None,
             tight: 0,
             tight_next: 0,
+            caps: [0.0; Tab::ALL.len()],
+            full_w: [0.0; Tab::ALL.len()],
+            shown_w: [0.0; Tab::ALL.len()],
+            ctx: None,
             #[cfg(test)]
             chrome_seen: Vec::new(),
         }
@@ -388,6 +446,8 @@ impl<'a, 'b> Viewer<'a, 'b> {
         self.scale = m.s;
         self.bar_h = m.tab_bar_h;
         self.bar_pad = bar_pad(&m);
+        self.caps = ui.data(|d| d.get_temp(caps_id())).unwrap_or([0.0; Tab::ALL.len()]);
+        self.ctx = Some(ui.ctx().clone());
         self
     }
 
@@ -454,6 +514,43 @@ impl<'a, 'b> Viewer<'a, 'b> {
     /// The spaces at the end of a title that hold its mark.
     fn mark_room(&self, mark: BadgeMark) -> usize {
         mark_spaces(mark_size(mark_icon(mark, &self.palette).0) * self.scale, self.space_w)
+    }
+
+    /// Measure a leaf's bar with its whole titles: when they do not fit with
+    /// the boards' spacing the leaf goes tight next frame (PLAN R58), and
+    /// when they do not fit even tight its tabs behind `front` are cut with
+    /// "…" to a common cap, so no tab runs past the dock's border. The merged
+    /// Compact leaf has More ▾ instead.
+    fn fit_titles(&mut self, ui: &Ui, b: &Bar, body: Rect, front: Tab, merged: bool) {
+        let mut caps = self.caps;
+        let before = caps;
+        for &(t, _) in &b.tabs {
+            caps[t as usize] = 0.0;
+        }
+        if !merged {
+            // Each tab's width with its whole title.
+            let whole: Vec<f32> =
+                b.tabs.iter().map(|&(t, r)| r.width() - self.shown_w[t as usize] + self.full_w[t as usize]).collect();
+            let room = body.width() - 2.0 * self.bar_pad;
+            if !fits(&whole, room, self.tab_spacing()) {
+                self.tight_next |= b.tabs.iter().fold(0, |bits, &(t, _)| bits | bit(t));
+            }
+            let overflow = whole.iter().sum::<f32>() - room;
+            let behind: Vec<Tab> = b.tabs.iter().map(|&(t, _)| t).filter(|&t| t != front).collect();
+            let full: Vec<f32> = behind.iter().map(|&t| self.full_w[t as usize]).collect();
+            if let Some(cap) = title_cap(&full, overflow + 1.0, TITLE_CAP_MIN * self.scale) {
+                for (&t, &w) in behind.iter().zip(&full) {
+                    if w > cap {
+                        caps[t as usize] = cap;
+                    }
+                }
+            }
+        }
+        if caps != before {
+            self.caps = caps;
+            ui.data_mut(|d| d.insert_temp(caps_id(), caps));
+            ui.ctx().request_repaint();
+        }
     }
 
     /// More ▾ after the merged leaf's whole tabs: it covers the tabs the
@@ -571,6 +668,18 @@ impl TabViewer for Viewer<'_, '_> {
         let badge = self.panels.badge(*tab, self.cx).unwrap_or_default();
         self.marks[*tab as usize] = badge.mark;
         let mut s = badge_label(*tab, &badge);
+        if let (Some(ctx), Some(font)) = (&self.ctx, &self.font) {
+            let i = *tab as usize;
+            let width = |s: &str| {
+                ctx.fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font.clone(), Color32::PLACEHOLDER).size().x)
+            };
+            self.full_w[i] = width(&s);
+            // A tab behind in a leaf too narrow for every title is cut with "…".
+            if self.caps[i] > 0.0 && !self.is_front(*tab) {
+                s = elide_title(ctx, &s, font, self.caps[i]);
+            }
+            self.shown_w[i] = width(&s);
+        }
         if let Some(mark) = badge.mark {
             s.push_str(&" ".repeat(self.mark_room(mark)));
         }
@@ -594,11 +703,8 @@ impl TabViewer for Viewer<'_, '_> {
             .take()
             .filter(|b| (b.y.max - body.top()).abs() <= 2.0 && b.right() > body.left() && b.left() < body.right());
         let merged = self.in_merged_leaf(tab);
-        if let Some(b) = bar.as_ref().filter(|_| !merged) {
-            let widths: Vec<f32> = b.tabs.iter().map(|(_, r)| r.width()).collect();
-            if !fits(&widths, body.width() - 2.0 * self.bar_pad, self.tab_spacing()) {
-                self.tight_next |= b.tabs.iter().fold(0, |bits, &(t, _)| bits | bit(t));
-            }
+        if let Some(b) = bar.as_ref() {
+            self.fit_titles(ui, b, body, tab, merged);
         }
         let slot = bar.as_ref().filter(|_| !merged).map(|b| {
             let right = b.right();
@@ -772,6 +878,27 @@ mod tests {
     }
 
     /// The literal non-ASCII characters of the workbench's own strings render.
+    /// A leaf too narrow for every title cuts the widest titles behind to
+    /// one cap, never below the minimum.
+    #[test]
+    fn titles_behind_are_cut_to_one_cap() {
+        assert_eq!(title_cap(&[50.0, 120.0, 80.0], 0.0, 28.0), None, "they fit");
+        let cap = title_cap(&[50.0, 120.0, 80.0], 30.0, 28.0).expect("a cap");
+        assert!((90.0..=91.0).contains(&cap), "the widest gives 30 px: {cap}");
+        let cap = title_cap(&[50.0, 120.0, 80.0], 80.0, 28.0).expect("a cap");
+        assert!((60.0..=61.0).contains(&cap), "the two widest give 80 px together: {cap}");
+        assert_eq!(title_cap(&[50.0, 60.0], 500.0, 28.0), Some(28.0), "never below the minimum");
+        let ctx = egui::Context::default();
+        crate::panels::testing::install(&ctx);
+        ctx.run_ui(RawInput::default(), |_| {}).textures_delta.clear();
+        let font = FontId::proportional(14.0);
+        assert_eq!(elide_title(&ctx, "Encoding", &font, 500.0), "Encoding");
+        let cut = elide_title(&ctx, "Labels & Variables", &font, 60.0);
+        assert!(cut.ends_with('…') && cut.len() < "Labels & Variables".len(), "{cut}");
+        let w = ctx.fonts_mut(|f| f.layout_no_wrap(cut.clone(), font.clone(), Color32::PLACEHOLDER).size().x);
+        assert!(w <= 60.0, "{cut}: {w}");
+    }
+
     #[test]
     fn workbench_glyphs_render() {
         let ctx = egui::Context::default();
