@@ -419,9 +419,7 @@ impl KeyboardPanel {
             if extras {
                 chip_with(ui, &labels.queued, ChipKind::Neutral, true)
                     .on_hover_text("Keys typed but not yet in the receiver: the device hands them over one at a time.");
-                clear = chip_with(ui, "Clear display", ChipKind::Link, !empty)
-                    .on_hover_text("Erase the display output")
-                    .clicked();
+                clear = link_chip(ui, "Clear display", !empty).on_hover_text("Erase the display output").clicked();
             }
         });
         if clear {
@@ -438,8 +436,9 @@ impl KeyboardPanel {
         let empty = devices.display_text().is_empty();
         let pending = devices.pending_keys();
         let (mut copy, mut clear) = (false, false);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0 * s;
+        // Wraps in a narrow column (Phosphor sets it all in Mono).
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0 * s, 4.0 * s);
             copy = chip_with(ui, "Copy", ChipKind::Outline, !empty)
                 .on_hover_text("Copy the display text to the clipboard")
                 .clicked();
@@ -449,9 +448,11 @@ impl KeyboardPanel {
             text::label_with_glyphs(ui, TypeRole::SmallButton, "|", p.disabled);
             let (weight, color) = if pending > 0 { (Weight::Bold, p.accent) } else { (Weight::Regular, p.muted) };
             let font = text::font_weighted(ui, TypeRole::SmallButton, weight);
-            ui.label(RichText::new(format!("Pending keys: {pending}")).font(font).color(color)).on_hover_text(
-                "Keys typed but not yet read by the program (including the one waiting in the receiver).",
-            );
+            ui.add(
+                egui::Label::new(RichText::new(format!("Pending keys: {pending}")).font(font).color(color))
+                    .wrap_mode(TextWrapMode::Extend),
+            )
+            .on_hover_text("Keys typed but not yet read by the program (including the one waiting in the receiver).");
         });
         if copy {
             ui.ctx().copy_text(cx.machine.mem.devices.display_text().to_owned());
@@ -466,10 +467,13 @@ impl KeyboardPanel {
     pub fn last_key_line(&self, devices: &Devices) -> Option<String> {
         let last = *self.recent.back()?;
         let mut line = format!("Last key: {}", key_description(last));
-        let queued = devices.queued_keys();
-        if !queued.is_empty() {
-            let skip = queued.len().saturating_sub(WAITING_SHOWN);
-            let labels: Vec<String> = queued[skip..].iter().map(|&b| key_label(b)).collect();
+        // The key in the receiver is still waiting too until the program reads it
+        // (the `Pending keys` count of the toolbar, board DockRunTopDevicesKeys).
+        let mut waiting: Vec<u8> = devices.receiver_ready().then(|| devices.receiver_data()).into_iter().collect();
+        waiting.extend_from_slice(devices.queued_keys());
+        if !waiting.is_empty() {
+            let skip = waiting.len().saturating_sub(WAITING_SHOWN);
+            let labels: Vec<String> = waiting[skip..].iter().map(|&b| key_label(b)).collect();
             let more = if skip > 0 { "… " } else { "" };
             line.push_str(&format!(" · “{more}{}” still waiting", labels.join(" ")));
         }
@@ -511,6 +515,29 @@ pub fn chip_labels(devices: &Devices, setting: Option<usize>) -> ChipLabels {
 
 /// The last `rows` display rows of `text` (at most about `max_chars`
 /// characters from the end), joined with newlines, control characters removed.
+/// The `Clear display` link chip: `accent`, regular weight and no border
+/// (RC §7.3, board DockRunTopDevices), the height of the other chips.
+fn link_chip(ui: &mut Ui, label: &str, enabled: bool) -> Response {
+    let p = palette(ui);
+    let s = metrics(ui).s;
+    let font = text::font_weighted(ui, TypeRole::Caption, Weight::Regular);
+    let format = TextFormat { font_id: font, color: Color32::PLACEHOLDER, ..Default::default() };
+    let laid = text::layout_glyphs(ui.ctx(), &[(label, format)], TextWrapping::no_max_width());
+    let size = laid.size() + 2.0 * vec2(7.0 * s, 2.0 * s) + vec2(4.0, 4.0);
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let color = if enabled { p.accent } else { p.disabled };
+    let pos = rect.center() - laid.size() / 2.0;
+    laid.paint(ui.painter(), pos, color);
+    if enabled && response.hovered() {
+        let y = pos.y + laid.size().y - 1.0;
+        ui.painter().hline(pos.x..=pos.x + laid.size().x, y, Stroke::new(1.0, color));
+    }
+    crate::wb::focus::ring(ui, &response);
+    if enabled { response.on_hover_cursor(CursorIcon::PointingHand) } else { response }
+}
+
 fn tail_rows(lines: &LineIndex, text: &str, rows: usize, max_chars: usize) -> String {
     let count = lines.row_count();
     let mut picked: Vec<String> = Vec::new();

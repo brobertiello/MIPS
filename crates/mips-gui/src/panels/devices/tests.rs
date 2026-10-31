@@ -350,11 +350,17 @@ fn typing_shows_the_keys_layout_until_esc() {
     ] {
         assert!(shown.contains(needle), "{needle:?} in {shown}");
     }
+    // `a` moves into the receiver: unread, it is still waiting with the queue.
+    h.machine.mem.devices.tick();
+    assert!(h.machine.mem.devices.receiver_ready());
+    let line = t.keyboard.last_key_line(&h.machine.mem.devices).expect("a key was typed");
+    assert!(line.ends_with(" · “a b ↵” still waiting"), "{line}");
     // Esc hands the keyboard back: the normal layout returns.
     h.frame(vec![key(egui::Key::Escape)], t.draw());
     h.frames(1, t.draw());
     assert_eq!(t.devices.mode(), Mode::Normal);
-    assert_eq!(h.machine.mem.devices.queued_keys(), b"ab\n", "Esc is not sent to the program");
+    assert_eq!(h.machine.mem.devices.queued_keys(), b"b\n", "Esc is not sent to the program");
+    assert_eq!(h.machine.mem.devices.receiver_data(), b'a');
 }
 
 #[test]

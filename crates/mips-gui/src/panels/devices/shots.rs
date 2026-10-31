@@ -325,6 +325,8 @@ main:   li   $t0, 0x10010000
                     app.machine.mem.devices.tick();
                     app.machine.mem.devices.read(RECEIVER_DATA);
                 }
+                // `5` moves into the receiver: RX ready, `5 ↵` still waiting.
+                app.machine.mem.devices.tick();
             });
             shot.frames(3);
             shot.app(|app| assert_eq!(app.panels.devices.mode(), Mode::Keys));
