@@ -126,7 +126,10 @@ pub struct Topic {
     pub title: &'static str,
     /// Body in lightweight markdown: `# `/`## ` headings, blank-line separated
     /// paragraphs, `- ` bullet lists, ``` fenced code blocks, `inline code`,
-    /// and **bold**. No tables, links or images.
+    /// **bold**, and pipe tables. A table is a header row, a `| --- |`
+    /// separator row and one or more body rows, every row starting and ending
+    /// with `|` and having the same number of cells; cells may hold `inline
+    /// code` and **bold**. No links or images.
     pub body: &'static str,
 }
 
