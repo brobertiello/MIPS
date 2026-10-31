@@ -2880,6 +2880,20 @@ here with the final state.
 | R61 | **POLISH-WRITE**, besides R50: the caret-line tint stays visible while focus is in the find or go-to field; painted ↓/↑ in the Memory layout as on the board; the Mono location-link underline sits at the board's offset; the Labels footer's trailing ◆ must not wrap onto its own line. |
 | R62 | **SWEEP**: `search::find_all` (tests only) and `search::replace_all` (unused) are removed or made `#[cfg(test)]`; the `messages.rs` test-only pub helpers (`KindTone`, `RowFill`, `tone_color`, `kind_tone`, `one_line`, `LIVE`) become `pub(crate)` or private. |
 
+### 9.7 Orchestrator rulings after wave 7
+
+| # | Ruling |
+|---|---|
+| R63 | **Devices ▲ badge** (R-DEVICES): shown for an overlap only when the program also addresses the display (`layout_map::draws_on_bitmap`), the same rule as the Memory layout's bitmap conflict; the tab body still warns on any overlap. Confirmed. |
+| R64 | **Variables note** (B-VARS): the counted form "{total} labels · showing {n}" appears only while a filter is typed (RB §8.1); the edge board's note with an empty filter is not followed. |
+| R65 | **Console actions** (B-CONSOLE): Load input… is disabled with no program or after a halt; Copy, Save… and Clear are disabled with no output (tooltips say why). The trimmed strip keeps the D39 wording. **POLISH-SHELL** makes the Step Out glyph the same everywhere (menu, header, console). |
+| R66 | **POLISH-KIT**, besides R49/R60: `ChipKind::Link` uses weight 400; `wb::input::text_field_h` uses 10 px padding plus a 2 px border (WN §5.2). **POLISH-RUN** then replaces the hand-painted link chip in `keyboard.rs` with the kit chip. |
+| R67 | **POLISH-RUN**, besides R51/R54: removes the large empty band between the datapath and the memory-map strip in the Machine tab at 1440; may revisit the Pipeline pager (board's "◀ cycles a–b ▶" text if it fits), the Inspector "machine code" link wrap at 560 px and the Phosphor Inspector nav wrap; at 1024 px the Variables name/type columns shrink before the value column reaches its minimum. |
+| R68 | **SWEEP**: fold the old `shots_workbench_base_*` in `workbench/viewer.rs` into `workbench/shots.rs`; replace `pipeline/compact.rs` `paint_label`'s `too_many_arguments` allow with a small struct. |
+| R69 | The blurred bitmap display in shots is kittest's `predictable_texture_filtering`; the app uses `TextureOptions::NEAREST`. Known artifact, no change. |
+| R70 | **INTEGRATION**: fill `LoadedState::last_reassemble_reason` from `apply_settings_changes`; the Run stage focuses Pipeline on `Action::ShowInPipeline`; check the Settings Restore-defaults Undo toast against the modal layer (R43). The final real-app check covers WORKBENCH's list: drag a gap and restart, Reset layout at 1280, narrow to 1024 while a read waits, close a popped-out window. |
+| R71 | **DOCS / owners**: R17 leftovers — `run_controls.rs` `BACK_HISTORY_OFF_NOTE` ("about 0.7 KB") is fixed by POLISH-SHELL; `wb/gallery.rs`'s board string by POLISH-KIT. |
+
 ---
 
 ## 10. Review resolution (PLAN-critique.md → revision 2)
