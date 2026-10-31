@@ -89,8 +89,17 @@ fn reference_shot(theme: ThemeChoice, line: u32, query: &str) -> Shot {
     shot
 }
 
-/// Save the window and the dock.
+/// Close every toast before a capture (R45: full-app shots show no toasts).
+fn dismiss_toasts(app: &mut MipsApp) {
+    let ids: Vec<u64> = app.shell.notifier.toasts().iter().map(|n| n.id).collect();
+    for id in ids {
+        app.shell.notifier.dismiss(id);
+    }
+}
+
+/// Save the window and the dock (without toasts).
 fn save(shot: &mut Shot, name: &str) {
+    shot.app(dismiss_toasts).frames(2);
     let dir = out_dir("w_help");
     shot.save(dir.join(format!("{name}.png")));
     let image = shot.image();
@@ -153,5 +162,6 @@ fn shots_w_help_dock_1024() {
         app.panels.reference.query = "l".into();
     });
     shot.frames(4);
+    shot.app(dismiss_toasts).frames(2);
     shot.save(out_dir("w_help").join("dock_1024_light.png"));
 }

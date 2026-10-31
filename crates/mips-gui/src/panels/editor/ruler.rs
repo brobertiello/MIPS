@@ -158,7 +158,8 @@ impl Bar {
     /// moves it, a press or drag elsewhere on the track jumps there, and a
     /// click on a tick (ruler only) goes to its line.
     pub fn interact(&self, ui: &Ui, grab: &mut Grab, ticks: &[Tick], lines: usize, s: f32) -> Option<BarEvent> {
-        let response = ui.interact(self.rect, self.id, Sense::click_and_drag());
+        // A pointer-only control: not a Tab stop (the code area scrolls by keyboard).
+        let response = ui.interact(self.rect, self.id, Sense::CLICK | Sense::DRAG);
         let pointer = response.interact_pointer_pos().or_else(|| response.hover_pos());
         if response.hovered() || response.dragged() {
             ui.ctx().set_cursor_icon(CursorIcon::Default);

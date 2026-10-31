@@ -295,7 +295,19 @@ fn results_for_a_query_put_names_first() {
     let index = dock.index();
     let first: Vec<&str> = list.entries.iter().take(6).map(|&i| index.entries[i].title.as_str()).collect();
     assert!(first.iter().all(|t| t.starts_with('l')), "{first:?}");
-    assert!(first.contains(&"lw") && first.contains(&"lb"), "{first:?}");
+    // R50: equal-score prefix matches read alphabetically (lb, lbu, … lh, … lui, lw).
+    assert_eq!(first[..2], ["lb", "lbu"], "{first:?}");
+    let instructions: Vec<&str> = list
+        .entries
+        .iter()
+        .filter(|&&i| index.entries[i].group == Group::Instructions)
+        .map(|&i| index.entries[i].title.as_str())
+        .take_while(|t| t.starts_with('l'))
+        .collect();
+    let mut sorted = instructions.clone();
+    sorted.sort_unstable();
+    assert_eq!(instructions, sorted, "alphabetical");
+    assert!(instructions.contains(&"lw") && instructions.contains(&"lui"), "{instructions:?}");
     let kinds: Vec<String> = list.entries.iter().map(|&i| entry_kind(&index.entries[i])).collect();
     assert!(kinds.contains(&"I-type".to_string()) && kinds.contains(&"pseudo".to_string()));
     // A chip narrows the results.

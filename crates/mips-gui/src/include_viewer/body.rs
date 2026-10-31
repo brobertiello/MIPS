@@ -373,6 +373,8 @@ pub fn include_body(ui: &mut Ui, cx: IncludeBodyCtx<'_>) -> Vec<ViewerEvent> {
             } else if let Some(fill) = look.fill(&p) {
                 painter.rect_filled(row, 0.0, fill);
             }
+            crate::wb::focus::ring(ui, &row_resp);
+            crate::wb::focus::ring(ui, &gutter_resp);
             // Code.
             let matches: Vec<Range<usize>> =
                 cx.highlights.iter().filter(|(l, _)| *l == line_no).map(|(_, r)| r.clone()).collect();

@@ -112,7 +112,7 @@ pub fn paint_laid(ui: &mut Ui, laid: &GlyphText) -> egui::Response {
 /// comments in its `muted`, plain text in `screen_fg` (WA §8, WN §11).
 pub fn screen_palette(p: &Palette) -> Palette {
     let mut screen = if p.id == crate::theme::ThemeId::Light { DARK } else { *p };
-    screen.syn_comment = screen.muted;
+    screen.syn.com = screen.muted;
     screen
 }
 

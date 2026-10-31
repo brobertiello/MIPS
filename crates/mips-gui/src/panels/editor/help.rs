@@ -88,29 +88,14 @@ impl HelpTarget {
     }
 }
 
-/// One line of a help tooltip.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HelpLine {
-    /// Ordinary prose.
-    Text(String),
-    /// Assembly code / syntax (shown monospace).
-    Code(String),
-    /// De-emphasised hint.
-    Hint(String),
-}
-
-/// The content of a hover tooltip.
-///
-/// `lines` is the flat list the editor's old tooltip draws; the other fields
-/// are the typed sections of the hover card (WA §3.3.7, [`super::hover::card`]),
-/// built from the same sources.
+/// The content of a hover card: its typed sections (WA §3.3.7,
+/// [`super::hover::card`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Help {
     /// The name, e.g. `add` or `$t0`.
     pub title: String,
     /// One-line summary shown next to the title.
     pub summary: String,
-    pub lines: Vec<HelpLine>,
     /// Syntax lines (an instruction's operand template, a pseudo-instruction's
     /// forms, a directive's syntax), shown in one box.
     pub syntax: Vec<String>,
@@ -289,44 +274,25 @@ fn fpr_doc_covers(name: &str, n: usize) -> bool {
     }
 }
 
-fn push_text(lines: &mut Vec<HelpLine>, s: &str) {
-    if !s.trim().is_empty() {
-        lines.push(HelpLine::Text(s.trim().to_string()));
-    }
-}
-
-fn push_code(lines: &mut Vec<HelpLine>, s: &str) {
-    for l in s.lines().filter(|l| !l.trim().is_empty()) {
-        lines.push(HelpLine::Code(l.to_string()));
-    }
-}
-
 /// Build the tooltip content for a target.
 pub fn help_for(target: &HelpTarget) -> Help {
-    let mut lines = Vec::new();
     let mut help = Help::default();
     let (title, summary) = match target {
         HelpTarget::Instruction(op) => {
             let doc = docs::instr_doc(*op);
             let documented = doc.op == *op && !doc.summary.is_empty();
             let kind = format!("{} · {}", op.category().label(), op.info().format.label());
-            lines.push(HelpLine::Code(syntax_template(*op)));
-            lines.push(HelpLine::Hint(kind.clone()));
             help.syntax.push(syntax_template(*op));
             help.kind = Some(kind);
             if documented {
-                push_text(&mut lines, doc.description);
                 if !doc.operation.is_empty() {
-                    lines.push(HelpLine::Code(doc.operation.to_string()));
                     help.operation = Some(doc.operation.to_string());
                 }
-                push_text(&mut lines, doc.notes);
                 help.description = non_empty(doc.description);
                 help.notes.extend(non_empty(doc.notes));
             }
             if is_pseudo(op.mnemonic()) {
                 let hint = format!("Other operand forms of `{}` are pseudo-instructions.", op.mnemonic());
-                lines.push(HelpLine::Hint(hint.clone()));
                 help.hints.push(hint);
             }
             let summary = if documented { doc.summary.to_string() } else { "Real MIPS instruction".to_string() };
@@ -336,22 +302,16 @@ pub fn help_for(target: &HelpTarget) -> Help {
             let forms: Vec<&docs::PseudoDoc> =
                 docs::pseudo_docs().iter().filter(|d| d.mnemonic.eq_ignore_ascii_case(m)).collect();
             for form in forms.iter().take(3) {
-                lines.push(HelpLine::Code(form.syntax.to_string()));
                 help.syntax.push(form.syntax.to_string());
                 let expansion: Vec<&str> = form.expansion.lines().filter(|l| !l.trim().is_empty()).collect();
                 if !expansion.is_empty() {
-                    lines.push(HelpLine::Hint(format!("  expands to: {}", expansion.join("; "))));
                     help.hints.push(format!("{} expands to: {}", form.syntax.trim(), expansion.join("; ")));
                 }
             }
             if forms.len() > 3 {
                 let more = format!("…and {} more forms (see the Reference).", forms.len() - 3);
-                lines.push(HelpLine::Hint(more.clone()));
                 help.hints.push(more);
             }
-            let about = "A pseudo-instruction: the assembler replaces it with one or more real instructions \
-                         (using $at as a scratch register). The Text Segment shows the result.";
-            lines.push(HelpLine::Text(about.to_string()));
             help.kind = Some("Pseudo-instruction".to_string());
             help.description = Some(
                 "The assembler replaces it with one or more real instructions (using $at as a scratch \
@@ -365,20 +325,13 @@ pub fn help_for(target: &HelpTarget) -> Help {
             let doc = docs::directive_doc(d);
             if let Some(doc) = doc {
                 if !doc.syntax.is_empty() {
-                    lines.push(HelpLine::Code(doc.syntax.to_string()));
                     help.syntax.push(doc.syntax.to_string());
                 }
-                push_text(&mut lines, doc.description);
                 help.description = non_empty(doc.description);
-                if !doc.example.is_empty() {
-                    lines.push(HelpLine::Hint("Example:".to_string()));
-                    push_code(&mut lines, doc.example);
-                }
             }
             help.kind = Some("Directive · no machine code".to_string());
             if IGNORED_DIRECTIVES.contains(&d.as_str()) {
                 let hint = "Accepted for compatibility and ignored (with a warning).";
-                lines.push(HelpLine::Hint(hint.to_string()));
                 help.hints.push(hint.to_string());
             }
             let summary = doc.map(|x| x.summary.to_string()).filter(|s| !s.is_empty());
@@ -388,7 +341,6 @@ pub fn help_for(target: &HelpTarget) -> Help {
             let name = format!("${}", registers::gpr_name(*n));
             let doc = docs::gpr_docs().iter().find(|d| d.name.starts_with('$') && d.number as usize == *n);
             if let Some(doc) = doc {
-                push_text(&mut lines, doc.usage);
                 help.description = non_empty(doc.usage);
                 // No verdict for registers outside the convention ($zero, $k0, $k1).
                 let verdict = match doc.convention() {
@@ -397,24 +349,20 @@ pub fn help_for(target: &HelpTarget) -> Help {
                     None => None,
                 };
                 if let Some(v) = verdict {
-                    lines.push(HelpLine::Hint(v.into()));
                     help.hints.push(v.into());
                 }
             }
             let also = format!("Also written ${n}.");
-            lines.push(HelpLine::Hint(also.clone()));
             help.hints.push(also);
             (name, format!("General-purpose register {n}"))
         }
         HelpTarget::Fpr(n) => {
             let doc = docs::fpr_docs().iter().find(|d| fpr_doc_covers(d.name, *n));
             if let Some(doc) = doc {
-                push_text(&mut lines, doc.usage);
                 help.description = non_empty(doc.usage);
             }
             let even = n & !1;
             let pair = format!("A double uses the pair $f{even}/$f{} (low word in $f{even}).", even + 1);
-            lines.push(HelpLine::Hint(pair.clone()));
             help.hints.push(pair);
             (format!("$f{n}"), format!("Floating-point register {n} (coprocessor 1)"))
         }
@@ -422,48 +370,35 @@ pub fn help_for(target: &HelpTarget) -> Help {
             let reg = registers::cp0_name(*n);
             let doc = docs::cp0_docs().iter().find(|d| d.number as usize == *n);
             if let Some(doc) = doc {
-                push_text(&mut lines, doc.usage);
                 help.description = non_empty(doc.usage);
             }
             if reg.is_empty() {
                 let hint = "The simulator does not model this register (it reads as 0).";
-                lines.push(HelpLine::Hint(hint.to_string()));
                 help.hints.push(hint.to_string());
             }
             let what = if reg.is_empty() { String::new() } else { format!(" ({reg})") };
             (format!("${n}"), format!("Coprocessor 0 register {n}{what}"))
         }
         HelpTarget::Label { name, line } => {
-            lines.push(HelpLine::Text(format!("Defined on line {line}.")));
-            lines.push(HelpLine::Hint("Ctrl+click to go to its definition.".to_string()));
             help.description = Some(format!("Defined on line {}.", group_thousands(u64::from(*line))));
             (name.clone(), "Label".to_string())
         }
         HelpTarget::Macro { name, line } => {
-            lines.push(HelpLine::Text(format!("Defined with .macro on line {line}.")));
-            lines.push(HelpLine::Hint("Ctrl+click to go to its definition.".to_string()));
             help.description = Some(format!("Defined with .macro on line {}.", group_thousands(u64::from(*line))));
             (name.clone(), "Macro".to_string())
         }
         HelpTarget::Eqv { name, line, value } => {
-            lines.push(HelpLine::Code(format!(".eqv {name} {value}")));
             let text = format!("Every later use of {name} is replaced by `{value}` (defined on line {line}).");
-            lines.push(HelpLine::Text(text.clone()));
-            lines.push(HelpLine::Hint("Ctrl+click to go to its definition.".to_string()));
             help.syntax.push(format!(".eqv {name} {value}"));
             help.description = Some(text);
             (name.clone(), "Constant (.eqv)".to_string())
         }
         HelpTarget::MacroParam(p) => {
             let text = format!("Inside the macro body, {p} is replaced by the argument given when the macro is used.");
-            lines.push(HelpLine::Text(text.clone()));
             help.description = Some(text);
             (p.clone(), "Macro parameter".to_string())
         }
     };
-    if target.reference().is_some() {
-        lines.push(HelpLine::Hint("Right-click and choose \"Look up in Reference\" for the full page.".to_string()));
-    }
     help.footer = match target {
         HelpTarget::Label { line, .. } | HelpTarget::Macro { line, .. } | HelpTarget::Eqv { line, .. } => {
             Some(HelpFooter::JumpTo(*line))
@@ -471,7 +406,7 @@ pub fn help_for(target: &HelpTarget) -> Help {
         HelpTarget::MacroParam(_) => None,
         _ => Some(HelpFooter::Reference(title.clone())),
     };
-    Help { title, summary, lines, ..help }
+    Help { title, summary, ..help }
 }
 
 /// [`help_for`] for a token of the source line `line`: an instruction's
@@ -818,20 +753,15 @@ mod tests {
         for t in &targets {
             let h = help_for(t);
             assert!(!h.title.is_empty() && !h.summary.is_empty(), "{t:?}");
-            assert!(!h.lines.is_empty(), "{t:?}");
+            assert!(h.description.is_some() || !h.syntax.is_empty() || !h.hints.is_empty(), "{t:?}");
         }
         let mul = help_for(&HelpTarget::Instruction(Op::Mul));
         assert_eq!(mul.title, "mul");
-        assert_eq!(mul.lines[0], HelpLine::Code("mul $rd, $rs, $rt".into()));
-        assert!(mul.lines.iter().any(|l| matches!(l, HelpLine::Hint(h) if h.contains("pseudo"))));
+        assert_eq!(mul.syntax[0], "mul $rd, $rs, $rt");
+        assert!(mul.hints.iter().any(|h| h.contains("pseudo")));
         assert_eq!(help_for(&HelpTarget::Gpr(29)).title, "$sp");
         // A verdict on preservation only for registers inside the calling convention.
-        let verdict = |n: usize| {
-            help_for(&HelpTarget::Gpr(n))
-                .lines
-                .iter()
-                .any(|l| matches!(l, HelpLine::Hint(h) if h.contains("reserved across")))
-        };
+        let verdict = |n: usize| help_for(&HelpTarget::Gpr(n)).hints.iter().any(|h| h.contains("reserved across"));
         assert!(verdict(16) && verdict(8));
         assert!(!verdict(0) && !verdict(26) && !verdict(27), "$zero, $k0 and $k1 have no convention");
         assert_eq!(help_for(&HelpTarget::Cp0(12)).summary, "Coprocessor 0 register 12 (Status)");

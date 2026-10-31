@@ -53,8 +53,15 @@ fn write_shot(theme: ThemeChoice, text: &str, path: Option<PathBuf>, tab: Tab, c
 /// The dock's rect in the 1440 × 900 Write stage (the board crop, 480 × 778).
 const DOCK: (u32, u32, u32, u32) = (940, 72, 480, 778);
 
-/// Save the window and the dock.
+/// Save the window and the dock, without toasts (R45).
 fn save(shot: &mut Shot, name: &str) {
+    shot.app(|app| {
+        let ids: Vec<u64> = app.shell.notifier.toasts().iter().map(|n| n.id).collect();
+        for id in ids {
+            app.shell.notifier.dismiss(id);
+        }
+    })
+    .frames(2);
     let dir = out_dir("w_dock");
     shot.save(dir.join(format!("{name}.png")));
     let image = shot.image();

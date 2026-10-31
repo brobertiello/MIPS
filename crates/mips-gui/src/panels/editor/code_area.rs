@@ -27,7 +27,7 @@ use super::ruler::{self, BarEvent, ScrollMap, Tick};
 use super::start::{self, StartAction};
 use super::{
     Action, Bar, ContextInfo, DiagMark, EditorPanel, LOCKED_HINT, Markers, PanelCtx, PendingScroll, Selection,
-    editor_selection, edits, from_range, gutter_id, help, hover, ops, text_id, to_range,
+    editor_selection, edits, find_id, from_range, goto_id, gutter_id, help, hover, ops, replace_id, text_id, to_range,
 };
 use crate::build_report::QuickFix;
 use crate::document::Document;
@@ -142,6 +142,8 @@ struct FrameData {
     p: Palette,
     editable: bool,
     find_active: bool,
+    /// The caret line is tinted (the editor or its find / go-to field has the focus).
+    caret_tint: bool,
     blank: bool,
     now: f64,
     typed: bool,
@@ -236,9 +238,13 @@ impl EditorPanel {
 
         let markers = self.collect_markers(cx);
         self.follow_pc_line(&markers, cx);
-        let focused = ctx.memory(|m| m.has_focus(text_id()));
+        // The caret line keeps its tint while the find or go-to field has the
+        // focus (R61): the line the search starts from stays visible.
+        let bar_focused = self.bar != Bar::Hidden
+            && ctx.memory(|m| m.focused()).is_some_and(|id| [find_id(), replace_id(), goto_id()].contains(&id));
+        let caret_tint = bar_focused || ctx.memory(|m| m.has_focus(text_id()));
         let caret_line =
-            editor_selection(&ctx).filter(|_| focused).map(|sel| ops::line_col(&cx.doc.text, sel.cursor).0);
+            editor_selection(&ctx).filter(|_| caret_tint).map(|sel| ops::line_col(&cx.doc.text, sel.cursor).0);
         let find_active = matches!(self.bar, Bar::Find { .. }) && !self.find.query.is_empty();
         let tinted = self.tinted_lines(&markers, caret_line, find_active);
         // The same (cached) galley the TextEdit's layouter returns; needed up front for the sizes.
@@ -344,6 +350,7 @@ impl EditorPanel {
             p,
             editable,
             find_active,
+            caret_tint,
             blank,
             now,
             typed,
@@ -419,11 +426,15 @@ impl EditorPanel {
         let gpos = output.galley_pos;
         let rows = &galley.rows;
         let has_focus = output.response.has_focus();
-        let caret_lc = output.cursor_range.map(|r| galley.layout_from_cursor(r.primary));
+        // Without the focus the TextEdit reports no cursor; while the find or
+        // go-to field has it, the stored caret still marks its line (R61).
+        let stored = || TextEditState::load(&ctx, text_id()).and_then(|s| s.cursor.char_range()).map(|r| r.primary);
+        let cursor = output.cursor_range.map(|r| r.primary).or_else(|| stored().filter(|_| f.caret_tint));
+        let caret_lc = cursor.map(|c| galley.layout_from_cursor(c));
         if let Some(lc) = caret_lc {
             self.cursor = Some((lc.row + 1, lc.column.0 + 1));
         }
-        let caret_row = caret_lc.map(|lc| lc.row).filter(|_| has_focus);
+        let caret_row = caret_lc.map(|lc| lc.row).filter(|_| has_focus || f.caret_tint);
         let first = rows.partition_point(|r| gpos.y + r.max_y() < clip.top());
         let last = rows.partition_point(|r| gpos.y + r.min_y() <= clip.bottom()).max(first);
         let visible = first..last;

@@ -411,6 +411,7 @@ fn card_ui(ui: &mut Ui, card: &Card, fixable: bool, index: usize, events: &mut V
     let place_response = ui.interact(place_rect, response.id.with(("place", index)), Sense::click());
     place.paint(&painter, place_rect.min, p.accent);
     painter.hline(place_rect.x_range(), place_rect.bottom() - 1.0, Stroke::new(1.0, p.accent));
+    focus::ring(ui, &place_response);
     if place_response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Show this line in Write").clicked() {
         events.push(FailureEvent::GoTo(card.loc));
     }
@@ -519,6 +520,7 @@ fn link(ui: &mut Ui, label: &str) -> Response {
             ui.painter().hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0, p.accent));
         }
     }
+    focus::ring(ui, &response);
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 

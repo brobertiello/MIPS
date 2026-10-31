@@ -25,8 +25,8 @@ use crate::wb::text::{self, GlyphText, Weight};
 use crate::wb::{self, Icon, Tone, TypeRole, focus, icons, metrics};
 use eframe::egui::text::{TextFormat, TextWrapping};
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, CursorIcon, Layout, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder,
-    WidgetInfo, WidgetType, pos2, vec2,
+    self, Align, Color32, CornerRadius, CursorIcon, Layout, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui,
+    UiBuilder, WidgetInfo, WidgetType, pos2, vec2,
 };
 use mips_core::{Severity, SourceLoc};
 use std::time::SystemTime;
@@ -770,8 +770,13 @@ fn message_card(ui: &mut Ui, m: &Message, index: usize, p: &Palette) -> Option<S
         line_height,
         ..text::format_with(text::font_weighted(ui, TypeRole::Body, Weight::Bold), TypeRole::Body, color)
     };
-    let link =
-        TextFormat { line_height, underline: Stroke::new(1.0, p.accent), ..text::format(ui, TypeRole::Mono, p.accent) };
+    // The link's underline is drawn by hand just under its baseline (R61):
+    // egui's underline sits at the bottom of the Body-high row, too low.
+    let link = TextFormat { line_height, ..text::format(ui, TypeRole::Mono, p.accent) };
+    let link_chars = {
+        let start = m.kind.label().chars().count() + 1;
+        start..start + m.place.chars().count()
+    };
     let lead = format!("{} ", m.kind.label());
     let rest = format!(" {}", m.text);
     let mut runs: Vec<(&str, TextFormat)> = vec![(&lead, kind)];
@@ -807,6 +812,9 @@ fn message_card(ui: &mut Ui, m: &Message, index: usize, p: &Palette) -> Option<S
         painter.rect_filled(bar_rect, CornerRadius { nw: r, sw: r, ne: 0, se: 0 }, color);
         let origin = pos2(rect.left() + bar + pad.x, rect.top() + pad.y);
         laid.paint(painter, origin, p.ink);
+        if !m.place.is_empty() {
+            underline_chars(painter, &laid, origin, link_chars, LINK_UNDERLINE_GAP * s, Stroke::new(1.0, p.accent));
+        }
         if let Some(count) = &count {
             let row_top = origin.y + laid.size().y - text::row_height(ui, TypeRole::Body) + extra;
             let row_h = text::row_height(ui, TypeRole::Body);
@@ -826,6 +834,48 @@ fn message_card(ui: &mut Ui, m: &Message, index: usize, p: &Palette) -> Option<S
     None
 }
 
+/// How far below the baseline a location link's underline sits (board px).
+pub const LINK_UNDERLINE_GAP: f32 = 2.0;
+
+/// The spans `(left, right, baseline)` on screen of the chars `chars` of
+/// `laid` painted at `origin`, one per row they are on.
+pub fn char_spans(laid: &GlyphText, origin: Pos2, chars: std::ops::Range<usize>) -> Vec<(f32, f32, f32)> {
+    let mut spans = Vec::new();
+    let mut index = 0usize;
+    for placed in &laid.galley.rows {
+        let mut span: Option<(f32, f32, f32)> = None;
+        for glyph in &placed.row.glyphs {
+            if chars.contains(&index) {
+                let left = origin.x + placed.pos.x + glyph.pos.x;
+                let right = left + glyph.advance_width;
+                let baseline = origin.y + placed.pos.y + glyph.pos.y;
+                span = Some(span.map_or((left, right, baseline), |(l, _, b)| (l, right, b)));
+            }
+            index += 1;
+        }
+        if placed.ends_with_newline {
+            index += 1;
+        }
+        spans.extend(span);
+    }
+    spans
+}
+
+/// A 1 px line `gap` below the baseline of the glyphs `chars`.
+fn underline_chars(
+    painter: &eframe::egui::Painter,
+    laid: &GlyphText,
+    origin: Pos2,
+    chars: std::ops::Range<usize>,
+    gap: f32,
+    stroke: Stroke,
+) {
+    for (left, right, baseline) in char_spans(laid, origin, chars) {
+        let y = (baseline + gap).round() + 0.5;
+        painter.hline(left..=right, y, stroke);
+    }
+}
+
 /// The CTA row's height: one 13 px line and 9 px padding above and below.
 fn cta_height(ui: &Ui) -> f32 {
     let font = text::font_weighted(ui, TypeRole::Body13, Weight::SemiBold);
@@ -833,12 +883,12 @@ fn cta_height(ui: &Ui) -> f32 {
 }
 
 /// One line of 13 px text in `weight`, without the role's line height.
-fn button_text(ui: &Ui, label: &str, weight: Weight) -> GlyphText {
+fn button_text(ui: &Ui, label: &str, weight: Weight, wrap: TextWrapping) -> GlyphText {
     let format = TextFormat {
         line_height: None,
         ..text::format_with(text::font_weighted(ui, TypeRole::Body13, weight), TypeRole::Body13, Color32::PLACEHOLDER)
     };
-    text::layout_glyphs(ui.ctx(), &[(label, format)], TextWrapping::no_max_width())
+    text::layout_glyphs(ui.ctx(), &[(label, format)], wrap)
 }
 
 /// The primary CTA, `width` wide: `accent` fill (Run) or `error` fill (Go to first error).
@@ -848,10 +898,15 @@ fn cta_button(ui: &mut Ui, cta: &Cta, width: f32) -> Response {
         Cta::Run { label, .. } => (label.as_str(), true, p.accent, p.on_accent),
         Cta::GoToError(loc) => (GO_TO_FIRST, loc.is_some(), p.error, p.on_error),
     };
-    let laid = button_text(ui, label, Weight::SemiBold);
+    // A label wider than the room (large text in a narrow dock) is cut with
+    // "…" and shown in full on hover, never drawn past the dock's edge.
+    let room = (width - 16.0 * metrics(ui).s).max(1.0);
+    let laid = button_text(ui, label, Weight::SemiBold, TextWrapping::truncate_at_width(room));
+    let cut = laid.galley.elided;
     let height = cta_height(ui);
-    let (rect, response) = allocate(ui, vec2(width.max(laid.size().x), height), enabled, Sense::click());
+    let (rect, response) = allocate(ui, vec2(width, height), enabled, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+    let response = if cut { response.on_hover_text(label) } else { response };
     if ui.is_rect_visible(rect) {
         let (bg, fg, border) = if enabled {
             let bg = if response.hovered() { fill.lerp_to_gamma(fg, wb::button::HOVER_TINT) } else { fill };
@@ -870,7 +925,7 @@ fn cta_button(ui: &mut Ui, cta: &Cta, width: f32) -> Response {
 fn export_button(ui: &mut Ui, enabled: bool) -> Response {
     let p = palette(ui);
     let s = metrics(ui).s;
-    let laid = button_text(ui, EXPORT, Weight::Regular);
+    let laid = button_text(ui, EXPORT, Weight::Regular, TextWrapping::no_max_width());
     let size = vec2(laid.size().x + 24.0 * s, cta_height(ui));
     let (rect, response) = allocate(ui, size, enabled, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, EXPORT));

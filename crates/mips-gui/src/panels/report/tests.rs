@@ -499,6 +499,66 @@ fn fits_a_380_px_dock() {
     }
 }
 
+/// R61: a message card's location link is underlined 2 px under its
+/// baseline (the board's offset), across the link only, not at the bottom
+/// of the Body-high row.
+#[test]
+fn the_location_link_underline_sits_under_its_baseline() {
+    let ctx = themed(ThemeChoice::Light);
+    let (_, mut tcx) = states().swap_remove(1);
+    let mut panel = ReportPanel::new();
+    frame(&ctx, &mut tcx, (500.0, 778.0), Vec::new(), |ui, cx| panel.ui(ui, cx));
+    let out = frame(&ctx, &mut tcx, (500.0, 778.0), Vec::new(), |ui, cx| panel.ui(ui, cx));
+    let p = palette_ctx(&ctx);
+    let card = out
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            Shape::Text(t) if t.galley.text().starts_with("Warning line ") => Some(t.clone()),
+            _ => None,
+        })
+        .expect("a warning card with a location link");
+    let row = &card.galley.rows[0];
+    // The link: "line N" after "Warning ".
+    let place_len = card.galley.text()["Warning ".len()..].split(' ').take(2).collect::<Vec<_>>().join(" ").len();
+    let link_glyphs: Vec<_> = row.row.glyphs.iter().skip("Warning ".len()).take(place_len).collect();
+    let left = card.pos.x + row.pos.x + link_glyphs[0].pos.x;
+    let baseline = card.pos.y + row.pos.y + link_glyphs[0].pos.y;
+    let lines: Vec<(f32, f32, f32)> = out
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            Shape::LineSegment { points, stroke } if stroke.color == p.accent && points[0].y == points[1].y => {
+                Some((points[0].x.min(points[1].x), points[0].x.max(points[1].x), points[0].y))
+            }
+            _ => None,
+        })
+        .collect();
+    let under = lines.iter().find(|(l, _, _)| (l - left).abs() < 1.5).unwrap_or_else(|| panic!("{lines:?} at {left}"));
+    let gap = under.2 - baseline;
+    assert!((1.0..=3.5).contains(&gap), "the underline sits {gap} px under the baseline");
+    let link_w: f32 = link_glyphs.iter().map(|g| g.advance_width).sum();
+    assert!(under.1 - under.0 <= link_w + 2.0, "only under the link: {under:?}");
+}
+
+/// At 24 pt in a 500 px dock the CTA's label is cut with "…" inside its
+/// button, never painted past the dock's left edge.
+#[test]
+fn the_cta_stays_inside_the_dock_with_large_text() {
+    let ctx = Context::default();
+    testing::install(&ctx);
+    appearance::apply(&ctx, StyleKey { theme: ThemeChoice::Light, body: 24.0, mono: 24.0 });
+    for (name, mut tcx) in states() {
+        let mut panel = ReportPanel::new();
+        frame(&ctx, &mut tcx, (500.0, 778.0), Vec::new(), |ui, cx| panel.ui(ui, cx));
+        let out = frame(&ctx, &mut tcx, (500.0, 778.0), Vec::new(), |ui, cx| panel.ui(ui, cx));
+        fits(&out, 500.0, name);
+        for (text, rect, _) in texts(&out) {
+            assert!(rect.left() >= -0.5, "{name}: {text:?} starts at {}", rect.left());
+        }
+    }
+}
+
 #[test]
 fn clicks_go_to_lines_run_and_export() {
     let ctx = themed(ThemeChoice::Light);

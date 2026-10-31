@@ -180,15 +180,15 @@ pub fn tokenize(line: &str) -> Vec<Token> {
 /// The palette colour for a token kind (`text` for plain text).
 pub fn token_color(kind: TokenKind, pal: &Palette, text: Color32) -> Color32 {
     match kind {
-        TokenKind::Instruction => pal.syn_instruction,
-        TokenKind::Pseudo => pal.syn_pseudo,
-        TokenKind::Directive => pal.syn_directive,
-        TokenKind::Register => pal.syn_register,
-        TokenKind::Number => pal.syn_number,
-        TokenKind::Str | TokenKind::Char => pal.syn_string,
-        TokenKind::Comment => pal.syn_comment,
-        TokenKind::Label => pal.syn_label,
-        TokenKind::MacroParam => pal.syn_macro,
+        TokenKind::Instruction => pal.syn.ins,
+        TokenKind::Pseudo => pal.syn.pseudo,
+        TokenKind::Directive => pal.syn.dir,
+        TokenKind::Register => pal.syn.reg,
+        TokenKind::Number => pal.syn.num,
+        TokenKind::Str | TokenKind::Char => pal.syn.string,
+        TokenKind::Comment => pal.syn.com,
+        TokenKind::Label => pal.syn.lab,
+        TokenKind::MacroParam => pal.syn.mac,
         TokenKind::Text => text,
     }
 }

@@ -104,6 +104,8 @@ pub const NOT_RUN_YET: &str = "This instruction has not run yet.";
 pub const STALE_TITLE: &str = "This listing is out of date.";
 /// The tail of the stale banner's text (verbatim).
 const STALE_TAIL: &str = "Addresses below may no longer match your code.";
+/// The Show pseudo expansions chip's label when the full one does not fit.
+pub const EXPANSIONS_SHORT: &str = "Expansions";
 /// Opacity of the table while the listing is out of date (WA §5.3.2).
 pub const STALE_OPACITY: f32 = 0.45;
 
@@ -271,6 +273,8 @@ pub struct TextSegmentPanel {
     offset: f32,
     /// The table's opacity last frame (1, or [`STALE_OPACITY`] while out of date).
     opacity: f32,
+    /// The table's rect last frame while it was dimmed (out of date), for audits.
+    dimmed: Option<Rect>,
 }
 
 impl Default for TextSegmentPanel {
@@ -309,6 +313,7 @@ impl TextSegmentPanel {
             scroll: None,
             offset: 0.0,
             opacity: 1.0,
+            dimmed: None,
         }
     }
 
@@ -325,6 +330,13 @@ impl TextSegmentPanel {
     pub fn select(&mut self, addr: u32) {
         self.selected = Some(addr);
         self.segment = segment_of(Section::of(addr));
+    }
+
+    /// The listing's dimmed table (out of date) as drawn last frame: exempt
+    /// from the readability audit by design (WA §5.3.2).
+    #[cfg(test)]
+    pub fn dimmed_rect(&self) -> Option<Rect> {
+        self.dimmed
     }
 
     /// The segment shown.
@@ -448,6 +460,7 @@ impl TextSegmentPanel {
                     let mut body_ui = ui.new_child(UiBuilder::new().max_rect(body).id_salt("listing-body"));
                     self.keyboard_navigation(&body_ui, program, models, cx);
                     self.opacity = if stale { STALE_OPACITY } else { 1.0 };
+                    self.dimmed = stale.then_some(body);
                     if self.opacity < 1.0 {
                         body_ui.multiply_opacity(self.opacity);
                     }
@@ -583,7 +596,13 @@ impl TextSegmentPanel {
 
         let mut expansions = cx.settings.listing_show_expansions;
         let mark = if expansions { "☑" } else { "☐" };
-        if strip_chip(&mut row, &format!("{mark} Show pseudo expansions"), p)
+        let hex_label = if self.show_binary { "Hex + binary ▾" } else { "Hex ▾" };
+        // In a narrow pane (or with large text) the chip says just "Expansions".
+        let full = format!("{mark} Show pseudo expansions");
+        let room = inner.right() - row.cursor().left();
+        let needs = strip_chip_width(&row, &full) + strip_chip_width(&row, hex_label) + row.spacing().item_spacing.x;
+        let chip_label = if needs <= room { full } else { format!("{mark} {EXPANSIONS_SHORT}") };
+        if strip_chip(&mut row, &chip_label, p)
             .on_hover_text(
                 "Show every real instruction a pseudo-instruction became. When this is off, the extra words \
                  are hidden and the first word's CODE shows +N.",
@@ -594,7 +613,6 @@ impl TextSegmentPanel {
             cx.settings.listing_show_expansions = expansions;
         }
 
-        let hex_label = if self.show_binary { "Hex + binary ▾" } else { "Hex ▾" };
         let hex = strip_chip(&mut row, hex_label, p);
         egui::Popup::menu(&hex).frame(menu::menu_frame(p)).gap(2.0).show(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -1023,7 +1041,7 @@ fn laid(ui: &Ui, role: TypeRole, weight: Weight, text_: &str, wrap: TextWrapping
 fn strip_chip(ui: &mut Ui, label: &str, p: &Palette) -> Response {
     let s = metrics(ui).s;
     let text = laid(ui, TypeRole::Ui, Weight::Regular, label, TextWrapping::no_max_width());
-    let size = text.size() + 2.0 * vec2(8.0, 2.0) * s + vec2(2.0, 2.0);
+    let size = strip_chip_size(text.size(), s);
     let (rect, response) = crate::wb::button::allocate(ui, size, true, Sense::click());
     let plain = label.replace(['☑', '☐', '▾'], "");
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, plain.trim()));
@@ -1034,6 +1052,16 @@ fn strip_chip(ui: &mut Ui, label: &str, p: &Palette) -> Response {
         focus::ring(ui, &response);
     }
     response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+fn strip_chip_size(text: Vec2, s: f32) -> Vec2 {
+    text + 2.0 * vec2(8.0, 2.0) * s + vec2(2.0, 2.0)
+}
+
+/// The width a [`strip_chip`] with `label` takes.
+fn strip_chip_width(ui: &Ui, label: &str) -> f32 {
+    let text = laid(ui, TypeRole::Ui, Weight::Regular, label, TextWrapping::no_max_width());
+    strip_chip_size(text.size(), metrics(ui).s).x
 }
 
 /// A banner button: `label` in 600 on `bg`, with a `border`, padding 4 × 10.
@@ -1141,12 +1169,23 @@ fn warnings_strip(ui: &mut Ui, warnings: usize, line: Option<u32>, p: &Palette) 
     };
     let review = BannerButton::new(ui, "Review in Report");
     let run = BannerButton::new(ui, "Run anyway F5");
-    let title = laid(ui, TypeRole::Body13, Weight::Bold, &title_text, TextWrapping::no_max_width());
-    let room = width - 2.0 * pad.x - square - title.size().x - review.size.x - run.size.x - 4.0 * gap - 6.0 * s;
+    let buttons_w = review.size.x + 6.0 * s + run.size.x;
+    let title_full = laid(ui, TypeRole::Body13, Weight::Bold, &title_text, TextWrapping::no_max_width());
+    // One row when the title fits beside the buttons; else the buttons go on a
+    // second row (narrow panes, large text) and the title is cut with "…".
+    let one_row = width - 2.0 * pad.x - square - title_full.size().x - buttons_w - 2.0 * gap >= 0.0;
+    let title_room = (width - 2.0 * pad.x - square - gap).max(1.0);
+    let title = if one_row {
+        title_full
+    } else {
+        laid(ui, TypeRole::Body13, Weight::Bold, &title_text, TextWrapping::truncate_at_width(title_room))
+    };
+    let room = if one_row { width - 2.0 * pad.x - square - title.size().x - buttons_w - 4.0 * gap } else { 0.0 };
     let body = laid(ui, TypeRole::Body13, Weight::Regular, &detail, TextWrapping::truncate_at_width(room.max(1.0)));
     let row_h = title.size().y.max(review.size.y).max(square);
+    let second = if one_row { 0.0 } else { review.size.y.max(run.size.y) + 6.0 * s };
     let rule = 2.0;
-    let (rect, response) = ui.allocate_exact_size(vec2(width, row_h + 2.0 * pad.y + rule), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, row_h + second + 2.0 * pad.y + rule), Sense::hover());
     let cy = rect.top() + pad.y + row_h / 2.0;
     let painter = ui.painter().clone();
     painter.rect_filled(rect, 0.0, c.bg);
@@ -1161,9 +1200,10 @@ fn warnings_strip(ui: &mut Ui, warnings: usize, line: Option<u32>, p: &Palette) 
     if room > 8.0 {
         body.paint(&painter, pos2(x, cy - body.size().y / 2.0), c.ink);
     }
-    let run_rect = Rect::from_min_size(pos2(rect.right() - pad.x - run.size.x, cy - run.size.y / 2.0), run.size);
+    let by = if one_row { cy } else { rect.top() + pad.y + row_h + 6.0 * s + review.size.y.max(run.size.y) / 2.0 };
+    let run_rect = Rect::from_min_size(pos2(rect.right() - pad.x - run.size.x, by - run.size.y / 2.0), run.size);
     let review_rect =
-        Rect::from_min_size(pos2(run_rect.left() - 6.0 * s - review.size.x, cy - review.size.y / 2.0), review.size);
+        Rect::from_min_size(pos2(run_rect.left() - 6.0 * s - review.size.x, by - review.size.y / 2.0), review.size);
     let mut clicked = None;
     let review_look = (c.bg, c.ink, Stroke::new(2.0, c.line));
     if review
@@ -1383,9 +1423,15 @@ fn footer(ui: &mut Ui, rect: Rect, left: &[String], right: &str, p: &Palette) {
         right_laid.paint(&painter, pos2(right_x, cy - right_laid.size().y / 2.0), p.muted);
     }
     let mut x = rect.left() + pad;
-    for item in left {
+    for (i, item) in left.iter().enumerate() {
         let laid = text::glyph_text(ui, TypeRole::Ui, item, p.muted, TextWrapping::no_max_width());
-        if x + laid.size().x > right_x - gap && x > rect.left() + pad {
+        if x + laid.size().x > right_x - gap {
+            // The first item is cut with "…" to the room left of the right-hand text, never under it.
+            let room = right_x - gap - x;
+            if i == 0 && room > 40.0 * s {
+                let cut = text::glyph_text(ui, TypeRole::Ui, item, p.muted, TextWrapping::truncate_at_width(room));
+                cut.paint(&painter, pos2(x, cy - cut.size().y / 2.0), p.muted);
+            }
             break;
         }
         laid.paint(&painter, pos2(x, cy - laid.size().y / 2.0), p.muted);
@@ -1444,7 +1490,10 @@ struct Columns {
 }
 
 impl Columns {
-    fn new(ui: &Ui, show_binary: bool) -> Self {
+    /// The columns of a table `width` wide: BASIC gives up room (its text is
+    /// cut with "…") so that LINE and the start of SOURCE stay in view in a
+    /// narrow pane or with large text.
+    fn new(ui: &Ui, show_binary: bool, width: f32) -> Self {
         let s = metrics(ui).s;
         let w = |px: f32| crate::wb::metrics::text_w(ui, px, true);
         let narrow = ui.ctx().content_rect().width() < 1280.0;
@@ -1460,11 +1509,15 @@ impl Columns {
         } else {
             (None, code + w(92.0))
         };
-        let line = basic + w(if narrow { 180.0 } else { 220.0 });
+        let line = (basic + w(if narrow { 180.0 } else { 220.0 })).min(width - w(40.0) - w(SOURCE_MIN_PX));
+        let line = line.max(basic + w(60.0));
         let source = line + w(40.0);
         Columns { addr, code, binary, basic, line, source }
     }
 }
+
+/// The least room (board px) SOURCE keeps in a narrow listing.
+const SOURCE_MIN_PX: f32 = 120.0;
 
 /// How a row is filled.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1560,8 +1613,8 @@ impl TextSegmentPanel {
         let mut events = Vec::new();
         let p = &v.pal;
         let s = metrics(ui).s;
-        let cols = Columns::new(ui, v.show_binary);
         let rect = ui.available_rect_before_wrap();
+        let cols = Columns::new(ui, v.show_binary, rect.width());
 
         // Column headers: 11 px 600 +0.06 em muted, a dashed rule below.
         let head_font = text::font_weighted(ui, TypeRole::Micro, Weight::SemiBold);
@@ -1712,6 +1765,8 @@ fn code_row(ui: &mut Ui, v: &TableView, cols: &Columns, rect: Rect, index: usize
     if ui.is_rect_visible(rect) {
         paint_row(ui, rect, look, p);
         paint_gutter(ui, gutter, addr, v, gutter_response.hovered(), is_pc, look);
+        focus::ring(ui, &response);
+        focus::ring(ui, &gutter_response);
         let font = text::font(ui, TypeRole::CodeSmall);
         let fmt = |c: Color32| TextFormat::simple(font.clone(), c);
         let bold = |c: Color32| TextFormat::simple(text::font_weighted(ui, TypeRole::CodeSmall, Weight::SemiBold), c);
@@ -1885,8 +1940,7 @@ fn code_menu(
     events: &mut Vec<RowEvent>,
 ) {
     let addr = entry.addr;
-    let s = metrics_of(response);
-    menu::context_menu(response, 310.0 * s, |ui| {
+    menu::context_menu(response, menu_w(&response.ctx, 310.0), |ui| {
         menu::title(ui, &format!("{}  {}", hex32(addr), basic.unwrap_or("(not an instruction)")));
         let mut item = |ui: &mut Ui, it: MenuItem<'_>, event: RowEvent| {
             if menu::item(ui, it).clicked() {
@@ -1925,9 +1979,10 @@ fn code_menu(
     });
 }
 
-/// The chrome scale of the ui a response belongs to.
-fn metrics_of(response: &Response) -> f32 {
-    crate::wb::metrics::metrics_ctx(&response.ctx).s
+/// A menu's minimum width of `px` board px: it holds text, so it scales like
+/// `wb::metrics::text_w` (the menu's own style is the context's).
+pub fn menu_w(ctx: &egui::Context, px: f32) -> f32 {
+    px * egui::TextStyle::Body.resolve(&ctx.global_style()).size / 12.5
 }
 
 /// One `.data` row.
@@ -1942,6 +1997,7 @@ fn data_row(ui: &mut Ui, v: &TableView, cols: &Columns, rect: Rect, index: usize
     let response = ui.interact(rect, ui.id().with(("listing-data", row.addr)), Sense::click());
     if ui.is_rect_visible(rect) {
         paint_row(ui, rect, look, p);
+        focus::ring(ui, &response);
         let font = text::font(ui, TypeRole::CodeSmall);
         let fmt = |c: Color32| TextFormat::simple(font.clone(), c);
         let bold = |c: Color32| TextFormat::simple(text::font_weighted(ui, TypeRole::CodeSmall, Weight::SemiBold), c);
@@ -1982,8 +2038,7 @@ fn data_row(ui: &mut Ui, v: &TableView, cols: &Columns, rect: Rect, index: usize
     }
     let addr = row.addr;
     let (word, basic, loc) = (row.word, row.basic.clone(), row.loc);
-    let s = metrics_of(&response);
-    menu::context_menu(&response, 260.0 * s, |ui| {
+    menu::context_menu(&response, menu_w(&response.ctx, 260.0), |ui| {
         menu::title(ui, &format!("{}  {basic}", hex32(addr)));
         let mut item = |ui: &mut Ui, it: MenuItem<'_>, event: RowEvent| {
             if menu::item(ui, it).clicked() {

@@ -262,6 +262,9 @@ impl StartChooser {
             if response.hovered() && !row.missing {
                 painter.rect_filled(rect, 0.0, p.raised);
             }
+            if !row.missing {
+                focus::ring(ui, &response);
+            }
             table::dashed_rule(&painter, rect.top() + 0.5, rect.x_range(), p.dashed);
             let mut job = LayoutJob::single_section(row.name.clone(), TextFormat::simple(name_font.clone(), p.ink));
             job.append(&format!(" {}", row.folder), 0.0, TextFormat::simple(folder_font.clone(), p.muted));
@@ -284,6 +287,7 @@ impl StartChooser {
             laid.paint(&painter, meta_rect.min, color);
             if row.missing {
                 let remove = ui.interact(meta_rect.expand(2.0 * s), ui.id().with(("start_remove", i)), Sense::click());
+                focus::ring(ui, &remove);
                 if remove.clicked() {
                     action = Some(StartAction::Remove(row.path.clone()));
                 }

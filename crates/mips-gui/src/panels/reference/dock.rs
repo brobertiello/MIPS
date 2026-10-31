@@ -17,7 +17,7 @@
 //! The full two-pane browser stays in the Reference window (Help ▸ Reference).
 
 #[cfg(test)]
-mod shots;
+pub mod shots;
 #[cfg(test)]
 mod tests;
 
@@ -1120,6 +1120,7 @@ fn result_row(ui: &mut Ui, entry: &index::Entry, width: f32) -> Response {
         desc.paint(ui.painter(), pos2(rect.left() + op_w, mid - desc.size().y / 2.0), p.body);
         kind.paint(ui.painter(), pos2(rect.right() - kind.size().x, mid - kind.size().y / 2.0), p.muted);
     }
+    wb::focus::ring(ui, &response);
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -1155,6 +1156,7 @@ fn browse_row(ui: &mut Ui, group: BrowseGroup, count: usize, width: f32) -> Resp
         n.paint(ui.painter(), pos2(rect.right() - arrow_w - n.size().x, mid - n.size().y / 2.0), p.muted);
         arrow.paint(ui.painter(), pos2(rect.right() - arrow.size().x, mid - arrow.size().y / 2.0), p.muted);
     }
+    wb::focus::ring(ui, &response);
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 

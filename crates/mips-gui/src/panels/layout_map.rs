@@ -507,6 +507,35 @@ fn show(ui: &mut Ui, rows: &[LayoutRow], loaded: bool) -> Option<RowClick> {
     clicked
 }
 
+/// Room the hand-drawn ↓ / ↑ takes after a row title, gap included (em).
+const ARROW_ADVANCE: f32 = 0.9;
+/// Gap between the title and its arrow (em).
+const ARROW_GAP: f32 = 0.42;
+
+/// A row title without its trailing ↓ / ↑, and whether the arrow points down.
+pub fn split_arrow(name: &str) -> (&str, Option<bool>) {
+    if let Some(title) = name.strip_suffix(" \u{2193}") {
+        (title, Some(true))
+    } else if let Some(title) = name.strip_suffix(" \u{2191}") {
+        (title, Some(false))
+    } else {
+        (name, None)
+    }
+}
+
+/// A bold arrow as tall as the cap height of a `size` font, standing on
+/// `baseline`, its head `left` + a head's width from the left.
+fn paint_arrow(painter: &egui::Painter, left: f32, baseline: f32, size: f32, down: bool, color: Color32) {
+    let stroke = Stroke::new((0.11 * size).max(1.2), color);
+    let (top, bottom) = (baseline - 0.7 * size, baseline);
+    let head = 0.25 * size;
+    let x = left + head;
+    painter.line_segment([pos2(x, top), pos2(x, bottom)], stroke);
+    let (tip, dir) = if down { (bottom, -1.0) } else { (top, 1.0) };
+    let wing = tip + dir * head * 1.15;
+    painter.add(egui::Shape::line(vec![pos2(x - head, wing), pos2(x, tip), pos2(x + head, wing)], stroke));
+}
+
 /// One row: the address and the box. Returns the click when the box is a link.
 fn row_ui(ui: &mut Ui, row: &LayoutRow, index: usize, loaded: bool, p: &Palette) -> Option<RowClick> {
     let s = metrics(ui).s;
@@ -520,8 +549,12 @@ fn row_ui(ui: &mut Ui, row: &LayoutRow, index: usize, loaded: bool, p: &Palette)
     let name_font = text::font_weighted(ui, TypeRole::Body, Weight::Bold);
     let name_format =
         eframe::egui::text::TextFormat { line_height: None, ..text::format_with(name_font, TypeRole::Body, name_c) };
-    let name = text::layout_glyphs(ui.ctx(), &[(row.name, name_format)], TextWrapping::no_max_width());
-    let use_room = (room - name.size().x - 8.0 * s).max(1.0);
+    // `stack ↓` / `heap ↑`: the arrow is drawn by hand, bold and cap-high as on the board (R61).
+    let (title, arrow) = split_arrow(row.name);
+    let font_size = name_format.font_id.size;
+    let name = text::layout_glyphs(ui.ctx(), &[(title, name_format)], TextWrapping::no_max_width());
+    let arrow_w = if arrow.is_some() { ARROW_ADVANCE * font_size } else { 0.0 };
+    let use_room = (room - name.size().x - arrow_w - 8.0 * s).max(1.0);
     let use_text =
         text::glyph_text(ui, TypeRole::MonoSmall, &row.use_text, use_c, TextWrapping::truncate_at_width(use_room));
     let note = text::glyph_text(ui, TypeRole::Caption, &row.note, note_c, TextWrapping::truncate_at_width(room));
@@ -570,7 +603,13 @@ fn row_ui(ui: &mut Ui, row: &LayoutRow, index: usize, loaded: bool, p: &Palette)
         let x = boxed.left() + pad.x + 2.0;
         let y = boxed.center().y - content_h / 2.0;
         let clip = painter.with_clip_rect(boxed.shrink(1.0).intersect(painter.clip_rect()));
-        name.paint(&clip, pos2(x, y + (top_h - name.size().y) / 2.0), name_c);
+        let name_pos = pos2(x, y + (top_h - name.size().y) / 2.0);
+        name.paint(&clip, name_pos, name_c);
+        if let (Some(down), Some(first)) = (arrow, name.galley.rows.first()) {
+            let baseline = name_pos.y + first.pos.y + first.row.glyphs.first().map_or(0.0, |g| g.pos.y);
+            let left = name_pos.x + name.size().x + ARROW_GAP * font_size;
+            paint_arrow(&clip, left, baseline, font_size, down, name_c);
+        }
         let use_pos = pos2(boxed.right() - pad.x - 2.0 - use_text.size().x, y + (top_h - use_text.size().y) / 2.0);
         use_text.paint(&clip, use_pos, use_c);
         note.paint(&clip, pos2(x, y + top_h), note_c);
@@ -595,4 +634,55 @@ fn row_ui(ui: &mut Ui, row: &LayoutRow, index: usize, loaded: bool, p: &Palette)
         }
     }
     None
+}
+
+/// R61: the stack and heap rows draw their ↓ / ↑ by hand (bold, cap-high,
+/// right after the title) instead of the small glyph icon.
+#[cfg(test)]
+mod arrow_tests {
+    use super::*;
+    use crate::panels::testing;
+    use eframe::egui::{RawInput, Shape};
+
+    #[test]
+    fn the_stack_and_heap_arrows_are_drawn_after_their_titles() {
+        assert_eq!(split_arrow("stack \u{2193}"), ("stack", Some(true)));
+        assert_eq!(split_arrow("heap \u{2191}"), ("heap", Some(false)));
+        assert_eq!(split_arrow(".data"), (".data", None));
+        let ctx = egui::Context::default();
+        testing::install(&ctx);
+        let row = LayoutRow {
+            addr: 0x7fff_effc,
+            name: "stack \u{2193}",
+            use_text: "at run time".into(),
+            note: "grows down from $sp".into(),
+            height: 46.0,
+            style: BoxStyle::Used,
+            fill: BoxFill::Hi,
+            click: None,
+        };
+        let mut out = ctx.run_ui(RawInput::default(), |ui| {
+            let p = palette(ui);
+            row_ui(ui, &row, 0, false, &p);
+        });
+        out.textures_delta.clear();
+        let mut title = None;
+        let mut strokes = Vec::new();
+        for c in &out.shapes {
+            match &c.shape {
+                Shape::Text(t) if t.galley.text() == "stack" => title = Some(t.visual_bounding_rect()),
+                Shape::Text(t) => assert!(!t.galley.text().contains('\u{2193}'), "no ↓ glyph: {:?}", t.galley.text()),
+                Shape::LineSegment { points, stroke } => strokes.push((points[0], points[1], stroke.width)),
+                Shape::Path(path) => strokes.extend(path.points.windows(2).map(|w| (w[0], w[1], path.stroke.width))),
+                _ => {}
+            }
+        }
+        let title = title.expect("the title without its arrow");
+        let arrow: Vec<_> = strokes.iter().filter(|(a, b, _)| a.x.min(b.x) >= title.right() - 0.5).collect();
+        assert!(arrow.len() >= 3, "a stem and two wings: {strokes:?}");
+        let top = arrow.iter().map(|(a, b, _)| a.y.min(b.y)).fold(f32::INFINITY, f32::min);
+        let bottom = arrow.iter().map(|(a, b, _)| a.y.max(b.y)).fold(f32::NEG_INFINITY, f32::max);
+        assert!(bottom - top >= 0.6 * title.height(), "cap-high: {top}..{bottom} for {title:?}");
+        assert!(arrow.iter().all(|(_, _, w)| *w >= 1.2), "bold: {arrow:?}");
+    }
 }
