@@ -462,8 +462,8 @@ impl ExportSheet {
     /// The banner, the list, the preview and the footer.
     fn body(&mut self, ui: &mut Ui, view: &View) -> Option<Click> {
         let s = metrics(ui).s;
-        let full = ui.max_rect();
-        self.rects = SheetRects { body: full, ..Default::default() };
+        self.rects = SheetRects { body: ui.max_rect(), ..Default::default() };
+        let full = self.rects.body;
         let mut click = None;
         if view.stale {
             let (clicked, chip) = stale_banner(ui, &stale_text(view.kind));
@@ -615,7 +615,9 @@ impl ExportSheet {
         }
         job.wrap = TextWrapping::no_max_width();
         let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
-        let lines_h = shown as f32 * row_h;
+        // The galley rounds its rows to whole pixels, so its height (not
+        // `shown × row_h`) is where the tail line goes, right under the last row.
+        let lines_h = if shown == 0 { 0.0 } else { galley.size().y.min(shown as f32 * row_h) };
         let lines_rect = Rect::from_min_size(inner.min, vec2(inner.width(), lines_h.min(inner.height())));
         let mut child = ui.new_child(UiBuilder::new().max_rect(lines_rect).layout(Layout::top_down(Align::Min)));
         child.set_clip_rect(lines_rect.intersect(ui.clip_rect()));

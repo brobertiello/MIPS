@@ -182,7 +182,9 @@ impl ExportKind {
         }
     }
 
-    /// Whether the export is a binary file (shown as bytes in the preview).
+    /// Whether the export is a binary file (shown as bytes in the preview;
+    /// the sheet tells from the data itself, so only tests ask).
+    #[cfg(test)]
     pub fn is_binary(self) -> bool {
         self == ExportKind::TextRaw
     }
@@ -1134,13 +1136,7 @@ mod tests {
 
     #[test]
     fn preview_helpers_count_and_cut() {
-        let text = ExportData::Text(
-            "one
-two
-three
-"
-            .into(),
-        );
+        let text = ExportData::Text(String::from("one\ntwo\nthree\n"));
         assert_eq!(text.first_lines(2), vec!["one", "two"]);
         assert_eq!(text.first_lines(9), vec!["one", "two", "three"]);
         assert_eq!(text.line_count(100), Some((3, false)));
