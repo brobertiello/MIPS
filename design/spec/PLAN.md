@@ -2938,6 +2938,124 @@ here with the final state.
 | R94 | **DOCS**, besides R84/R91: `mips-core` docs topics (`basics.rs` ~31, `system.rs` ~428-430) and the core tests that quote them say "Step over (F10)" / "Step out (F11)". The RC B17 banner text stays verbatim. |
 | R95 | **SWEEP**, besides R90: check `assemble_stage::report_warnings` and the helpers FINISH replaced for dead code. |
 
+### 9.12 Final status (DOCS, wave 11)
+
+**Status.** Waves 0–10, FINISH (wave 10b) and the wave-11 packages SWEEP
+(dead-code sweep, in parallel) and DOCS (this section) complete the
+overhaul. Every package of §5 was built; §6's included features are in the
+app. Tests: 1,185 when the plan started, 2,355 at the FINISH merge
+(`47f6676`), 2,355 on the DOCS branch (DOCS adds only `#[ignore]` shot
+tests; SWEEP may delete tests together with dead code and reports its own
+count). The §0.1 gate and `cargo build --release` pass on the DOCS branch;
+the orchestrator re-runs them on the merged tree.
+
+**Documentation.** `DESIGN.md` §9 is rewritten for the shipped workbench
+(stage model, module map, crate layout and the dead-code sweep, tokens and
+themes, header / status bar / menus / toasts / windows, persistence,
+shortcuts, run model, core additions); §1, §4.7 (history ≈ 0.75 KB per step,
+R17; debugger edits, call stack, execution counts, dialog replay, division
+by zero, preview), §5.6, §6.1, §6.2, §7 and §8 follow the core changes. The
+README describes the workbench and has a Screenshots section. The in-app
+Reference topics name the workbench (stages, tabs, the app menu, the
+Settings pages) instead of the removed toolbar and menu bar; their
+`MENU_PATHS` snapshot now lists the app menu and "Settings > page > row"
+paths (R84, R94). The RB spec's ⮫ is ⮪ (R91).
+
+**Screenshots** (deviation from the DOCS brief, as the orchestrator
+directed): `docs/screenshots/*.png` are rendered from the real `MipsApp`
+headlessly through the shots harness (`crates/mips-gui/src/docs_shots.rs`,
+`shots_docs_*`: egui_kittest + wgpu, IBM Plex bundled), not captured from a
+release-build window with an OS screenshot script, because a real window
+reads and autosaves the user's stored settings. They show `factorial.asm`
+in Write, Assemble and Run (paused at a breakpoint on the recursive call,
+three calls deep) at 1440 × 900 in Light, Dark and Phosphor, plus Run at
+1024 × 768. The design renders under `design/screens/` stay the design
+reference.
+
+**Release check.** Done by DOCS: the full gate and `cargo build --release`.
+Left to the orchestrator (they need a real window): the smoke run of the
+three stages in three themes, a fresh-profile start, and a start with an old
+storage (the layout notice appears once).
+
+**Contract changes after wave 1** (all additive unless marked; from the
+rulings above): `wb::icons::Icon::Star` (R12), `Icon::Shift` (R60),
+`Icon::UndoRound` (R88); `MemEdit::with_format` (R34);
+`wb::window::ModalSpec.{order, close_button, auto_height}` and
+`MODAL_ORDER` (R72); `wb::window::tool_window_resizing(.., Vec2b, ..)`
+(R73, R88); INTEGRATION's list in R81 (added `GoalInfo.call_depth`,
+`Notifier::hold_timers`, `toasts::LAYER_ORDER`, `persist::Session.draft_at`,
+`MipsApp::notify` returning the notice id, `app::run::{STUCK_LABEL,
+stuck_diagnostic}`, `app::files::DROP_HINT`, the `scenarios` helpers;
+**removed** `status_bar::{show_legacy, StatusBarInfo, transitional_line,
+status_chip}`, `StatusKind::{label, color}`, `NoteKind::color`,
+`PcInstruction::tooltip`, `toolbar::toolbar`, `dialogs::DIALOG_WIDTH`,
+`app::greyed_stages`); `dialogs::help::shortcuts_window` reporting a
+Licenses click (R82); `MipsApp::stage_inputs` and `restore_breakpoints`
+`pub` (R3); the C21 parameters as CONTRACTS wrote them (R2). SWEEP removes
+the unused contract items R83 lists (`Command::ToggleTab`,
+`ShellWindow::{Breakpoints, Statistics}`, six `SettingToggle` variants,
+`WindowCtx.{commands, anchors}`, `StageInputs.unsaved_edits`,
+`HeaderAnchors.{gear, help}`, `HeaderLayout.{parts, fit, tight}`,
+`Ttl::Sticky`, the legacy `WelcomeChoice` variants) plus R53, R62, R68, R90
+and R95; its report is the record of what it actually removed. Declined:
+`StatusLead.tooltip`, moving the LiveChecker, a new `BuildReport::build`
+signature (R33); right-click in the Shot API (R52).
+
+**Deviations from the specs and boards** (accepted):
+
+| Area | Deviation | Ruling / package |
+|---|---|---|
+| Toolchain | Rust 1.97.1, not 1.95 (`rust-version` stays 1.95) | R1 |
+| Timing tests | Two wall-clock tests are `#[ignore]` benches | R13, R35 |
+| Call stack | With delay slots on, frames change after the delay slot of `jal` / `jr` | R16, CORE-A |
+| History | A step costs about 750 B; the Settings hint says about 0.75 KB | R17 |
+| Windows | Every window opens inside the workspace, below the header | R25 |
+| Toasts | Error card ✕ is `muted`; timer bar only on Undo cards; Success / Warning links use `accent`; restore cards 10 s; cards 426 px at 14 pt | R42, NOTIFY |
+| Layers | Toast layer `Order::Middle`; modals `Order::Tooltip`, Settings `Order::Foreground` (WN §4.2 amended) | R43, R72, R78 |
+| Restore cards | Held under Welcome with paused timers (the WinWelcome board's undimmed cards are not followed) | R79 |
+| Stuck handler | The diagnostic is logged once the run stops | R80 |
+| Machine tab | Write-back bracket starts at 30 % of the Regs box; segment strip at the bottom | R54, R87 |
+| Failure sub-lines | Report "· nothing was loaded", Listing "· nothing was loaded into memory" | R55 |
+| Report | Outcome rule over the edge board; folds after the last whole card ("… and N more messages · Show all") | R56, R93 |
+| Devices | ▲ badge only when the program also addresses the display; the Memory layout's bitmap conflict also needs a literal display address | R63, A-REPORT |
+| Variables | Counted note only while a filter is typed | R64 |
+| Console | Load input… / Copy / Save… / Clear disabled with reasons; D39 trimmed wording | R65 |
+| 960 px | Side docks keep 380 px; the main view gives way (SS §5.3 amended) | R86 |
+| Warning counts | Assemble / Run surfaces show the Report's count; Write's Problems also counts write-only lints; lints alone keep the green ASSEMBLED look | R89, R92 |
+| Status bar | Dialog waits read "DIALOG OPEN" / "ANSWER THE DIALOG TO CONTINUE" (board wording); the silent division row reads "DIV BY ZERO AT 0x…: HI AND LO UNCHANGED" | SHELL-STATUS |
+| Messages | Line join is a painted ↵ (no bundled font has ⏎); a selected error row keeps `error_bg`; no badge while the log is empty | B-MESSAGES |
+| App menu | Closes on a click outside, not on any click (a greyed row keeps it open) | MENU |
+| Pipeline | The footer's right caption is drawn only when it fits (else a tooltip) | R-PIPE-INSP |
+| Reference | The chip row also has Topics (as the boards show) | W-HELP |
+| Memory | Rows stay 16-byte aligned; the edited row is raised as on the boards | B-MEMORY |
+| Shots | Blurred bitmap in shots is kittest's texture filtering; the app uses NEAREST | R69 |
+| Phosphor | No CSS text glow (scanlines and vignette are drawn) | D7 |
+
+The decisions of §1 that differ from the specs (D1–D66, e.g. D9's removal
+of the Settings quick-toggle menu, Run ▸ Speed and Help ▸ Syscall reference;
+D15's layout reset; D18's kept build; D37's generic story texts; D41, D44,
+D48's dropped rows and columns) are the plan's and are not repeated here.
+
+**Deferred** (not built):
+
+| Feature | Reason |
+|---|---|
+| Code folding (WbWriteLarge "8 lines folded") | `egui::TextEdit` shows the buffer verbatim; folding needs a custom editor (D19) |
+| Multi-document editing | One `Document`; a multi-document model is a separate project (D17) |
+| Phosphor CSS text glow | No cheap text shadow in egui (D7) |
+| Story-specific board texts (`— base case next`, parameter names) | Not derivable from the program; generic templates are used (D37) |
+
+The fifth deferral of §6, the IBM Plex TTFs, was resolved: the fonts are
+bundled (R23).
+
+**Follow-ups found by DOCS** (outside its files, not changed):
+`mips-core/src/docs/exceptions.rs` advice still says "the Coprocessor 0
+tab" and "the machine code column of the Text Segment", and
+`docs/directives.rs` says "the Labels & Variables panel" (the topics now
+say CP0 tab, Listing, tab); the Settings ▸ Assembler row is still labelled
+"Show the Text Segment" and the Labels & Variables context menu "Show in
+Text Segment" (the tab is titled Listing).
+
 ---
 
 ## 10. Review resolution (PLAN-critique.md → revision 2)

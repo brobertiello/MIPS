@@ -5,7 +5,7 @@ pub(super) const PSEUDO_INSTRUCTIONS: &str = r##"The MIPS instruction set is del
 
 ## Seeing the expansion
 
-Assemble this program and look at the Text Segment. The Source column shows what you wrote, and the Basic column shows the real instructions it became; a pseudo-instruction that expanded to several instructions has several rows.
+Assemble this program and look at the Listing. The SOURCE column shows what you wrote, and the BASIC column shows the real instructions it became; a pseudo-instruction that expanded to several instructions has several rows.
 
 ```
         .data
@@ -47,7 +47,7 @@ The Reference panel lists every form with its exact expansion.
 
 Every I-format instruction has room for only 16 bits of constant, so a 32-bit value is assembled in two halves. Write `hi(x)` for the upper 16 bits of x and `lo(x)` for the lower 16 bits. For `li $t1, 0x12345678` the assembler emits `lui $at, 0x1234`, which sets `$at` to 0x12340000, and then `ori $t1, $at, 0x5678`. `ori` zero-extends its constant, so the halves simply combine.
 
-Loads and stores add a sign-extended offset instead, so the upper half must be adjusted when the lower half looks negative. For an address such as 0x1001800c the lower half 0x800c is sign-extended to -32756, so the assembler uses `hiadj(x)` = (x + 0x8000) >> 16 = 0x1002 for the upper half: `lui $at, 0x1002` followed by `lw $t0, -32756($at)` reaches 0x10020000 - 32756 = 0x1001800c. You never have to do this yourself, but it explains the numbers you see in the Text Segment.
+Loads and stores add a sign-extended offset instead, so the upper half must be adjusted when the lower half looks negative. For an address such as 0x1001800c the lower half 0x800c is sign-extended to -32756, so the assembler uses `hiadj(x)` = (x + 0x8000) >> 16 = 0x1002 for the upper half: `lui $at, 0x1002` followed by `lw $t0, -32756($at)` reaches 0x10020000 - 32756 = 0x1001800c. You never have to do this yourself, but it explains the numbers you see in the Listing.
 
 ## Comparison branches
 
@@ -79,7 +79,7 @@ A few short forms are just alternative spellings of a real instruction and work 
 
 ## Practising with real instructions only
 
-**Settings > Pseudo-instructions** turns pseudo-instructions off. The assembler then reports "pseudo-instruction ... not allowed (turn on pseudo-instructions)" for each one, which is a good exercise: rewriting `li`, `la`, `move` and `blt` by hand teaches exactly how the processor works. Remember to turn it back on for normal work.
+**Settings > Assembler > Allow pseudo-instructions and extended forms** turns pseudo-instructions off. The assembler then reports "pseudo-instruction ... not allowed (turn on pseudo-instructions)" for each one, which is a good exercise: rewriting `li`, `la`, `move` and `blt` by hand teaches exactly how the processor works. Remember to turn it back on for normal work.
 
 ## Things to watch out for
 
@@ -235,7 +235,7 @@ outer_done:
 - Forgetting the jump over the else part, so both parts run.
 - Testing the wrong condition: the branch must leave the loop or skip the block when the high-level condition is false.
 - Off-by-one errors: check the first and the last iteration by stepping through them.
-- An infinite loop: press Pause (F6), look at the PC in the Text Segment and at the loop counter in the Registers panel.
+- An infinite loop: press Pause (F6), look at the highlighted line in the Code view and at the loop counter in the Registers tab.
 "##;
 
 /// `arrays-and-strings`: addressing, indexing, strings.
@@ -294,7 +294,7 @@ done:   li   $v0, 1
         syscall
 ```
 
-While it runs, open the Memory panel at the data segment (the .data button) and select a word format: the eight words of the array are at 0x10010000 to 0x1001001c, and `length` follows at 0x10010020.
+While it runs, open the Memory tab at the data segment (the .data chip) and select a word format: the eight words of the array are at 0x10010000 to 0x1001001c, and `length` follows at 0x10010020.
 
 ## Looping with a pointer
 
@@ -481,7 +481,7 @@ fact_done:
         jr   $ra
 ```
 
-Put a breakpoint on `fact_done` (F9) and run (F5) a few times. In the Memory panel's Stack view you can see one frame per active call, each holding a saved n and a return address, and `$sp` moving down by 8 bytes per level. Stepping back (F8) through the returns shows the frames being popped again.
+Put a breakpoint on `fact_done` (F9) and run (F5) a few times. In the Stack tab you can see one frame per active call, each holding a saved n and a return address, and `$sp` moving down by 8 bytes per level. Stepping back (F8) through the returns shows the frames being popped again.
 
 ## The frame pointer
 

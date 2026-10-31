@@ -5,7 +5,7 @@ This folder holds the design for the GUI overhaul. It covers every screen, dock 
 - **`screens/`** holds a PNG of every board, grouped by canvas page. `screens/index.json` maps each PNG to its title and the component state it shows.
 - **`mockups/`** holds the board sources (`*.dc.html`) and `canvas.json`, the board index with positions, sizes, titles and pages.
 - **`tools/`** has the scripts that render and check the mockups.
-- **`spec/`** has the implementation spec, one file per area (`system-shell`, `write-assemble`, `run-code-top`, `run-bottom-console`, `windows`), and `PLAN.md`, the wave-by-wave implementation plan, with its review in `PLAN-critique.md`.
+- **`spec/`** holds the implementation spec, one file per area (`system-shell`, `write-assemble`, `run-code-top`, `run-bottom-console`, `windows`), and `PLAN.md`, the wave-by-wave implementation plan, with its review in `PLAN-critique.md`. Where the plan and a spec disagree, the plan wins (its §1.1 errata and the orchestrator rulings in §9). The overhaul is implemented: `PLAN.md` §9 ends with the final status, the deviations from the specs and the deferred items, and `DESIGN.md` §9 at the repository root describes the GUI as shipped.
 
 The interactive canvas lives at <https://claude.ai/artifact/3cnnYApxGfg5sMhU6aDjKg>. It is private to the owner unless shared from its Share menu.
 
@@ -21,9 +21,9 @@ The window is a **Workbench** with three stages, picked from tabs in the header:
 
 A status bar shows the run state in words and colour. Banners above the code explain unusual states, such as an exception with no handler, a bad jump, a stuck handler, or the end of step-back history.
 
-There are three themes: **Light** (Blueprint), **Dark** and **Phosphor**. Phosphor is a proposed new theme. The design-system boards specify every token for each theme, with WCAG contrast figures. Text uses IBM Plex Sans; code uses IBM Plex Mono.
+There are three themes: **Light** (Blueprint), **Dark** and **Phosphor**. Phosphor was proposed by the design and is now built (without the CSS text glow). The design-system boards specify every token for each theme, with WCAG contrast figures. Text uses IBM Plex Sans; code uses IBM Plex Mono.
 
-Some items are labelled **(proposed)** on a board, such as the Phosphor theme, the breakpoint enable toggle and hit counts, and the export preview sheet. Those do not exist in the app yet; they are new features. Everything else matches current app behaviour and wording, checked against the source.
+Some items are labelled **(proposed)** on a board, such as the Phosphor theme, the breakpoint enable toggle and hit counts, and the export preview sheet. They were new features when the boards were drawn; the overhaul built almost all of them (`PLAN.md` §6 lists what was included and the five items that were deferred, such as code folding). The grey annotation text and the proposed tags are never rendered in the app. Real screenshots of the shipped app are in `docs/screenshots/`.
 
 ## Canvas pages
 

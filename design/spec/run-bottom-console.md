@@ -921,7 +921,7 @@ syscall until you answer.” (EXISTS console.rs:377).
 | idle, type-ahead, nothing queued | `panel` | Normal (1 px `border`) | `muted` | placeholder “Type ahead — used by the next read syscall” | “nothing is waiting yet” (`faint`) |
 | type-ahead with queued input | `panel` | Normal | `muted` | typed text | “queued · 1 line waiting for the next read” (`muted`) |
 | sleeping (syscall 32) | `panel` | Normal | `muted` | type-ahead placeholder | “◔ program is sleeping (syscall 32) · 312 ms left” (`muted`) — needs `run.sleep_left` |
-| Step Over in progress | `panel` | Normal | `muted` | type-ahead placeholder | “⮩ stepping over jal msort · nothing is waiting” (`muted`) — needs `run.goal` (“⮫ stepping out of {func}”, “running to line {n}” for the other goals) |
+| Step Over in progress | `panel` | Normal | `muted` | type-ahead placeholder | “⮩ stepping over jal msort · nothing is waiting” (`muted`) — needs `run.goal` (“⮪ stepping out of {func}”, “running to line {n}” for the other goals) |
 | dialog (syscalls 50–59) pending | `panel` | Normal | `muted` | type-ahead placeholder | “answer the dialog window first” (`muted`) |
 | finished (`Exited`/`DroppedOff`) | `raised` | Disabled | `disabled` | placeholder “Program finished — Reset (F12) to run again” | — |
 | stopped (`Halt::Error`) | `raised` | Disabled | `disabled` | placeholder “Program stopped — Reset (F12) to run again” | — |
