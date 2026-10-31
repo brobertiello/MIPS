@@ -5,12 +5,16 @@
 //! SS §5.5 ([`layout::normalize`]); tabs hidden with `ToggleTab` stay hidden
 //! until Focus, Go to panel or Reset layout shows them again.
 //!
-//! WORKBENCH (wave 7) adds px anchoring, the Medium / Compact layouts, the
-//! console drawer, More ▾ and the merged-dock caption. Until then every width
-//! draws the Wide trees ([`COMPACT_RUN_DOCK`]).
+//! [`Workbench::prepare`] anchors the designed gaps to the px targets of the
+//! layout mode (SS §5.4, §11.1) until the user drags one; [`Workbench::after_frame`]
+//! notices that drag. Below 1100 points the Run stage shows its merged Compact
+//! dock with the console drawer ([`drawer`]), More ▾, the Machine strip and
+//! the merged-dock caption (SS §11.2–11.5).
 
 pub mod drawer;
 pub mod layout;
+#[cfg(test)]
+mod shots;
 pub mod viewer;
 
 pub use viewer::Viewer;
@@ -133,11 +137,6 @@ pub struct WorkbenchSnapshot {
     pub run_compact: StageLayout,
 }
 
-/// Whether the Run stage swaps to its merged Compact dock below 1100 points.
-/// WORKBENCH (wave 7) turns it on together with the console drawer; until
-/// then every width draws the Wide trees.
-pub const COMPACT_RUN_DOCK: bool = false;
-
 /// The stage shown and every stage's dock.
 pub struct Workbench {
     pub stage: Stage,
@@ -155,7 +154,27 @@ pub struct Workbench {
     /// What each group hidden with the View toggles showed in each dock, so
     /// it comes back the same way (not persisted).
     group_memory: Vec<GroupMemory>,
+    /// The splits `prepare` laid out this frame, for `after_frame`.
+    anchors: Option<Anchors>,
+    /// A console read waited last frame (the drawer opens on a rising edge).
+    input_waiting: bool,
+    /// The merged leaf's tab bar as drawn last frame (scrolls its active tab into view).
+    merged_bar: Option<viewer::BarGeometry>,
+    /// The tabs of leaves whose tabs did not fit their bar last frame (one
+    /// bit per tab): they drop the spacing between tabs.
+    tight_tabs: u32,
 }
+
+/// The splits of one dock as `prepare` left them.
+#[derive(Clone, Debug)]
+struct Anchors {
+    kind: DockKind,
+    shape: u64,
+    splits: Vec<(egui_dock::NodeIndex, f32)>,
+}
+
+/// A fraction moved by more than this after `prepare` was dragged by the user (SS §5.4).
+pub const DRAG_EPSILON: f32 = 0.0005;
 
 /// A dock group as it was when the View toggles hid it.
 #[derive(Clone, Debug)]
@@ -195,12 +214,16 @@ impl Workbench {
             drawer_tab: Tab::Console,
             migrated_notice: false,
             group_memory: Vec::new(),
+            anchors: None,
+            input_waiting: false,
+            merged_bar: None,
+            tight_tabs: 0,
         }
     }
 
     /// The dock a stage shows now: Run uses the merged dock in the Compact mode.
     pub fn kind_of(&self, stage: Stage) -> DockKind {
-        DockKind { stage, compact: stage == Stage::Run && COMPACT_RUN_DOCK && self.mode == LayoutMode::Compact }
+        DockKind { stage, compact: stage == Stage::Run && self.mode == LayoutMode::Compact }
     }
 
     /// The dock shown now.
@@ -279,11 +302,31 @@ impl Workbench {
         self.stage = tab.stage();
         let kind = self.kind_of(tab.stage());
         if !kind.holds(tab) {
+            if self.kind_layout(kind).hidden_groups.contains(&tab.group()) {
+                self.set_group_shown(tab.group(), true);
+            }
+            for twin in Self::kinds_of(kind.stage) {
+                self.kind_layout_mut(twin).hidden_tabs.retain(|&t| t != tab);
+            }
             self.drawer_open = true;
             self.drawer_tab = tab;
             return;
         }
         self.show_tab(kind, tab);
+    }
+
+    /// Whether `tab`'s leaf drew its tabs closer together because they did
+    /// not fit its bar with the boards' spacing (tests).
+    #[cfg(test)]
+    pub fn is_tight(&self, tab: Tab) -> bool {
+        self.tight_tabs & layout::bit(tab) != 0
+    }
+
+    /// Whether the active dock is the Compact Run dock with its console drawer
+    /// (View ▸ Console hides the drawer too).
+    pub fn has_drawer(&self) -> bool {
+        let kind = self.active_kind();
+        kind.compact && !self.kind_layout(kind).hidden_groups.contains(&DockGroup::RunConsole)
     }
 
     /// Make `tab` visible in the dock `kind` and bring it to the front.
@@ -447,6 +490,8 @@ impl Workbench {
             }
             self.group_memory.retain(|m| m.kind.stage != s);
         }
+        // The new fractions are not a drag.
+        self.anchors = None;
     }
 
     /// Every stage's layout, for the "Layout reset" Undo.
@@ -465,6 +510,8 @@ impl Workbench {
         self.assemble = s.assemble;
         self.run = s.run;
         self.run_compact = s.run_compact;
+        // The restored fractions are not a drag.
+        self.anchors = None;
     }
 
     /// Float a tab in a window of its stage's dock, 70 % of the body and
@@ -499,51 +546,166 @@ impl Workbench {
         }
     }
 
-    /// Before the dock is drawn: the layout mode and normalisation.
+    /// Before the dock is drawn: the layout mode, normalisation and px
+    /// anchoring (SS §5.4). While the stage is not `user_sized`, every
+    /// designed gap gets the px target of `mode` for the real `body`; either
+    /// way the minimums of SS §5.3 hold.
     pub fn prepare(&mut self, body: Rect, mode: LayoutMode) {
-        // stub → WORKBENCH: px anchoring of the split fractions to `body`.
-        let _ = body;
+        // A read that already waits when the window narrows to Compact opens
+        // the drawer too: the docked console it was shown in is gone.
+        let entering = mode == LayoutMode::Compact && self.mode != LayoutMode::Compact;
         self.mode = mode;
+        if entering && self.input_waiting {
+            self.open_drawer_for_input();
+        }
         self.normalize_active();
+        let kind = self.active_kind();
+        let mode = self.mode_for(kind);
+        let layout = self.kind_layout_mut(kind);
+        let targets = !layout.user_sized;
+        let splits =
+            if body.is_positive() { layout::anchor(&mut layout.dock, kind, body, mode, targets) } else { Vec::new() };
+        let shape = layout::shape(&layout.dock);
+        self.anchors = Some(Anchors { kind, shape, splits });
     }
 
     /// Draw the body (the one call the shell makes for it): the canvas grid,
     /// the active stage's DockArea with the workbench chrome, the leaf frames,
-    /// and the per-tab Chrome protocol with its tab-bar accessories (C8).
+    /// and the per-tab Chrome protocol with its tab-bar accessories (C8). In
+    /// the Compact Run dock also the console drawer under the Code view, More ▾,
+    /// the Machine strip and the merged-dock caption (SS §11.3–11.5).
     pub fn show(&mut self, ui: &mut Ui, panels: &mut Panels, cx: &mut PanelCtx) {
         let body = ui.available_rect_before_wrap();
         self.normalize_active();
         let kind = self.active_kind();
         let mode = self.mode_for(kind);
         let p = crate::theme::palette(ui);
+        let m = crate::wb::metrics::metrics(ui);
         ui.painter().rect_filled(body, 0.0, p.canvas);
         crate::wb::canvas::grid(ui.painter(), body, &p);
-        let style = viewer::dock_style(ui.style(), &p, &crate::wb::metrics::metrics(ui), mode);
+        let mut style = viewer::dock_style(ui.style(), &p, &m, mode);
+        if kind.compact {
+            viewer::reserve_more(&mut style, &m);
+        }
         let bar_h = style.tab_bar.height;
+        let drawer = self.has_drawer();
+        let inset = if drawer { m.drawer_h + mode.gap() } else { 0.0 };
+        if kind.compact {
+            self.scroll_merged_bar(kind);
+        }
+        let tight = self.tight_tabs;
         let layout = self.kind_layout_mut(kind);
-        let mut viewer = Viewer::new(panels, cx).for_dock(&layout.dock, ui);
+        let mut viewer =
+            Viewer::new(panels, cx).for_dock(&layout.dock, ui).for_kind(kind, &layout.dock, inset).with_tight(tight);
         viewer::dock_area(&mut layout.dock, kind, style, body).show_inside(ui, &mut viewer);
         let closed = viewer.take_closed();
-        viewer::paint_leaf_frames(ui.painter(), &layout.dock, &p, bar_h);
-        // A tab closed in a floating window docks again in its home group.
-        for tab in closed {
-            if !tab.is_optional() && kind.holds(tab) && layout.dock.find_tab(&tab).is_none() {
-                layout::place(&mut layout.dock, kind, tab, mode, true);
-            }
+        let tight = viewer.take_tight();
+        let chosen = viewer.take_more_choice();
+        let merged_bar = viewer.take_merged_bar();
+        drop(viewer);
+        let code = drawer.then(|| leaf_rect(&layout.dock, Tab::Code)).flatten();
+        if let Some(code) = code {
+            // The gap and the drawer bar sit on the canvas below the shortened Code leaf.
+            let below = Rect::from_min_max(eframe::egui::pos2(code.left(), code.bottom() - inset), code.max);
+            crate::wb::canvas::grid(ui.painter(), below, &p);
+        }
+        viewer::paint_leaf_frames(ui.painter(), &layout.dock, &p, bar_h, if code.is_some() { inset } else { 0.0 });
+        // More ▾ brings a tab of the merged leaf to the front.
+        if let Some(path) = chosen.and_then(|tab| layout.dock.find_tab(&tab)) {
+            let _ = layout.dock.set_active_tab(path);
+            layout.dock.set_focused_node_and_surface(path.node_path());
+            ui.ctx().request_repaint();
+        }
+        self.merged_bar = merged_bar;
+        self.tight_tabs = tight;
+        self.redock(&closed);
+        if let Some(code) = code {
+            let mut state = drawer::DrawerState { open: self.drawer_open, tab: self.drawer_tab };
+            drawer::show(ui, &mut state, panels, cx, code, inset - mode.gap());
+            (self.drawer_open, self.drawer_tab) = (state.open, state.tab);
         }
         self.normalize_active();
     }
 
-    /// Called every frame: the program waits for console input (Compact opens the drawer).
-    pub fn set_input_waiting(&mut self, waiting: bool) {
-        // stub → WORKBENCH
-        let _ = waiting;
+    /// Dock tabs closed in a floating window of the active dock (popped out
+    /// with `pop_out`) again in their home group (SS §5.6).
+    pub fn redock(&mut self, tabs: &[Tab]) {
+        let kind = self.active_kind();
+        let mode = self.mode_for(kind);
+        let layout = self.kind_layout_mut(kind);
+        for &tab in tabs {
+            if kind.holds(tab) && layout.dock.find_tab(&tab).is_none() {
+                layout::place(&mut layout.dock, kind, tab, mode, true);
+            }
+        }
     }
 
-    /// After the frame: notice dragged splits.
-    pub fn after_frame(&mut self) {
-        // stub → WORKBENCH: a dragged split marks the stage user_sized (SS §5.4).
+    /// Keep the merged leaf's front tab in view: its tab bar shows whole tabs
+    /// from the first one, scrolled only as far as the front tab needs.
+    fn scroll_merged_bar(&mut self, kind: DockKind) {
+        let Some(bar) = self.merged_bar.take() else { return };
+        let tree = self.kind_layout_mut(kind).dock.main_surface_mut();
+        let Some(node) = layout::home_leaf(tree, kind, DockGroup::RunTop) else { return };
+        let Ok(leaf) = tree.leaf_mut(node) else { return };
+        if let Some(scroll) = bar.scroll_for(&leaf.tabs, leaf.active.0) {
+            leaf.scroll = scroll;
+        }
+        self.merged_bar = Some(bar);
     }
+
+    /// Called every frame: the program waits for console input. In the
+    /// Compact layout the console drawer opens when a read starts waiting.
+    pub fn set_input_waiting(&mut self, waiting: bool) {
+        if waiting && !self.input_waiting && self.mode == LayoutMode::Compact {
+            self.open_drawer_for_input();
+        }
+        self.input_waiting = waiting;
+    }
+
+    /// Open the console drawer on Console for a waiting read, unless View ▸
+    /// Console hid it.
+    fn open_drawer_for_input(&mut self) {
+        let compact = self.kind_layout(DockKind::RUN_COMPACT);
+        if !compact.hidden_groups.contains(&DockGroup::RunConsole) {
+            self.drawer_open = true;
+            self.drawer_tab = Tab::Console;
+        }
+    }
+
+    /// After the frame: a gap the user dragged marks its dock `user_sized`
+    /// (persisted), so anchoring stops; a double-clicked gap (egui_dock puts it
+    /// at exactly 0.5) restores the px targets of that dock (SS §5.4).
+    pub fn after_frame(&mut self) {
+        let Some(anchors) = self.anchors.take() else { return };
+        let layout = self.kind_layout_mut(anchors.kind);
+        if layout::shape(&layout.dock) != anchors.shape {
+            return;
+        }
+        let tree = layout.dock.main_surface();
+        let (mut dragged, mut reset) = (false, false);
+        for (node, written) in anchors.splits {
+            if let Some(egui_dock::Node::Horizontal(split) | egui_dock::Node::Vertical(split)) = tree.iter().nth(node.0)
+                && (split.fraction - written).abs() > DRAG_EPSILON
+            {
+                if split.fraction == 0.5 {
+                    reset = true;
+                } else {
+                    dragged = true;
+                }
+            }
+        }
+        if reset {
+            layout.user_sized = false;
+        } else if dragged {
+            layout.user_sized = true;
+        }
+    }
+}
+
+/// The rect of the main-surface leaf that holds `tab`.
+fn leaf_rect(dock: &DockState<Tab>, tab: Tab) -> Option<Rect> {
+    let (node, _) = dock.main_surface().find_tab(&tab)?;
+    dock.main_surface().leaf(node).ok().map(|leaf| leaf.rect).filter(|r| r.is_positive())
 }
 
 #[cfg(test)]

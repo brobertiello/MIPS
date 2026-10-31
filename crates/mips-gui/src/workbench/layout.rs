@@ -176,6 +176,164 @@ pub fn reference_body(stage: Stage, mode: LayoutMode) -> Vec2 {
     vec2(window.x - 2.0 * mode.gutter(), window.y - 56.0 - 34.0 - history - 2.0 * 16.0)
 }
 
+/// The smallest main view (Editor, Listing, Code) beside a side dock (px, SS §5.3).
+pub const PRIMARY_MIN: f32 = 540.0;
+/// The smallest side dock (px). When the window cannot hold both minimums,
+/// the side column shrinks first.
+pub const SIDE_MIN: f32 = 380.0;
+/// The smallest Run top dock (Machine …), px.
+pub const RUN_TOP_MIN: f32 = 180.0;
+/// The smallest Run console dock, px.
+pub const CONSOLE_MIN: f32 = 96.0;
+/// The smallest Code view above the console, px.
+pub const CODE_MIN: f32 = 200.0;
+/// egui_dock keeps at least this much (px) on each side of a dragged gap
+/// (`separator.extra` of the dock style).
+pub const SEPARATOR_EXTRA: f32 = 160.0;
+
+/// What a split of a dock separates, for px anchoring (SS §5.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplitRole {
+    /// The main column | the side column (right).
+    Side,
+    /// The Run top dock (Machine …) over the bottom dock (Registers …).
+    RunTop,
+    /// The Code view over the Run console dock.
+    Console,
+}
+
+impl SplitRole {
+    /// The anchored child's px target in `mode`, its minimum, the other
+    /// child's minimum, and whether the anchored child is the second (right
+    /// / bottom) one.
+    fn sizes(self, stage: Stage, mode: LayoutMode) -> (f32, f32, f32, bool) {
+        let px = PxTargets::of(mode);
+        match self {
+            SplitRole::Side => (px.side(stage), SIDE_MIN, PRIMARY_MIN, true),
+            SplitRole::RunTop => (px.run_top, RUN_TOP_MIN, 0.0, false),
+            SplitRole::Console => (px.console, CONSOLE_MIN, CODE_MIN, true),
+        }
+    }
+}
+
+/// What the split at `node` separates, when it is one of the designed gaps:
+/// the main column from the side docks, the Run top dock from the bottom
+/// dock, or the Code view from the console. Splits the user made by
+/// dragging tabs have no role and keep their fractions.
+pub fn split_role(tree: &Tree<Tab>, node: NodeIndex, kind: DockKind) -> Option<SplitRole> {
+    let horizontal = match tree.iter().nth(node.0)? {
+        Node::Horizontal(_) => true,
+        Node::Vertical(_) => false,
+        _ => return None,
+    };
+    let primary = kind.primary();
+    let (first, second) = (subtree_tabs(tree, node.left()), subtree_tabs(tree, node.right()));
+    if first.is_empty() || second.is_empty() || second.contains(&primary) {
+        return None;
+    }
+    let console = |t: &Tab| t.group() == DockGroup::RunConsole;
+    let home = |t: &Tab, g: DockGroup| kind.home(*t) == g;
+    if horizontal {
+        (first.contains(&primary) && !second.iter().any(console)).then_some(SplitRole::Side)
+    } else if first.contains(&primary) {
+        (!kind.compact && second.iter().all(console)).then_some(SplitRole::Console)
+    } else {
+        let top = first.iter().all(|t| home(t, DockGroup::RunTop));
+        let bottom = second.iter().all(|t| home(t, DockGroup::RunBottom));
+        (!kind.compact && top && bottom).then_some(SplitRole::RunTop)
+    }
+}
+
+/// egui_dock's clamp of a dragged split (`separator.extra` on each side), so
+/// a fraction written here is never changed by the dock itself.
+fn clamp_like_dock(fraction: f32, size: f32) -> f32 {
+    let m = (SEPARATOR_EXTRA / size).min(1.0);
+    let (lo, hi) = (m.min(1.0 - m), (1.0 - m).max(m));
+    fraction.clamp(lo, hi)
+}
+
+/// Px anchoring (SS §5.4): for every designed gap of the main surface, the
+/// fraction that gives its dock the px target of `mode` (when `targets`, i.e.
+/// the user has not sized the stage), or keeps the user's size; either way
+/// within the minimums of SS §5.3 (the anchored dock shrinks first when the
+/// body cannot hold both). `body` is the rect the main surface is drawn in.
+/// Returns every split of the main surface with its fraction now.
+pub fn anchor(
+    dock: &mut DockState<Tab>,
+    kind: DockKind,
+    body: Rect,
+    mode: LayoutMode,
+    targets: bool,
+) -> Vec<(NodeIndex, f32)> {
+    let gap = mode.gap();
+    let tree = dock.main_surface_mut();
+    let mut splits = Vec::new();
+    let mut stack = vec![(NodeIndex::root(), body)];
+    while let Some((node, rect)) = stack.pop() {
+        let horizontal = match tree.iter().nth(node.0) {
+            Some(Node::Horizontal(_)) => true,
+            Some(Node::Vertical(_)) => false,
+            _ => continue,
+        };
+        let role = split_role(tree, node, kind);
+        let size = if horizontal { rect.width() } else { rect.height() };
+        let Some(Node::Horizontal(split) | Node::Vertical(split)) = tree.iter_mut().nth(node.0) else {
+            continue;
+        };
+        let mut fraction = split.fraction;
+        if let Some(role) = role.filter(|_| size > 1.0) {
+            let (target, min_fixed, min_other, second) = role.sizes(kind.stage, mode);
+            let current = if second { size - (size * fraction + gap / 2.0) } else { size * fraction - gap / 2.0 };
+            let want = if targets { target } else { current };
+            let room = size - gap - min_other;
+            let px = want.min(room).max(min_fixed.min(room));
+            fraction = if second { fraction_second(px, size, gap) } else { fraction_first(px, size, gap) };
+            fraction = clamp_like_dock(fraction, size);
+            if (fraction - split.fraction).abs() > 1e-6 {
+                split.fraction = fraction;
+            } else {
+                fraction = split.fraction;
+            }
+        }
+        splits.push((node, fraction));
+        let mid = if horizontal { rect.left() } else { rect.top() } + size * fraction;
+        let (a, b) = ((mid - gap / 2.0).round(), (mid + gap / 2.0).round());
+        let (first, second) = if horizontal {
+            (
+                Rect::from_x_y_ranges(rect.left()..=a, rect.y_range()),
+                Rect::from_x_y_ranges(b..=rect.right(), rect.y_range()),
+            )
+        } else {
+            (
+                Rect::from_x_y_ranges(rect.x_range(), rect.top()..=a),
+                Rect::from_x_y_ranges(rect.x_range(), b..=rect.bottom()),
+            )
+        };
+        stack.push((node.left(), first));
+        stack.push((node.right(), second));
+    }
+    splits
+}
+
+/// A fingerprint of a dock's main-surface structure (each node's kind and
+/// each leaf's tabs): when it changed, a fraction may belong to another split.
+pub fn shape(dock: &DockState<Tab>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for node in dock.main_surface().iter() {
+        match node {
+            Node::Empty => 0u8.hash(&mut h),
+            Node::Leaf(leaf) => {
+                1u8.hash(&mut h);
+                leaf.tabs.hash(&mut h);
+            }
+            Node::Vertical(_) => 2u8.hash(&mut h),
+            Node::Horizontal(_) => 3u8.hash(&mut h),
+        }
+    }
+    h.finish()
+}
+
 /// The fraction that gives the first (left / top) child `px` of `size`.
 pub fn fraction_first(px: f32, size: f32, gap: f32) -> f32 {
     ((px + gap / 2.0) / size).clamp(0.05, 0.95)
