@@ -175,6 +175,11 @@ pub const LOGO_CARET: f32 = 6.0;
 pub const TIGHT_GAP: f32 = 4.0;
 /// See [`TIGHT_GAP`].
 pub const TIGHT_PADDING: f32 = 6.0;
+/// The logo's gap from the stage tabs when tight (R89): drawn tight, the
+/// header has no divider after the stage tabs, and the logo keeps that room.
+pub const TIGHT_LOGO_GAP: f32 = 10.0;
+/// The widest divider of the three themes (Light's 2 px frame).
+pub const DIVIDER_W_MAX: f32 = 2.0;
 /// Width of the `More ▾` menu (px × chrome scale).
 pub const MORE_W: f32 = 196.0;
 /// Width of the Speed menu (px × chrome scale).
@@ -411,10 +416,14 @@ pub struct HeaderLayout {
 }
 
 /// What drawing tight saves (points): the four group gaps of the most compact
-/// arrangement, the two paddings, the logo's caret and the primary's key
-/// (`primary_key`: the primary's width with its key minus without).
+/// arrangement and the divider (the logo keeps [`TIGHT_LOGO_GAP`], the stage
+/// tabs [`TIGHT_GAP`] before the controls), the two paddings, the logo's caret
+/// and the primary's key (`primary_key`: the primary's width with its key
+/// minus without). The divider counts at its widest, so the header never
+/// flips between the two looks.
 pub fn tight_savings(mode: LayoutMode, s: f32, primary_key: f32) -> f32 {
-    4.0 * (group_gap(mode) - TIGHT_GAP) + 2.0 * (padding(mode) - TIGHT_PADDING) + 2.0 * LOGO_CARET * s + primary_key
+    let gaps = 4.0 * group_gap(mode) + DIVIDER_W_MAX - TIGHT_LOGO_GAP - 2.0 * TIGHT_GAP;
+    gaps + 2.0 * (padding(mode) - TIGHT_PADDING) + 2.0 * LOGO_CARET * s + primary_key
 }
 
 /// A button of the header, from a [`HeaderControl`] or a run [`Ctl`].
@@ -661,9 +670,10 @@ pub fn show_layout(ui: &mut Ui, cx: &HeaderCtx, out: &mut Vec<Command>) -> Heade
         UiBuilder::new().id_salt("wb-header-left").max_rect(inner).layout(Layout::left_to_right(Align::Center)),
     );
     left.spacing_mut().item_spacing = Vec2::ZERO;
-    let (logo_response, logo_rect) = logo(&mut left, (pad, gap), !tight, cx.menu, out);
+    let logo_gap = if tight { TIGHT_LOGO_GAP } else { gap };
+    let (logo_response, logo_rect) = logo(&mut left, (pad, logo_gap), !tight, cx.menu, out);
     parts.push((Part::Logo, logo_rect));
-    left.add_space(gap);
+    left.add_space(logo_gap);
     let tabs_left = left.cursor().min.x;
     let tips = stage_tips(cx.inputs.doc, cx.greyed);
     if let Some(stage) = tabs::stage_tabs(&mut left, cx.stage, cx.greyed, [&tips[0], &tips[1], &tips[2]])
@@ -675,10 +685,13 @@ pub fn show_layout(ui: &mut Ui, cx: &HeaderCtx, out: &mut Vec<Command>) -> Heade
     let band = |x0: f32, x1: f32, h: f32| Rect::from_x_y_ranges(x0..=x1, (cy - h / 2.0)..=(cy + h / 2.0));
     parts.push((Part::StageTabs, band(tabs_left, left.cursor().min.x, m.button_h)));
     left.add_space(gap);
-    let (divider, _) = left.allocate_exact_size(vec2(p.frame.width, DIVIDER_H * m.s), Sense::hover());
-    left.painter().rect_filled(divider, 0.0, p.frame.color);
-    parts.push((Part::Divider, divider));
-    left.add_space(gap);
+    // Tight, the divider gives its room to the logo's gap (R89).
+    if !tight {
+        let (divider, _) = left.allocate_exact_size(vec2(p.frame.width, DIVIDER_H * m.s), Sense::hover());
+        left.painter().rect_filled(divider, 0.0, p.frame.color);
+        parts.push((Part::Divider, divider));
+        left.add_space(gap);
+    }
     let x0 = left.cursor().min.x;
 
     // The stage's buttons, measured.

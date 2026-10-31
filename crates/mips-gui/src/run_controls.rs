@@ -154,7 +154,7 @@ pub fn run_controls(ui: &UiState, sit: &RunSituation, speed: u32, breakpoints: u
             "Over",
             "F10",
             ui.can_step_over(),
-            "Step Over (F10): execute one instruction; a call (jal, jalr, bal) runs until it returns, so you stay \
+            "Step over (F10): execute one instruction; a call (jal, jalr, bal) runs until it returns, so you stay \
              in the current function. Breakpoints inside the call still stop it.",
             (step_why, ""),
             Action::StepOver,
@@ -163,7 +163,7 @@ pub fn run_controls(ui: &UiState, sit: &RunSituation, speed: u32, breakpoints: u
             "Out",
             "F11",
             ui.can_step_over(),
-            "Step Out (F11): run until the current function returns (jr $ra) and stop in its caller, just after \
+            "Step out (F11): run until the current function returns (jr $ra) and stop in its caller, just after \
              the call.",
             (step_why, ""),
             Action::StepOut,
@@ -352,6 +352,9 @@ mod tests {
             ]
         );
         assert_eq!((c.speed.as_str(), c.breakpoints.as_str()), ("Speed 1,000/s ▾", "Breakpoints 3"));
+        // The prose names the commands as the menu labels do (R59, R89).
+        assert!(c.over.tip.starts_with("Step over (F10): "), "{}", c.over.tip);
+        assert!(c.out.tip.starts_with("Step out (F11): "), "{}", c.out.tip);
     }
 
     #[test]

@@ -160,7 +160,7 @@ impl MipsApp {
         self.shell.last_stop_file = file;
     }
 
-    /// Step Over (F10) and Step Out (F11).
+    /// Step over (F10) and Step out (F11).
     pub(in crate::app) fn goal_step(&mut self, ctx: &egui::Context, kind: StepKind) {
         self.begin_command();
         if self.run.running {
@@ -232,7 +232,7 @@ impl MipsApp {
         if kind == StepKind::Out && self.machine.cpu.reg(RA) == 0 {
             self.log_run(
                 LogKind::Info,
-                "Step Out: $ra is 0, so no function called the code running now; it runs until the program \
+                "Step out: $ra is 0, so no function called the code running now; it runs until the program \
                  ends, a breakpoint or Pause (F6).",
                 pc,
             );

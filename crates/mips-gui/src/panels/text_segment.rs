@@ -28,9 +28,9 @@ use self::data_model::{DataModel, declaration_text};
 use self::failure::{FailureEvent, FailureModel};
 use self::model::{GotoTarget, RowModel, Section, SourceKind};
 use super::{Action, ListingKind, ListingSegment, ListingSelection, PanelCtx, RefTarget, Tab};
-use crate::assemble_stage::{BuildState, build_state};
+use crate::assemble_stage::{self, BuildState, build_state};
 use crate::breakpoint_list::BreakpointBook;
-use crate::build_report::{BuildReport, Outcome, QuickFix};
+use crate::build_report::{BuildReport, LintKind, Outcome, QuickFix};
 use crate::document::Document;
 use crate::format::{bin32, hex32};
 use crate::header;
@@ -251,6 +251,9 @@ pub struct TextSegmentPanel {
     follow_pc: bool,
     /// Show the BINARY column (Hex ▾ ▸ Hex + binary).
     show_binary: bool,
+    /// The strip (drawn before the table) had room for the Hex ▾ chip;
+    /// without it the BINARY column gives way too (R89: SOURCE stays readable).
+    binary_room: bool,
     /// The segment shown.
     segment: ListingSegment,
     /// Address of the selected code row. Only the user selects rows (click,
@@ -301,6 +304,7 @@ impl TextSegmentPanel {
         Self {
             follow_pc: true,
             show_binary: false,
+            binary_room: true,
             segment: ListingSegment::Text,
             selected: None,
             data_selected: None,
@@ -398,8 +402,14 @@ impl TextSegmentPanel {
 
         // At most one banner (WA §5.3.2): out of date, else assembled with warnings.
         let stale = !failed && program.is_some() && state == BuildState::Stale;
+        // The strip shows the one warning count (R89) when the assembler warned
+        // (lints alone keep the ok look, WA §2.4).
         let warnings = match (&build, state) {
-            (Some(b), BuildState::Ok { warnings }) if warnings > 0 && b.outcome == Outcome::Ok => Some(warnings),
+            (Some(b), BuildState::Ok { warnings })
+                if warnings > 0 && b.outcome == Outcome::Ok && b.warning_count() > 0 =>
+            {
+                Some(warnings)
+            }
             _ => None,
         };
         if !failed && program.is_some() {
@@ -470,7 +480,7 @@ impl TextSegmentPanel {
                         machine: &*cx.machine,
                         breakpoints: cx.breakpoints,
                         reg_names: cx.settings.reg_names,
-                        show_binary: self.show_binary,
+                        show_binary: self.show_binary && self.binary_room,
                         segment: self.segment,
                         selected: self.selected,
                         data_selected: self.data_selected,
@@ -597,12 +607,46 @@ impl TextSegmentPanel {
         let mut expansions = cx.settings.listing_show_expansions;
         let mark = if expansions { "☑" } else { "☐" };
         let hex_label = if self.show_binary { "Hex + binary ▾" } else { "Hex ▾" };
-        // In a narrow pane (or with large text) the chip says just "Expansions".
+        let gap = row.spacing().item_spacing.x;
+        // Another row of the strip under the first (narrow windows, large text).
+        let mut rows = 1;
+        let next_row = |ui: &mut Ui, rows: &mut usize| {
+            let top = rect.bottom() + (*rows - 1) as f32 * rect.height();
+            *rows += 1;
+            let r = Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), rect.height()));
+            let mut child = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(r)
+                    .id_salt(("listing-strip-row", *rows))
+                    .layout(Layout::left_to_right(Align::Center)),
+            );
+            child.spacing_mut().item_spacing.x = gap;
+            child
+        };
+        // In a narrow pane (or with large text) the chip says just
+        // "Expansions"; then the Hex ▾ chip gives way (and the BINARY column
+        // with it, R89); a chip that does not fit beside the segments at all
+        // goes to a second row.
         let full = format!("{mark} Show pseudo expansions");
+        let short = format!("{mark} {EXPANSIONS_SHORT}");
+        let (full_w, short_w, hex_w) =
+            (strip_chip_width(&row, &full), strip_chip_width(&row, &short), strip_chip_width(&row, hex_label));
         let room = inner.right() - row.cursor().left();
-        let needs = strip_chip_width(&row, &full) + strip_chip_width(&row, hex_label) + row.spacing().item_spacing.x;
-        let chip_label = if needs <= room { full } else { format!("{mark} {EXPANSIONS_SHORT}") };
-        if strip_chip(&mut row, &chip_label, p)
+        let (chip_label, show_hex, own_row) = if full_w + gap + hex_w <= room {
+            (full, true, false)
+        } else if short_w + gap + hex_w <= room {
+            (short, true, false)
+        } else if short_w <= room {
+            (short, false, false)
+        } else {
+            let label = if full_w + gap + hex_w <= inner.width() { full } else { short };
+            let w = strip_chip_width(&row, &label);
+            (label, w + gap + hex_w <= inner.width(), true)
+        };
+        self.binary_room = show_hex;
+        let mut own = own_row.then(|| next_row(ui, &mut rows));
+        let chips: &mut Ui = own.as_mut().unwrap_or(&mut row);
+        if strip_chip(chips, &chip_label, p)
             .on_hover_text(
                 "Show every real instruction a pseudo-instruction became. When this is off, the extra words \
                  are hidden and the first word's CODE shows +N.",
@@ -613,40 +657,34 @@ impl TextSegmentPanel {
             cx.settings.listing_show_expansions = expansions;
         }
 
-        let hex = strip_chip(&mut row, hex_label, p);
-        egui::Popup::menu(&hex).frame(menu::menu_frame(p)).gap(2.0).show(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.set_min_width(160.0 * s);
-            if menu::item(ui, MenuItem::new("Hex").check(!self.show_binary)).clicked() {
-                self.show_binary = false;
-                ui.close();
-            }
-            if menu::item(ui, MenuItem::new("Hex + binary").check(self.show_binary)).clicked() {
-                self.show_binary = true;
-                ui.close();
-            }
-        });
+        if show_hex {
+            let hex = strip_chip(chips, hex_label, p);
+            egui::Popup::menu(&hex).frame(menu::menu_frame(p)).gap(2.0).show(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.set_min_width(160.0 * s);
+                if menu::item(ui, MenuItem::new("Hex").check(!self.show_binary)).clicked() {
+                    self.show_binary = false;
+                    ui.close();
+                }
+                if menu::item(ui, MenuItem::new("Hex + binary").check(self.show_binary)).clicked() {
+                    self.show_binary = true;
+                    ui.close();
+                }
+            });
+        }
 
-        // Follow PC, Go to PC and the go-to box; on a second row of the strip
+        // Follow PC, Go to PC and the go-to box; on the next row of the strip
         // when they do not fit next to the chips (narrow windows, large text).
-        let mut extra = 0.0;
         if live {
-            let gap = row.spacing().item_spacing.x;
-            if row.cursor().left() + self.live_controls_width(&row) <= inner.right() {
-                self.live_controls(&mut row, program, &mut request);
+            let last: &mut Ui = own.as_mut().unwrap_or(&mut row);
+            if last.cursor().left() + self.live_controls_width(last) <= inner.right() {
+                self.live_controls(last, program, &mut request);
             } else {
-                extra = rect.height();
-                let second = Rect::from_min_size(pos2(inner.left(), rect.bottom()), vec2(inner.width(), extra));
-                let mut row2 = ui.new_child(
-                    UiBuilder::new()
-                        .max_rect(second)
-                        .id_salt("listing-strip-row2")
-                        .layout(Layout::left_to_right(Align::Center)),
-                );
-                row2.spacing_mut().item_spacing.x = gap;
-                self.live_controls(&mut row2, program, &mut request);
+                let mut below = next_row(ui, &mut rows);
+                self.live_controls(&mut below, program, &mut request);
             }
         }
+        let extra = (rows - 1) as f32 * rect.height();
         ui.painter().hline(rect.x_range(), rect.bottom() + extra - 0.5, Stroke::new(1.0, p.ink));
 
         // The hint on the right, only when it fits.
@@ -1283,17 +1321,31 @@ impl FooterInputs {
                 errors: b.errors.len() - b.follow_on_count(),
                 follow_on: b.follow_on_count(),
             },
-            // The status bar's counts (assembler errors and warnings).
-            (Some(b), true) => FooterKind::Failed { errors: b.error_count(), warnings: b.warning_count() },
+            // The status bar's counts (assembler errors; the Report's warnings).
+            (Some(b), true) => {
+                FooterKind::Failed { errors: b.error_count(), warnings: assemble_stage::report_warnings(cx.doc, b) }
+            }
             _ if cx.stage == Stage::Run => FooterKind::Run,
             _ => match state {
                 BuildState::Stale => FooterKind::Stale {
                     from: build.map_or_else(String::new, |b| header::time_label(b.when, std::time::SystemTime::now())),
                 },
-                BuildState::Ok { warnings } if warnings > 0 => {
+                BuildState::Ok { warnings } if warnings > 0 && build.is_none_or(|b| b.warning_count() > 0) => {
+                    // The lines of the warnings the count holds: the assembler's
+                    // and the unused-label lints' of the main file.
                     let mut lines: Vec<u32> = build
-                        .map(|b| b.diagnostics.iter().filter(|d| !d.is_error()).map(|d| d.loc.line).collect())
+                        .map(|b| {
+                            let lints = assemble_stage::build_lints(cx.doc, b);
+                            let unused = lints.iter().filter(|l| l.kind == LintKind::UnusedLabel && l.loc.file == 0);
+                            b.diagnostics
+                                .iter()
+                                .filter(|d| !d.is_error())
+                                .map(|d| d.loc.line)
+                                .chain(unused.map(|l| l.loc.line))
+                                .collect()
+                        })
                         .unwrap_or_default();
+                    lines.sort_unstable();
                     lines.dedup();
                     FooterKind::Warnings { count: warnings, lines }
                 }
@@ -1487,34 +1539,64 @@ struct Columns {
     basic: f32,
     line: f32,
     source: f32,
+    /// BASIC has room (else it gave way to SOURCE and is not drawn).
+    basic_shown: bool,
 }
 
 impl Columns {
-    /// The columns of a table `width` wide: BASIC gives up room (its text is
-    /// cut with "…") so that LINE and the start of SOURCE stay in view in a
-    /// narrow pane or with large text.
+    /// The columns of a table `width` wide. SOURCE keeps [`SOURCE_MIN_PX`]
+    /// in a narrow pane or with large text (R89): first BASIC gives up room
+    /// (its text is cut with "…") down to [`BASIC_MIN_PX`], then ADDRESS and
+    /// CODE shrink to their eight digits, then BASIC gives way altogether,
+    /// then BINARY. SOURCE takes what is left after that.
     fn new(ui: &Ui, show_binary: bool, width: f32) -> Self {
         let s = metrics(ui).s;
         let w = |px: f32| crate::wb::metrics::text_w(ui, px, true);
         let narrow = ui.ctx().content_rect().width() < 1280.0;
-        let addr = 24.0 * s;
-        let code = addr + w(92.0);
-        // BINARY is 280 board px, but never narrower than its 39 characters.
-        let bits = {
+        let (digit, gap) = {
             let font = text::font(ui, TypeRole::CodeSmall);
-            ui.ctx().fonts_mut(|f| f.glyph_width(&font, '0')) * 39.0 + 12.0 * s
+            (ui.ctx().fonts_mut(|f| f.glyph_width(&font, '0')), 8.0 * s)
         };
-        let (binary, basic) = if show_binary {
-            (Some(code + w(92.0)), code + w(92.0) + w(280.0).max(bits))
+        let addr = 24.0 * s;
+        // BINARY is 280 board px, but never narrower than its 39 characters.
+        let binary_w = show_binary.then(|| w(280.0).max(digit * 39.0 + 12.0 * s));
+        let line_w = w(40.0);
+        // What ADDRESS, CODE and BASIC may take.
+        let room = width - addr - line_w - w(SOURCE_MIN_PX) - binary_w.unwrap_or(0.0);
+        let hex_full = w(92.0);
+        // Eight digits and the cell gap; CODE also keeps room for its "+N" badge.
+        let (addr_min, code_min) = (digit * 8.0 + gap + 4.0 * s, digit * 8.0 + gap + w(22.0));
+        if binary_w.is_some() && room < addr_min + code_min {
+            // BINARY gives way last, before SOURCE would.
+            return Self::new(ui, false, width);
+        }
+        let basic_full = w(if narrow { 180.0 } else { 220.0 });
+        let basic_min = w(BASIC_MIN_PX);
+        let (addr_w, code_w, basic_w) = if 2.0 * hex_full + basic_min <= room {
+            (hex_full, hex_full, basic_full.min(room - 2.0 * hex_full))
+        } else if addr_min + code_min + basic_min <= room {
+            // ADDRESS and CODE give up what BASIC still needs.
+            let half = (room - addr_min - code_min - basic_min) / 2.0;
+            let addr_w = (addr_min + half).min(hex_full.max(addr_min));
+            let code_w = (code_min + half).min(hex_full.max(code_min));
+            (addr_w, code_w, (room - addr_w - code_w).max(basic_min))
         } else {
-            (None, code + w(92.0))
+            (addr_min, code_min, 0.0)
         };
-        let line = (basic + w(if narrow { 180.0 } else { 220.0 })).min(width - w(40.0) - w(SOURCE_MIN_PX));
-        let line = line.max(basic + w(60.0));
-        let source = line + w(40.0);
-        Columns { addr, code, binary, basic, line, source }
+        let code = addr + addr_w;
+        let (binary, basic) = match binary_w {
+            Some(b) => (Some(code + code_w), code + code_w + b),
+            None => (None, code + code_w),
+        };
+        let basic_shown = basic_w >= basic_min - 0.5;
+        let line = basic + if basic_shown { basic_w } else { 0.0 };
+        let source = line + line_w;
+        Columns { addr, code, binary, basic, line, source, basic_shown }
     }
 }
+
+/// The least room (board px) BASIC keeps before it gives way altogether.
+const BASIC_MIN_PX: f32 = 60.0;
 
 /// The least room (board px) SOURCE keeps in a narrow listing.
 const SOURCE_MIN_PX: f32 = 120.0;
@@ -1639,7 +1721,9 @@ impl TextSegmentPanel {
             if let Some(b) = cols.binary {
                 put(b, "BINARY", None);
             }
-            put(cols.basic, "BASIC", None);
+            if cols.basic_shown {
+                put(cols.basic, "BASIC", None);
+            }
             put(0.0, "LINE", Some(cols.source - 10.0 * s));
             put(cols.source, "SOURCE", None);
             crate::wb::table::dashed_rule(painter, head_rect.bottom(), rect.x_range(), p.dashed);
@@ -1811,9 +1895,10 @@ fn code_row(ui: &mut Ui, v: &TableView, cols: &Columns, rect: Rect, index: usize
             }
             put(&bits, at(b), code_color);
         }
-        // BASIC.
+        // BASIC (unless it gave way to SOURCE).
         let basic_w = cols.line - cols.basic - gap;
         match &basic {
+            _ if !cols.basic_shown => {}
             Some(text_) => put(&cell(ui, &[(text_, fmt(ink.basic))], basic_w), at(cols.basic), ink.basic),
             None => {
                 let bad = format!(".word {}", hex32(word));
@@ -2017,7 +2102,9 @@ fn data_row(ui: &mut Ui, v: &TableView, cols: &Columns, rect: Rect, index: usize
         if let Some(b) = cols.binary {
             put(&cell(ui, &[(&bin32(row.word), fmt(ink.code))], cols.basic - b - gap), at(b), ink.code);
         }
-        put(&cell(ui, &[(&row.basic, fmt(ink.basic))], cols.line - cols.basic - gap), at(cols.basic), ink.basic);
+        if cols.basic_shown {
+            put(&cell(ui, &[(&row.basic, fmt(ink.basic))], cols.line - cols.basic - gap), at(cols.basic), ink.basic);
+        }
         if row.first {
             let loc = model::loc_text(v.program, row.loc);
             let laid = cell(ui, &[(&loc, fmt(ink.line))], cols.source - cols.line - 10.0 * s);

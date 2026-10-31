@@ -7,7 +7,7 @@
 //! `Document` methods; only [`stale_strip`], which draws inside a dock tab,
 //! asks the document for its stale hunks.
 
-use crate::build_report::{BuildReport, LintKind, Outcome};
+use crate::build_report::{BuildReport, Lint, LintKind, Outcome};
 use crate::commands::{AsmState, Command, UiState};
 use crate::document::Document;
 use crate::header::{self, HeaderAction, HeaderControl, StageHeader, StageInputs};
@@ -34,11 +34,15 @@ pub enum BuildState {
     /// Nothing assembled since the document was opened.
     None,
     /// The last assembly succeeded and still matches the source. `warnings`
-    /// counts the assembler's warnings (the visual "warnings" outcome, WA §2.4).
+    /// is the Report's count (WA §2.4): the assembler's warnings plus the
+    /// unused-label lints, the one number the listing strip, the header hint,
+    /// the Report and the status bar show. Whether the build *looks* warned
+    /// (the visual "warnings" outcome) is [`warned`]: lints alone keep the ok look.
     Ok { warnings: usize },
     /// The last assembly succeeded, but the source or an `.include`d file changed since.
     Stale,
-    /// The last assembly failed; `missing` counts the includes it could not read.
+    /// The last assembly failed; `missing` counts the includes it could not
+    /// read. `warnings` is the Report's count, as for `Ok`.
     Failed { errors: usize, warnings: usize, missing: usize },
 }
 
@@ -56,8 +60,8 @@ fn missing_includes(build: &BuildReport) -> usize {
 pub fn build_state(doc: &Document, ui: &UiState) -> BuildState {
     match &doc.last_build {
         Some(build) => {
-            let errors = build.diagnostics.iter().filter(|d| d.is_error()).count();
-            let warnings = build.diagnostics.len() - errors;
+            let errors = build.error_count();
+            let warnings = report_warnings(doc, build);
             match build.outcome {
                 Outcome::Failed => BuildState::Failed { errors, warnings, missing: missing_includes(build) },
                 Outcome::Ok if build.revision != doc.revision || doc.includes_changed => BuildState::Stale,
@@ -119,16 +123,29 @@ fn doc_includes(doc: &Document) -> Vec<String> {
     }
 }
 
-/// Assembler warnings plus the unused-label lints of the build's revision:
-/// the Report's warning count (WA §2.4).
-fn report_warnings(doc: &Document, build: Option<&BuildReport>, assembler: usize) -> usize {
-    let lints = match build {
-        Some(b) if doc.live.revision == b.revision => {
-            doc.live.lints.iter().filter(|l| l.kind == LintKind::UnusedLabel).count()
-        }
-        _ => 0,
-    };
-    assembler + lints
+/// The lints that go with `build`: those of its revision, or, once the
+/// source has moved on (stale), those of the newer text, so the stale Report
+/// keeps its warning cards (WbAssembleStale) with lines that match the
+/// editor. Lints older than the build are never counted.
+pub fn build_lints<'a>(doc: &'a Document, build: &BuildReport) -> &'a [Lint] {
+    if doc.live.revision >= build.revision { &doc.live.lints } else { &[] }
+}
+
+/// The warnings of `build` as the Report counts them (WA §2.4): the
+/// assembler's plus the unused-label lints (see [`build_lints`]).
+pub fn report_warnings(doc: &Document, build: &BuildReport) -> usize {
+    build.warning_count() + build_lints(doc, build).iter().filter(|l| l.kind == LintKind::UnusedLabel).count()
+}
+
+/// Whether the last assembly has the visual "warnings" outcome (WA §2.4):
+/// the assembler warned. Lint warnings alone keep the ok look (board
+/// WbAssemble: "0 ERRORS · 1 WARNING" under a green ● ASSEMBLED), though
+/// they are counted in [`BuildState`]'s `warnings`.
+pub fn warned(doc: &Document, ui: &UiState) -> bool {
+    match &doc.last_build {
+        Some(build) => build.warning_count() > 0,
+        None => matches!(ui.asm, AsmState::Ok { warnings } if warnings > 0),
+    }
 }
 
 /// `ENTRY main @ 0x00400000` (label case kept), or `ENTRY 0x00400000` without a label.
@@ -185,6 +202,7 @@ pub fn header(inputs: &StageInputs) -> StageHeader {
     let blank = !write_stage::assemble_available(doc);
     let auto = inputs.settings.auto_assemble;
     let state = build_state(doc, ui);
+    let warned = warned(doc, ui);
 
     let mut assemble = match state {
         BuildState::None => control("Assemble", None, Some("F3"), HeaderAction::Cmd(Command::Act(Action::Assemble))),
@@ -222,13 +240,13 @@ pub fn header(inputs: &StageInputs) -> StageHeader {
     };
     const START_TIP: &str = "Start run (F5): run the program until a breakpoint, input or the end.";
     let (primary, hint) = match state {
-        BuildState::Ok { warnings: 0 } => (
+        BuildState::Ok { warnings } if warnings > 0 && warned => {
+            (primary("Start run", true, START_TIP, None), Some((warnings_hint(warnings), Tone::Warn)))
+        }
+        BuildState::Ok { .. } => (
             primary("Start run", true, START_TIP, None),
             Some(("or Step F7 to begin one instruction at a time".to_string(), Tone::Muted)),
         ),
-        BuildState::Ok { warnings } => {
-            (primary("Start run", true, START_TIP, None), Some((warnings_hint(warnings), Tone::Warn)))
-        }
         BuildState::Stale if auto => (
             primary(
                 "Re-assemble & run",
@@ -289,11 +307,12 @@ pub fn status(inputs: &StageInputs) -> StatusLine {
     let (lead, items, right) = match state {
         BuildState::Ok { warnings } => {
             let program = build.and_then(|b| b.program.as_deref()).or(inputs.machine.program.as_deref());
-            let mut items = vec![header::status_item(files), counts_item(0, report_warnings(doc, build, warnings))];
+            // One count (R89): the lead and the counts item show the same number.
+            let mut items = vec![header::status_item(files), counts_item(0, warnings)];
             if let Some(program) = program {
                 items.push(header::status_item(entry_item(program, inputs.settings.machine.start_at_main)));
             }
-            let lead = if warnings == 0 {
+            let lead = if warnings == 0 || !warned(doc, inputs.ui) {
                 lead(Icon::Dot, "ASSEMBLED", StatusRole::Ok)
             } else {
                 lead(

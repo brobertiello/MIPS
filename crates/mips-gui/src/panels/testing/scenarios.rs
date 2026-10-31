@@ -35,7 +35,8 @@ pub enum Scenario {
     WriteEncoding,
     /// Assemble: a clean build.
     AssembleOk,
-    /// Assemble: a build with warnings (the Report in front).
+    /// Assemble: a build with warnings (the Report in front): one from the
+    /// assembler (`.ent`) and one unused-label lint, two in every count (R89).
     AssembleWarnings,
     /// Assemble: the source changed since the build.
     AssembleStale,
@@ -302,9 +303,11 @@ pub fn scenario_app(s: Scenario) -> ScenarioApp {
             a
         }
         AssembleWarnings => {
-            let mut a = ScenarioApp::new(size, &format!("        .ent main\n{PROGRAM}"));
+            let src = format!("        .ent main\n{PROGRAM}        .data\nunused: .word 7\n");
+            let mut a = ScenarioApp::new(size, &src);
             a.act(Action::Assemble);
             assert!(a.app.machine.program.is_some() && !a.app.doc.diagnostics.is_empty(), "a warning");
+            assert!(!a.app.doc.live.lints.is_empty(), "an unused label");
             a
         }
         AssembleStale => {

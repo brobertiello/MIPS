@@ -255,9 +255,33 @@ fn very_large_text_draws_tight_until_it_fits_again() {
     let narrow = layout(960.0);
     assert!(narrow.tight, "960 px at 24 pt is tight");
     assert_tidy(&narrow, 960.0, "tight");
+    // R89: tight, the divider gives its room to the logo, which keeps its gap
+    // from the stage tabs (in every stage).
+    assert!(rect_of(&narrow, Part::Divider).is_none(), "no divider when tight");
+    for stage in [Stage::Write, Stage::Assemble, Stage::Run] {
+        let _ = frame(&ctx, &fx, stage, &run, 960.0, Vec::new());
+        let (layout, _, output) = frame(&ctx, &fx, stage, &run, 960.0, Vec::new());
+        assert!(layout.tight, "{stage:?}");
+        assert_tidy(&layout, 960.0, "tight");
+        let logo_right = text_rect(&output, APP_BRAND).expect("the logo").right();
+        let tabs = rect_of(&layout, Part::StageTabs).expect("the stage tabs");
+        assert!(tabs.left() - logo_right >= TIGHT_LOGO_GAP - 1.0, "{stage:?}: {logo_right} → {tabs:?}");
+    }
     // Back at full width: normal again (and stays so).
     assert!(!layout(1440.0).tight);
     assert!(!layout(1440.0).tight);
+}
+
+/// The rect of the painted text `needle` (a whole galley), if painted.
+fn text_rect(output: &egui::FullOutput, needle: &str) -> Option<egui::Rect> {
+    fn find(shape: &egui::Shape, needle: &str) -> Option<egui::Rect> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == needle => Some(t.galley.rect.translate(t.pos.to_vec2())),
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, needle)),
+            _ => None,
+        }
+    }
+    output.shapes.iter().find_map(|c| find(&c.shape, needle))
 }
 
 /// The centre of the painted text `needle` (a whole galley), if painted.

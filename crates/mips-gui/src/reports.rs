@@ -27,6 +27,13 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 /// Log line after a successful assembly.
 pub fn assemble_success(program: &Program, name: &str) -> String {
+    assemble_success_with(program, name, program.diagnostics.len())
+}
+
+/// [`assemble_success`] naming `warnings` warnings: the Report's count (the
+/// assembler's plus the unused-label lints, WA §2.4), so the log line agrees
+/// with the Report, the listing strip and the status bar (R89).
+pub fn assemble_success_with(program: &Program, name: &str, warnings: usize) -> String {
     let words = program.instruction_count();
     let mut text = format!(
         "Assembled {name}: {} ({} bytes) and {} of data",
@@ -34,7 +41,6 @@ pub fn assemble_success(program: &Program, name: &str) -> String {
         group_thousands(words as u64 * 4),
         plural(program.data_size(), "byte", "bytes"),
     );
-    let warnings = program.diagnostics.len();
     if warnings > 0 {
         text.push_str(&format!(", with {}", plural(warnings, "warning", "warnings")));
     }

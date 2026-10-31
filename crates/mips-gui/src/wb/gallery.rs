@@ -753,7 +753,7 @@ fn menu_panel(ui: &mut Ui, marks: &Marks) {
         ("sorting_lab.asm", None, None, true, true, false, false),
         ("Examples", None, None, true, false, true, false),
         ("Save", Some("Ctrl+S"), None, true, false, false, true),
-        ("Save As…", Some("Ctrl+Shift+S"), None, true, false, false, false),
+        ("Save As…", Some("Ctrl+\u{21e7}+S"), None, true, false, false, false),
         ("Export", None, None, true, false, true, true),
         ("Text segment as hex words…", None, None, true, true, false, false),
         ("Data segment dump…", None, None, true, true, false, true),
@@ -891,7 +891,7 @@ fn tool_and_tip(ui: &mut Ui, marks: &Marks) {
     WbButton::new("Go to first error in Write").kind(ButtonKind::DangerPrimary).show(&mut row);
     WbButton::new("Settings").icon(Icon::Gear).kind(ButtonKind::IconOnly).show(&mut row);
     WbButton::new("?").kind(ButtonKind::IconOnly).show(&mut row);
-    key_chip(&mut row, "Ctrl+Shift+S");
+    key_chip(&mut row, "Ctrl+\u{21e7}+S");
 
     let spec = ToolSpec {
         id: egui::Id::new("gallery-breakpoints"),

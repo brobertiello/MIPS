@@ -92,6 +92,8 @@ fn the_shortcuts_window_lists_every_row_in_three_themes() {
             assert!(all.iter().any(|t| t.contains(row.label.trim_end_matches(" ▸ Larger / Smaller"))), "{}", row.label);
             let chip = shortcuts::keys_text(&ctx, row.keys);
             let chip = if chip.is_empty() { MENU_CHIP.to_string() } else { chip };
+            // ⇧ is painted (Icon::Shift) over a space of the text (R89).
+            let chip = chip.replace('\u{21e7}', " ");
             assert!(all.contains(&chip), "{theme:?}: chip {chip}");
         }
         assert!(all.iter().any(|t| t == "Ctrl+Z / Y"), "the combined undo row");

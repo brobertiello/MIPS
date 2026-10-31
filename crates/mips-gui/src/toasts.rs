@@ -127,8 +127,9 @@ pub fn look(p: &Palette, kind: NoticeKind, undo: bool) -> Look {
         close: p.muted,
     };
     match kind {
-        // The boards draw ↺ as an open circle with its head on top: the round arrow.
-        _ if undo => dark(Icon::Refresh),
+        // The boards draw ↺ as an open circle with its head on top: the round
+        // counter-clockwise arrow (R49, R88).
+        _ if undo => dark(Icon::UndoRound),
         NoticeKind::Info => dark(Icon::Info),
         NoticeKind::Success => light(p.ok, Icon::Check),
         NoticeKind::Warning => light(p.warn, Icon::Warn),

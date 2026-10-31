@@ -306,7 +306,13 @@ pub fn tool_window_resizing<R>(
     let width = clamp_window(ctx, vec2(spec.width * s, 0.0)).x;
     let title_h = if spec.title_h > 0.0 { spec.title_h } else { TOOL_TITLE_H } * s;
     let mut close_clicked = false;
-    let shown = egui::Window::new(spec.title)
+    let mut window = egui::Window::new(spec.title);
+    if resize.y && !resize.x {
+        // Grows down from its content's height (egui's default window is 420
+        // tall): the content makes it taller on the first frame.
+        window = window.default_height(title_h);
+    }
+    let shown = window
         .id(spec.id)
         .title_bar(false)
         .frame(window_frame(&p).shadow(tool_shadow(&p)))

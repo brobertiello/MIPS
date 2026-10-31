@@ -15,7 +15,7 @@ use crate::wb::window::{self, ToolAnchor, ToolSpec};
 use crate::wb::{Icon, TypeRole, focus, icons, metrics};
 use eframe::egui::text::TextWrapping;
 use eframe::egui::{
-    self, Color32, CursorIcon, Id, Painter, Rect, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    self, Color32, CursorIcon, Id, Painter, Rect, Sense, Stroke, Ui, Vec2, Vec2b, WidgetInfo, WidgetType, pos2, vec2,
 };
 
 /// The window's id (kept from the old window, so its stored position stays).
@@ -210,7 +210,8 @@ pub fn show(ctx: &egui::Context, open: &mut bool, view: &View, anchor: ToolAncho
             header_events.push(BreakpointEvent::SetAllEnabled(enable));
         }
     };
-    window::tool_window(ctx, open, spec, extras, |ui| body(ui, view, &mut events));
+    // Resizable vertically only (WN §9, R73): a taller window gives the list more rows.
+    window::tool_window_resizing(ctx, open, spec, Vec2b::new(false, true), extras, |ui| body(ui, view, &mut events));
     header_events.extend(events);
     header_events
 }
@@ -227,16 +228,24 @@ fn body(ui: &mut Ui, view: &View, events: &mut Vec<BreakpointEvent>) {
     let pad = PAD_X_PX * metrics(ui).s;
     let cols = Columns::of(ui, left + pad, left + width - pad);
     header_row(ui, &cols, width);
+    // The list is as tall as its rows, or as the room a taller (resized)
+    // window leaves above the footer, and at most MAX_LIST_SHARE of the app
+    // window; then it scrolls.
     let max_h = ui.ctx().content_rect().height() * MAX_LIST_SHARE;
-    egui::ScrollArea::vertical().id_salt("mips-breakpoint-rows").max_height(max_h).auto_shrink([false, true]).show(
-        ui,
-        |ui| {
+    let rows_h = view.rows.len() as f32 * ROW_H_PX * metrics(ui).s;
+    let room = ui.available_height() - footer_height(ui);
+    let list_h = rows_h.max(room).min(max_h);
+    egui::ScrollArea::vertical()
+        .id_salt("mips-breakpoint-rows")
+        .min_scrolled_height(list_h)
+        .max_height(list_h)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             for row in view.rows {
                 row_ui(ui, row, &cols, view.hot == Some(row.addr), events);
             }
-        },
-    );
+        });
     footer_hint(ui);
 }
 
@@ -393,18 +402,26 @@ fn row_ui(ui: &mut Ui, row: &BreakpointRow, cols: &Columns, hot: bool, events: &
 /// The footer hint: padding 10 × 14, `Ui` role, `muted`.
 fn footer_hint(ui: &mut Ui) {
     let p = palette(ui);
-    let s = metrics(ui).s;
+    let hint = footer_text(ui);
     let width = ui.available_width();
-    let pad = vec2(PAD_X_PX, 10.0) * s;
-    let hint = text::glyph_text(
-        ui,
-        TypeRole::Ui,
-        FOOTER_HINT,
-        Color32::PLACEHOLDER,
-        TextWrapping::wrap_at_width((width - 2.0 * pad.x).max(1.0)),
-    );
+    let pad = footer_pad(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(width, hint.size().y + 2.0 * pad.y), Sense::hover());
     hint.paint(ui.painter(), rect.min + pad, p.muted);
+}
+
+fn footer_pad(ui: &Ui) -> Vec2 {
+    vec2(PAD_X_PX, 10.0) * metrics(ui).s
+}
+
+fn footer_text(ui: &Ui) -> GlyphText {
+    let pad = footer_pad(ui);
+    let wrap = TextWrapping::wrap_at_width((ui.available_width() - 2.0 * pad.x).max(1.0));
+    text::glyph_text(ui, TypeRole::Ui, FOOTER_HINT, Color32::PLACEHOLDER, wrap)
+}
+
+/// The footer hint's height, padding included.
+fn footer_height(ui: &Ui) -> f32 {
+    footer_text(ui).size().y + 2.0 * footer_pad(ui).y
 }
 
 /// No breakpoints (WN §9): the pending sentence when some wait for an

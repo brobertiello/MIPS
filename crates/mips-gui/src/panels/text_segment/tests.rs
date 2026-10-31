@@ -1052,3 +1052,35 @@ fn listing_glyphs_render() {
         }
     }
 }
+
+/// R89: in the 1024 px listing (578 px) SOURCE stays readable, also at 24 pt
+/// and with BINARY on: BASIC, then ADDRESS and CODE, then BASIC altogether,
+/// then BINARY give way first; the columns stay in order.
+#[test]
+fn source_keeps_its_room_in_a_narrow_listing_with_large_text() {
+    for (pt, screen) in [(14.0, 1440.0), (14.0, 1024.0), (24.0, 1440.0), (24.0, 1024.0), (24.0, 960.0)] {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        appearance::apply(&ctx, StyleKey { theme: ThemeChoice::Light, body: pt, mono: pt });
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(screen, 768.0))),
+            ..Default::default()
+        };
+        ctx.run_ui(input.clone(), |_| {}).textures_delta.clear();
+        let mut out = ctx.run_ui(input, |ui| {
+            let digit = ui.ctx().fonts_mut(|f| f.glyph_width(&text::font(ui, TypeRole::CodeSmall), '0'));
+            let width = if screen > 1300.0 { 880.0 } else { 578.0 };
+            for binary in [false, true] {
+                let c = Columns::new(ui, binary, width);
+                let what = format!("{pt} pt, {width} px, binary {binary}: {c:?}");
+                assert!(width - c.source >= 12.0 * digit, "SOURCE readable: {what}");
+                assert!(c.addr < c.code && c.code < c.basic && c.basic <= c.line && c.line < c.source, "{what}");
+                assert!(c.code - c.addr >= 8.0 * digit && c.basic - c.code >= 8.0 * digit, "eight digits: {what}");
+                if pt == 14.0 && !binary {
+                    assert!(c.basic_shown, "BASIC stays at 14 pt: {what}");
+                }
+            }
+        });
+        out.textures_delta.clear();
+    }
+}

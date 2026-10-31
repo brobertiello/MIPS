@@ -127,7 +127,7 @@ fn looks_follow_the_kind_table() {
         let undo = look(&p, NoticeKind::Info, true);
         assert_eq!(
             (undo.fill, undo.disc.1, undo.action, undo.close),
-            (p.status_bg, Icon::Refresh, p.status_info, p.status_info)
+            (p.status_bg, Icon::UndoRound, p.status_info, p.status_info)
         );
     }
 }

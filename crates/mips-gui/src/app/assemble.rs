@@ -3,7 +3,7 @@
 
 use super::{AssembleOutcome, MipsApp};
 use crate::breakpoint_list;
-use crate::build_report::{BuildReport, LiveState, Outcome};
+use crate::build_report::{BuildReport, LintKind, LiveState, Outcome};
 use crate::files;
 use crate::lints;
 use crate::live_check::LiveKey;
@@ -73,6 +73,8 @@ impl MipsApp {
         self.doc.set_problem_options(self.settings.live_check, self.settings.lint_hints);
         let names = lints::doc_names(&self.doc.text);
         let lints = lints::run(&self.doc.text, &names, program.as_deref(), opts.delay_slots, self.settings.lint_hints);
+        // The Report counts the unused-label lints as warnings; so does the log line (R89).
+        let unused_labels = lints.iter().filter(|l| l.kind == LintKind::UnusedLabel).count();
         let live = LiveState {
             revision,
             diagnostics: report.diagnostics.clone(),
@@ -101,7 +103,8 @@ impl MipsApp {
         }
         let outcome = match program {
             Some(program) => {
-                let summary = reports::assemble_success(&program, &name);
+                let summary =
+                    reports::assemble_success_with(&program, &name, program.diagnostics.len() + unused_labels);
                 let warnings = program.diagnostics.clone();
                 let mut config = self.settings.machine.clone();
                 config.working_dir = base_dir;

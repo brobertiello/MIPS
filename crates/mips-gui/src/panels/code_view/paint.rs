@@ -40,6 +40,9 @@ pub const OPERANDS_PAD_PX: f32 = 8.0;
 /// Panels narrower than this get the narrow operand column.
 pub const NARROW_PX: f32 = 640.0;
 pub const HINT_LEFT_PX: f32 = 10.0;
+/// The narrowest room a hint or a comment is cut into; with less it is
+/// dropped from the row (and shown in its tooltip).
+pub const HINT_MIN_PX: f32 = 28.0;
 pub const HINT_RIGHT_PX: f32 = 14.0;
 /// The breakpoint dot's diameter.
 pub const DOT_PX: f32 = 10.0;
@@ -326,24 +329,9 @@ fn layout_row(
 
     let number = one_line(ui, &[(&super::lines::line_number(line.loc.line), fmt(&regular, ink.number))], f32::INFINITY);
 
-    // The hint first: the comment gets what is left of the row.
-    let hint_laid = hint.filter(|h| !h.text.is_empty()).map(|h| {
-        let weight = hint_weight(look.kind, h.strong);
-        let font = text::font_weighted(ui, TypeRole::CodeHint, weight);
-        one_line(ui, &[(&h.text, fmt(&font, ink.hint))], (width - cols.comment).max(40.0))
-    });
-    let hint_room = hint_laid.as_ref().map_or(cols.hint_right, |h| h.size().x + cols.hint_left + cols.hint_right);
-
     let has_statement = !line.mnemonic.is_empty();
-    let label = (!line.labels.is_empty()).then(|| {
-        // A label on a line of its own runs on to the right; next to a mnemonic it is cut.
-        let max = if has_statement { cols.mnemonic - cols.label - 4.0 } else { width - hint_room - cols.label };
-        let laid = one_line(ui, &[(&line.labels, fmt(&strong, ink.label))], max);
-        if laid.galley.elided {
-            elided.push(line.labels.clone());
-        }
-        laid
-    });
+    // The statement first: its mnemonic and operands are never covered. The
+    // operands are cut at the row's end in a narrow panel with large text.
     let mnemonic = has_statement.then(|| {
         let font = if matches!(line.mn_kind, Some(MnKind::Real | MnKind::Pseudo)) { &strong } else { &regular };
         one_line(ui, &[(&line.mnemonic, fmt(font, ink.mnemonic))], f32::INFINITY)
@@ -356,9 +344,45 @@ fn layout_row(
     let operands = (!line.operands.is_empty()).then(|| {
         let runs = operand_runs(&line.operands, &fmt(&regular, ink.operands), &fmt(&regular, ink.string));
         let refs: Vec<(&str, TextFormat)> = runs.iter().map(|(t, f)| (t.as_str(), f.clone())).collect();
-        let laid = one_line(ui, &refs, cols.comment - cols.operands_pad - operands_x);
+        let end = (cols.comment - cols.operands_pad).min(width - cols.hint_right);
+        let laid = one_line(ui, &refs, end - operands_x);
         if laid.galley.elided {
             elided.push(line.operands.clone());
+        }
+        laid
+    });
+    let statement_end = match (&operands, &mnemonic) {
+        (Some(o), _) => operands_x + o.size().x,
+        (None, Some(m)) => cols.mnemonic + m.size().x,
+        (None, None) => cols.label,
+    };
+
+    // Then the hint, right-aligned in the room the statement leaves (R89): it
+    // is cut with "…" there, or dropped when not even a few characters fit
+    // (its text is then in the row's tooltip). The comment gets what is left.
+    let hint_laid = hint.filter(|h| !h.text.is_empty()).and_then(|h| {
+        let weight = hint_weight(look.kind, h.strong);
+        let font = text::font_weighted(ui, TypeRole::CodeHint, weight);
+        let free = width - cols.hint_right - cols.hint_left - if has_statement { statement_end } else { cols.label };
+        let max = (width - cols.comment).max(40.0).min(free);
+        if max < text_w(ui, HINT_MIN_PX, true) {
+            elided.push(h.text.clone());
+            return None;
+        }
+        let laid = one_line(ui, &[(&h.text, fmt(&font, ink.hint))], max);
+        if laid.galley.elided {
+            elided.push(h.text.clone());
+        }
+        Some(laid)
+    });
+    let hint_room = hint_laid.as_ref().map_or(cols.hint_right, |h| h.size().x + cols.hint_left + cols.hint_right);
+
+    let label = (!line.labels.is_empty()).then(|| {
+        // A label on a line of its own runs on to the right; next to a mnemonic it is cut.
+        let max = if has_statement { cols.mnemonic - cols.label - 4.0 } else { width - hint_room - cols.label };
+        let laid = one_line(ui, &[(&line.labels, fmt(&strong, ink.label))], max);
+        if laid.galley.elided {
+            elided.push(line.labels.clone());
         }
         laid
     });
@@ -366,12 +390,18 @@ fn layout_row(
         Some(o) => cols.comment.max(operands_x + o.size().x + space),
         None => cols.comment,
     };
-    let comment = (!line.comment.is_empty()).then(|| {
-        let laid = one_line(ui, &[(&line.comment, fmt(&regular, ink.comment))], width - hint_room - comment_x);
-        if laid.galley.elided {
-            elided.push(line.comment.clone());
+    let comment = (!line.comment.is_empty()).then_some(line.comment.as_str()).and_then(|c| {
+        let room = width - hint_room - comment_x;
+        if room < text_w(ui, HINT_MIN_PX, true) {
+            // No room left for even "…": the comment is in the tooltip only.
+            elided.push(c.to_string());
+            return None;
         }
-        laid
+        let laid = one_line(ui, &[(c, fmt(&regular, ink.comment))], room);
+        if laid.galley.elided {
+            elided.push(c.to_string());
+        }
+        Some(laid)
     });
     RowText { stamp, number, label, mnemonic, operands, comment, hint: hint_laid, operands_x, comment_x, elided }
 }
