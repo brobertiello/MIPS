@@ -325,3 +325,34 @@ fn hover_text_stays_above_the_modal_after_a_click() {
     let top = ctx.memory(|m| m.areas().top_layer_id(MODAL_ORDER)).unwrap();
     assert_ne!(top.id, shortcuts_id(), "the tooltip is still above the modal");
 }
+
+/// No row label is cut with "…" at 1440 px in any theme: the window widens
+/// when Phosphor's monospaced labels need more than the board's 860 px.
+#[test]
+fn no_shortcut_label_is_cut_in_any_theme() {
+    let labels: Vec<&str> = shortcuts::HELP.iter().flat_map(|s| s.rows).map(|r| r.label).collect();
+    for theme in THREE {
+        let ctx = themed(theme);
+        let mut open = true;
+        let out = settle(&ctx, |ctx| {
+            shortcuts_window(ctx, &mut open);
+        });
+        let mut cut = Vec::new();
+        let mut seen = 0;
+        for clipped in &out.shapes {
+            // A label with a painted glyph (View ▸ Larger) is laid out with the glyph's room.
+            if let egui::Shape::Text(t) = &clipped.shape
+                && !t.galley.text().trim().is_empty()
+                && labels.iter().any(|l| l.contains(t.galley.text().trim()))
+            {
+                seen += 1;
+                if t.galley.elided {
+                    cut.push(t.galley.text().to_string());
+                }
+            }
+        }
+        let plain = labels.iter().filter(|l| l.is_ascii()).count();
+        assert!(seen >= plain, "{theme:?}: every row is drawn ({seen} of {plain})");
+        assert!(cut.is_empty(), "{theme:?}: cut labels {cut:?}");
+    }
+}
