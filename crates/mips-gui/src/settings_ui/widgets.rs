@@ -268,7 +268,8 @@ pub fn slider_chip(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive
                 ] {
                     w.bg_fill = p.ink;
                     w.weak_bg_fill = p.ink;
-                    w.fg_stroke = Stroke::new(1.0, p.ink);
+                    // No outline on the knob: an outline would make it 9–10 px, not 8.
+                    w.fg_stroke = Stroke::NONE;
                     w.bg_stroke = Stroke::NONE;
                     w.corner_radius = CornerRadius::ZERO;
                 }
