@@ -257,12 +257,7 @@ fn right_side(ui: &mut Ui, view: &mut ViewState, delay_slots: bool) {
         let (r, resp) = ui.allocate_exact_size(laid.size(), Sense::hover());
         laid.paint(ui.painter(), r.min, p.muted);
         if laid.galley.elided {
-            resp.on_hover_text(format!(
-                "{ds}
-
-{}",
-                super::DELAY_SLOTS_TIP
-            ));
+            resp.on_hover_text(format!("{ds}\n\n{}", super::DELAY_SLOTS_TIP));
         } else {
             resp.on_hover_text(super::DELAY_SLOTS_TIP);
         }

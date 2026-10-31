@@ -370,3 +370,35 @@ fn the_open_sections_fit_a_400_px_dock() {
         assert!(r.right() <= 400.5, "{needle:?} runs past the edge: {r:?}");
     }
 }
+
+/// The mode labels shorten only when that keeps the row on one line: in the
+/// 400 px merged dock (Light) the controls go to their own line anyway, so
+/// the full labels stay; in Phosphor at 560 the short labels stay in every
+/// mode, so switching modes never relabels the segments (R67).
+#[test]
+fn the_mode_labels_shorten_only_when_it_helps() {
+    let mut h = harness(at_load(), 400.0, 560.0);
+    let mut panel = InspectorPanel::new();
+    draw(&mut h, &mut panel);
+    let seg = h.exact_text_rect("Decoder playground").expect("the full label at 400 px");
+    let follow = h.exact_text_rect("Follow PC").expect("Follow PC");
+    assert!(follow.top() > seg.bottom(), "the controls on their own line: {follow:?} under {seg:?}");
+
+    let mut h = harness(at_load(), 560.0, 294.0);
+    let defaults = Settings::default();
+    crate::appearance::apply(
+        &h.ctx,
+        crate::appearance::StyleKey {
+            theme: ThemeChoice::Phosphor,
+            body: defaults.font_size,
+            mono: defaults.code_font_size,
+        },
+    );
+    let mut panel = InspectorPanel::new();
+    for mode in [Mode::Instruction, Mode::Playground, Mode::Converter] {
+        panel.mode = mode;
+        draw(&mut h, &mut panel);
+        assert!(h.exact_text_rect("Converter").is_some(), "{mode:?}: the short labels");
+        assert!(h.exact_text_rect("Number converter").is_none(), "{mode:?}");
+    }
+}

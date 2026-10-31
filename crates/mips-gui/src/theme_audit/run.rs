@@ -433,8 +433,11 @@ done:   lw   $ra, 4($sp)
         shot.app(|app| app.actions.push(Action::Focus(tab)));
     }
 
-    /// WbRun, SysRunDark, SysRunPhosphor: paused in fact(2) at `lw $a0, 0($sp)`,
-    /// the Machine tab with its write-back bracket (R54) and segment band (R67).
+    /// WbRun, SysRunDark, SysRunPhosphor: the full window paused after 52 steps
+    /// of the factorial example (in `main`, at `move $a0, $s1`: the example
+    /// differs from the boards' fact.asm), the Machine tab with its write-back
+    /// bracket (R54) and segment band (R67). The board's own `lw` state, with
+    /// the bracket running to 6 % short of the row, is `r_machine/machine_normal_*`.
     #[test]
     #[ignore = "renders with wgpu; run with `cargo test -p mips-gui --lib -- --ignored shots_polish_run_ --test-threads=1`"]
     fn shots_polish_run_paused() {

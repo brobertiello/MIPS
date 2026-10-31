@@ -95,39 +95,37 @@ pub fn format_label(ctx: &egui::Context, mem_format: NumFormat) -> &'static str 
 }
 
 /// The choices of a memory-format selector: [`MEM_FORMATS`] with **Double**
-/// after Float. Shared by the Memory panel and the Settings window, so both
-/// offer the same formats.
+/// after Float, as kit menu rows (`wb::menu`) with a check on the format
+/// shown. The one list of formats, so every selector offers the same ones.
 pub fn format_choices(ui: &mut egui::Ui, mem_format: &mut NumFormat) {
-    let ctx = ui.ctx().clone();
-    let double = double_view(&ctx, *mem_format);
-    for f in MEM_FORMATS {
-        if ui.selectable_label(!double && *mem_format == f, f.label()).clicked() {
-            *mem_format = f;
-            set_double_view(&ctx, mem_format, false);
-        }
-        if f == NumFormat::Float && ui.selectable_label(double, DOUBLE_LABEL).on_hover_text(DOUBLE_TIP).clicked() {
-            set_double_view(&ctx, mem_format, true);
-        }
-    }
+    let _ = pick_format(ui, mem_format);
 }
 
-/// The format dropdown's menu: the same choices as [`format_choices`], as
-/// kit menu rows with a check on the format shown.
-fn format_menu(ui: &mut egui::Ui, mem_format: &mut NumFormat) {
+/// Draw the [`format_choices`] rows; true when one was clicked.
+fn pick_format(ui: &mut egui::Ui, mem_format: &mut NumFormat) -> bool {
     let ctx = ui.ctx().clone();
     let double = double_view(&ctx, *mem_format);
+    let mut picked = false;
     for f in MEM_FORMATS {
         if menu::item(ui, MenuItem::new(f.label()).check(!double && *mem_format == f)).clicked() {
             *mem_format = f;
             set_double_view(&ctx, mem_format, false);
-            ui.close();
+            picked = true;
         }
         if f == NumFormat::Float
             && menu::item(ui, MenuItem::new(DOUBLE_LABEL).check(double).tooltip(DOUBLE_TIP)).clicked()
         {
             set_double_view(&ctx, mem_format, true);
-            ui.close();
+            picked = true;
         }
+    }
+    picked
+}
+
+/// The format dropdown's menu: the [`format_choices`] rows; a pick closes it.
+fn format_menu(ui: &mut egui::Ui, mem_format: &mut NumFormat) {
+    if pick_format(ui, mem_format) {
+        ui.close();
     }
 }
 

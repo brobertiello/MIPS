@@ -265,11 +265,7 @@ impl InspectorPanel {
         let s = metrics(ui).s;
         let mut seg_h = 0.0;
         let mut wrapped = false;
-        // Short labels when the full ones would push ◀ ▶ ⌕ and Follow PC to a
-        // line of their own (Phosphor's wider monospace text, R67).
-        let full = MODE_LABELS.iter().map(|(_, l, _)| mode_label_width(ui, l)).sum::<f32>();
-        let nav = if self.mode == Mode::Instruction { nav_controls_width(ui) + 2.0 * s } else { 0.0 };
-        let labels = if full + nav <= ui.available_width() { MODE_LABELS } else { MODE_LABELS_SHORT };
+        let labels = mode_labels(ui);
         ui.horizontal(|ui| {
             let modes = labels;
             let seg = segmented(ui, &mut self.mode, &modes, SegStyle::Ink);
@@ -465,6 +461,20 @@ const MODE_LABELS_SHORT: [(Mode, &str, Option<&str>); 3] = [
     (Mode::Playground, "Decoder", None),
     (Mode::Converter, "Converter", None),
 ];
+
+/// The mode labels for the row's width: the full ones when ◀ ▶ ⌕ and Follow
+/// PC fit beside them; the short ones when that keeps the row on one line
+/// (Phosphor's wider monospace text, R67) or the full ones would not fit at
+/// all; else the full ones, with the controls on a line of their own (the
+/// 400 px merged dock). The same in every mode, so switching never relabels.
+fn mode_labels(ui: &egui::Ui) -> [(Mode, &'static str, Option<&'static str>); 3] {
+    let s = metrics(ui).s;
+    let width = |labels: &[(Mode, &str, Option<&str>)]| labels.iter().map(|(_, l, _)| mode_label_width(ui, l)).sum();
+    let (full, short): (f32, f32) = (width(&MODE_LABELS), width(&MODE_LABELS_SHORT));
+    let nav = nav_controls_width(ui) + 2.0 * s;
+    let room = ui.available_width();
+    if full + nav <= room || (short + nav > room && full <= room) { MODE_LABELS } else { MODE_LABELS_SHORT }
+}
 
 /// The width of one mode segment (`wb::tabs::segmented`, Ink style: Ui text, 10 px padding, 1 px rules).
 fn mode_label_width(ui: &egui::Ui, label: &str) -> f32 {

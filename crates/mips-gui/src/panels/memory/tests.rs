@@ -354,6 +354,24 @@ fn the_settings_window_offers_the_same_formats() {
     assert_eq!(format_label(&h.ctx, h.settings.mem_format), "Binary");
 }
 
+/// The shared choices are kit menu rows (POLISH-RUN consistency): clicking
+/// a row picks its format, and Double after Float turns the double view on.
+#[test]
+fn the_format_choices_are_kit_rows_that_pick_a_format() {
+    use crate::panels::testing::paint::Harness as PaintHarness;
+    let mut h =
+        PaintHarness::new(mips_core::Machine::new(mips_core::MachineConfig::default())).with_screen_size(300.0, 400.0);
+    let mut draw = |ui: &mut egui::Ui, cx: &mut PanelCtx| format_choices(ui, &mut cx.settings.mem_format);
+    let text = h.frames(2, &mut draw);
+    assert!(text.contains("Binary") && text.contains(DOUBLE_LABEL), "{text}");
+    // Kit rows span the menu's width: the Binary row answers a click right of its label.
+    let label = h.text_rect("Binary").expect("the Binary row");
+    h.click_at(egui::pos2(label.right() + 40.0, label.center().y), false, &mut draw);
+    assert_eq!(h.t.settings.mem_format, NumFormat::Binary);
+    h.click_text(DOUBLE_LABEL, false, &mut draw);
+    assert_eq!(format_label(&h.ctx, h.t.settings.mem_format), DOUBLE_LABEL);
+}
+
 /// The header of the Double format reads "+8 (double)" now (RB §14).
 #[test]
 fn double_format_shows_and_edits_doubles() {
