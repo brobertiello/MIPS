@@ -859,7 +859,7 @@ impl SettingsUi {
             "Size of menus, labels and buttons.",
             None,
             |ui| {
-                widgets::slider_chip(ui, &mut s.font_size, range.clone());
+                widgets::slider_chip(ui, "font_size", &mut s.font_size, range.clone());
             },
         );
         row(
@@ -871,7 +871,7 @@ impl SettingsUi {
             "Size of the monospace font used for code, values and the console.",
             None,
             |ui| {
-                widgets::slider_chip(ui, &mut s.code_font_size, range.clone());
+                widgets::slider_chip(ui, "code_font_size", &mut s.code_font_size, range.clone());
             },
         );
 

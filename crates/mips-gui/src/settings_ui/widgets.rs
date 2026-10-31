@@ -244,10 +244,18 @@ pub fn static_chip(ui: &mut Ui, text: &str, color: Color32) -> Response {
 
 /// A slider chip: an 80 px rail (2 px `ink`) with an 8 px knob and the value
 /// "{n} pt" in mono, inside a 1 px `border` frame.
-pub fn slider_chip(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>) -> Response {
+///
+/// While the pointer holds the knob, the chip shows the new size but `value`
+/// keeps the old one; the size is applied on release. The sliders set the
+/// text sizes, and applying a size rescales the whole window, which would move
+/// the rail out from under the pointer on every frame of the drag.
+/// `id_salt` names the setting, so each chip keeps its own pending size.
+pub fn slider_chip(ui: &mut Ui, id_salt: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>) -> Response {
     let p = palette(ui);
     let s = metrics(ui).s;
     let mut changed = false;
+    let pending_id = ui.make_persistent_id(("slider-chip-pending", id_salt));
+    let mut shown_value = ui.data(|d| d.get_temp::<f32>(pending_id)).unwrap_or(*value);
     let inner = Frame::NONE
         .fill(p.input_bg)
         .stroke(Stroke::new(1.0, p.border))
@@ -278,14 +286,23 @@ pub fn slider_chip(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive
                 visuals.handle_shape = egui::style::HandleShape::Circle;
                 *ui.visuals_mut() = visuals;
                 // The parent lays out right to left: the value first puts it on the right.
-                let shown = format!("{:.0} pt", *value);
+                let shown = format!("{shown_value:.0} pt");
                 let laid = text::glyph_text(ui, TypeRole::Mono, &shown, p.ink, TextWrapping::no_max_width());
                 let (rect, _) = ui.allocate_exact_size(vec2(laid.size().x, (CONTROL_H - 6.0) * s), Sense::hover());
                 laid.paint(ui.painter(), pos2(rect.left(), rect.center().y - laid.size().y / 2.0), p.ink);
                 // The knob is the slider's height / 2.5 across: 8 px from a 10 px tall slider.
                 ui.style_mut().text_styles.insert(TextStyle::Body, egui::FontId::proportional(6.0 * s));
-                let response = ui.add(egui::Slider::new(value, range).step_by(1.0).show_value(false));
-                changed |= response.changed();
+                let response = ui.add(egui::Slider::new(&mut shown_value, range).step_by(1.0).show_value(false));
+                if response.is_pointer_button_down_on() || response.dragged() {
+                    ui.data_mut(|d| d.insert_temp(pending_id, shown_value));
+                    ui.ctx().request_repaint();
+                } else {
+                    ui.data_mut(|d| d.remove::<f32>(pending_id));
+                    if shown_value != *value {
+                        *value = shown_value;
+                        changed = true;
+                    }
+                }
                 response
             })
             .inner

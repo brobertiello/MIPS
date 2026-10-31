@@ -691,3 +691,59 @@ fn settings_glyphs_render() {
         assert!(crate::wb::icons::glyph_icon(c).is_some(), "{c}");
     }
 }
+
+#[test]
+fn dragging_a_text_size_slider_applies_the_size_on_release() {
+    // As the app does at the start of every frame, the style follows the settings;
+    // returns the sizes the two chips show ("{n} pt", Text size first).
+    fn styled_frame(ctx: &Context, world: &mut World, state: &mut SettingsUi, events: Vec<Event>) -> Vec<String> {
+        let (body, mono) = (world.settings.font_size, world.settings.code_font_size);
+        appearance::apply(ctx, StyleKey { theme: ThemeChoice::Dark, body, mono });
+        let out = world.frame(ctx, state, events);
+        texts(&out).lines().filter(|l| l.ends_with(" pt")).map(str::to_owned).collect()
+    }
+    let ctx = themed(ThemeChoice::Dark);
+    let mut world = World::new();
+    let mut state = SettingsUi::default();
+    state.open(Some(SettingsPage::Editor), None);
+    for _ in 0..3 {
+        styled_frame(&ctx, &mut world, &mut state, vec![]);
+    }
+    let (before, code) = (world.settings.font_size, world.settings.code_font_size);
+    let row = row_rect(&state, SettingsField::FontSize);
+    // On the rail, right of the row's text and left of the "14 pt" value.
+    let from = pos2(row.right() - 104.0, row.center().y);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    styled_frame(&ctx, &mut world, &mut state, vec![Event::PointerMoved(from), button(from, true)]);
+    let mut at = from;
+    let mut shown = Vec::new();
+    for _ in 0..8 {
+        at.x += 4.0;
+        let chips = styled_frame(&ctx, &mut world, &mut state, vec![Event::PointerMoved(at)]);
+        assert_eq!(world.settings.font_size, before, "the size waits for the release");
+        assert_eq!(row_rect(&state, SettingsField::FontSize), row, "the window holds still under the pointer");
+        assert_eq!(chips.get(1).map(String::as_str), Some("14 pt"), "Code size is untouched: {chips:?}");
+        let pt: f32 = chips[0].trim_end_matches(" pt").parse().expect("a size");
+        shown.push(pt);
+    }
+    assert!(
+        shown.windows(2).all(|w| w[0] <= w[1]) && shown[7] > shown[0],
+        "the shown size follows the pointer: {shown:?}"
+    );
+    styled_frame(&ctx, &mut world, &mut state, vec![button(at, false)]);
+    for _ in 0..2 {
+        styled_frame(&ctx, &mut world, &mut state, vec![]);
+    }
+    let after = world.settings.font_size;
+    assert!(
+        after > before && after < MAX_FONT_SIZE,
+        "dragging right from the middle grows the text: {before} → {after}"
+    );
+    assert!(after >= shown[7], "the release applies the size shown: {shown:?} → {after}");
+    assert_eq!(world.settings.code_font_size, code, "Code size is untouched");
+}
