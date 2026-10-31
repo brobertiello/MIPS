@@ -177,10 +177,10 @@ pub fn tone_color(p: &Palette, tone: Tone, normal: Color32) -> Color32 {
     match tone {
         Tone::Normal => normal,
         Tone::Muted => p.muted,
-        Tone::Warning => p.warning,
+        Tone::Warning => p.warn,
         Tone::Error => p.error,
-        Tone::Info => p.info,
-        Tone::Success => p.success,
+        Tone::Info => p.accent,
+        Tone::Success => p.ok,
     }
 }
 
@@ -324,7 +324,7 @@ pub fn show(ui: &mut egui::Ui, input: &DiagramInput) -> Vec<DiagramEvent> {
             painter.rect_filled(
                 Rect::from_min_max(to_screen(x, vis.min.y), to_screen(x + cell_w, vis.max.y)),
                 0.0,
-                p.current_line_bg,
+                p.cur_bg,
             );
         }
         for r in rows.clone() {
@@ -339,7 +339,7 @@ pub fn show(ui: &mut egui::Ui, input: &DiagramInput) -> Vec<DiagramEvent> {
                 painter.rect_filled(
                     Rect::from_min_max(to_screen(vis.min.x, y), to_screen(vis.max.x, y + row_h)),
                     0.0,
-                    p.info.gamma_multiply(0.12),
+                    p.accent.gamma_multiply(0.12),
                 );
             }
             painter.hline(origin.x + vis.min.x..=origin.x + vis.max.x, origin.y + y + row_h, grid_line);
@@ -388,7 +388,7 @@ pub fn show(ui: &mut egui::Ui, input: &DiagramInput) -> Vec<DiagramEvent> {
         // ---- forwarding arrows (drawn over the cells). Producers are at most a
         // few rows above their consumers, so consumers just below the viewport
         // are included too.
-        let arrow = Stroke::new(2.0, p.info);
+        let arrow = Stroke::new(2.0, p.accent);
         let arrow_rows = rows.start..(rows.end + 6).min(input.rows.len());
         for r in arrow_rows {
             let RowRef::Entry(i) = input.rows[r] else { continue };
@@ -425,14 +425,10 @@ pub fn show(ui: &mut egui::Ui, input: &DiagramInput) -> Vec<DiagramEvent> {
             let selected = input.selected_cycle == Some(c);
             let pos = to_screen(x + cell_w * 0.5, viewport.min.y + geo.header_h * 0.5);
             if selected {
-                painter.rect_filled(
-                    Rect::from_center_size(pos, vec2(cell_w - 2.0, geo.header_h - 2.0)),
-                    3.0,
-                    p.current_line_bg,
-                );
+                painter.rect_filled(Rect::from_center_size(pos, vec2(cell_w - 2.0, geo.header_h - 2.0)), 3.0, p.cur_bg);
             }
             // Phosphor inverts the highlight: its text is `cur_ink`.
-            let color = if selected { p.cur_ink.unwrap_or(p.pc_marker) } else { p.muted };
+            let color = if selected { p.cur_ink.unwrap_or(p.cur_bar) } else { p.muted };
             painter.text(pos, Align2::CENTER_CENTER, c.to_string(), cell_font.clone(), color);
         }
         painter.hline(header.x_range(), header.bottom(), Stroke::new(1.0, p.muted.gamma_multiply(0.4)));
@@ -458,7 +454,7 @@ pub fn show(ui: &mut egui::Ui, input: &DiagramInput) -> Vec<DiagramEvent> {
             let y = geo.row_y(r) + row_h * 0.5;
             let mut x = viewport.min.x + 6.0;
             if label.newest {
-                label_painter.text(to_screen(x, y), Align2::LEFT_CENTER, "\u{23f5}", mono.clone(), p.pc_marker);
+                label_painter.text(to_screen(x, y), Align2::LEFT_CENTER, "\u{23f5}", mono.clone(), p.cur_bar);
             }
             x += marker_w;
             let color = tone_color(&p, label.tone, text_color);

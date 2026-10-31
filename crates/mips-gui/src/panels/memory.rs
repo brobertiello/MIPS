@@ -95,39 +95,37 @@ pub fn format_label(ctx: &egui::Context, mem_format: NumFormat) -> &'static str 
 }
 
 /// The choices of a memory-format selector: [`MEM_FORMATS`] with **Double**
-/// after Float. Shared by the Memory panel and the Settings window, so both
-/// offer the same formats.
+/// after Float, as kit menu rows (`wb::menu`) with a check on the format
+/// shown. The one list of formats, so every selector offers the same ones.
 pub fn format_choices(ui: &mut egui::Ui, mem_format: &mut NumFormat) {
-    let ctx = ui.ctx().clone();
-    let double = double_view(&ctx, *mem_format);
-    for f in MEM_FORMATS {
-        if ui.selectable_label(!double && *mem_format == f, f.label()).clicked() {
-            *mem_format = f;
-            set_double_view(&ctx, mem_format, false);
-        }
-        if f == NumFormat::Float && ui.selectable_label(double, DOUBLE_LABEL).on_hover_text(DOUBLE_TIP).clicked() {
-            set_double_view(&ctx, mem_format, true);
-        }
-    }
+    let _ = pick_format(ui, mem_format);
 }
 
-/// The format dropdown's menu: the same choices as [`format_choices`], as
-/// kit menu rows with a check on the format shown.
-fn format_menu(ui: &mut egui::Ui, mem_format: &mut NumFormat) {
+/// Draw the [`format_choices`] rows; true when one was clicked.
+fn pick_format(ui: &mut egui::Ui, mem_format: &mut NumFormat) -> bool {
     let ctx = ui.ctx().clone();
     let double = double_view(&ctx, *mem_format);
+    let mut picked = false;
     for f in MEM_FORMATS {
         if menu::item(ui, MenuItem::new(f.label()).check(!double && *mem_format == f)).clicked() {
             *mem_format = f;
             set_double_view(&ctx, mem_format, false);
-            ui.close();
+            picked = true;
         }
         if f == NumFormat::Float
             && menu::item(ui, MenuItem::new(DOUBLE_LABEL).check(double).tooltip(DOUBLE_TIP)).clicked()
         {
             set_double_view(&ctx, mem_format, true);
-            ui.close();
+            picked = true;
         }
+    }
+    picked
+}
+
+/// The format dropdown's menu: the [`format_choices`] rows; a pick closes it.
+fn format_menu(ui: &mut egui::Ui, mem_format: &mut NumFormat) {
+    if pick_format(ui, mem_format) {
+        ui.close();
     }
 }
 
@@ -319,7 +317,10 @@ impl MemoryPanel {
         let footer_h = text::row_height(ui, TypeRole::Caption);
         let card = if self.cells.edit.is_some() { self.card_h + gap } else { 0.0 };
         let min_h = table::Metrics::new(ui).row_h * 4.0;
-        let table_h = (ui.available_height() - footer_h - gap - card).max(min_h);
+        // Four rows at least (beside an edit card), but never under the footer
+        // (24 pt text in a short dock).
+        let above_footer = (ui.available_height() - footer_h - gap).max(1.0);
+        let table_h = (above_footer - card).max(min_h.min(above_footer));
         let width = ui.available_width();
         let binary = self.binary_layout(ui.ctx(), cx.settings.mem_format);
         if binary != self.binary.shown {
@@ -500,6 +501,7 @@ impl MemoryPanel {
     fn goto_row(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx, s: f32) {
         let p = theme::palette(ui);
         let height = text::row_height(ui, TypeRole::Ui).max(24.0 * s);
+        let mut wrapped = false;
         ui.allocate_ui_with_layout(vec2(ui.available_width(), height), Layout::left_to_right(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0 * s;
             let bold = text::font_weighted(ui, TypeRole::Ui, Weight::SemiBold);
@@ -565,8 +567,30 @@ impl MemoryPanel {
             let (r, _) = dropdown_chip(ui, "memory_format", label, |ui| format_menu(ui, fmt));
             r.on_hover_text(FORMAT_TIP);
 
+            // ◀ page ▶ cannot be cut: it goes to a row of its own when the
+            // dropdowns leave too little room (24 pt text in a narrow dock).
+            if self.pager_shown(ui, cx) && ui.available_width() < pager_width(ui, s) + 6.0 * s {
+                wrapped = true;
+                return;
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.note(ui, cx, s));
         });
+        if wrapped {
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), height),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    self.note(ui, cx, s);
+                },
+            );
+        }
+    }
+
+    /// Whether the Go to row's note is the ◀ page ▶ pager.
+    fn pager_shown(&self, ui: &egui::Ui, cx: &PanelCtx) -> bool {
+        self.goto_error.is_none()
+            && !cx.run_view.live
+            && !(double_view(ui.ctx(), cx.settings.mem_format) && self.mode == ViewMode::Words)
     }
 
     /// The Go to row's right note: the go-to error, "● live snapshot", the
@@ -751,6 +775,13 @@ impl MemoryPanel {
         let rows = self.live_rows.get_or_update(cx.run_view.snapshot_gen, Default::default);
         *rows.borrow_mut().entry(addr).or_insert_with(read)
     }
+}
+
+/// The width of ◀ page ▶ (two [`page_button`]s, the label and 3 px gaps).
+fn pager_width(ui: &egui::Ui, s: f32) -> f32 {
+    let button = text::font(ui, TypeRole::Ui).size * 0.9;
+    let label = text::glyph_text(ui, TypeRole::Ui, "page", egui::Color32::PLACEHOLDER, TextWrapping::no_max_width());
+    2.0 * button + label.size().x + 2.0 * 3.0 * s
 }
 
 /// A ◀ / ▶ paging button: a painted triangle, `ink`, `accent` on hover.

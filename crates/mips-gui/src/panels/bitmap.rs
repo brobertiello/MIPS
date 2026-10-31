@@ -16,7 +16,8 @@ use super::reference::widgets::code_block;
 use crate::panels::TabBadge;
 use crate::settings::BitmapSettings;
 use crate::theme::{Palette, palette};
-use crate::wb::chip::{ChipKind, chip_with};
+use crate::wb::button::small_button;
+use crate::wb::chip::{ChipKind, chip_row, chip_with, dropdown_chip, toggle_chip};
 use crate::wb::input::{Field, FieldState, text_field_h};
 use crate::wb::menu::{self, MenuItem};
 use crate::wb::{Icon, TypeRole, focus, icons, metrics, text};
@@ -108,8 +109,13 @@ impl BitmapPanel {
 
     /// Draw the configuration bar, the display and the help section.
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut PanelCtx) {
-        // Salted by the host, so these ids never meet the Devices tab's.
-        ui.push_id(Host::Standalone, |ui| self.standalone(ui, cx));
+        // Salted by the host, so these ids never meet the Devices tab's; the
+        // dock body's 12/8 padding, as every Run tab.
+        let s = metrics(ui).s;
+        let margin = egui::Margin::symmetric((12.0 * s).round() as i8, (8.0 * s).round() as i8);
+        egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+            ui.push_id(Host::Standalone, |ui| self.standalone(ui, cx));
+        });
     }
 
     fn standalone(&mut self, ui: &mut Ui, cx: &mut PanelCtx) {
@@ -134,63 +140,77 @@ impl BitmapPanel {
     }
 
     /// Unit size, display size and base address controls (written straight
-    /// into the persisted settings).
+    /// into the persisted settings), from the kit: dropdown chips, a toggle
+    /// chip, small buttons and a text field.
     fn config_bar(&mut self, ui: &mut Ui, bm: &mut BitmapSettings, pal: &Palette) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Unit").on_hover_text("Size of one unit (one memory word) in screen pixels: width × height.");
-            size_combo(ui, "bm_unit_w", &mut bm.unit_width, &UNIT_SIZES, "Unit width in pixels");
-            ui.label("×");
-            size_combo(ui, "bm_unit_h", &mut bm.unit_height, &UNIT_SIZES, "Unit height in pixels");
-            ui.separator();
-            ui.label("Display")
+        let s = metrics(ui).s;
+        chip_row(ui, |ui| {
+            text::label_with_glyphs(ui, TypeRole::Ui, "Unit", pal.muted)
+                .on_hover_text("Size of one unit (one memory word) in screen pixels: width × height.");
+            size_menu(ui, "bm_unit_w", &mut bm.unit_width, &UNIT_SIZES, "Unit width in pixels");
+            text::label_with_glyphs(ui, TypeRole::Ui, "×", pal.muted);
+            size_menu(ui, "bm_unit_h", &mut bm.unit_height, &UNIT_SIZES, "Unit height in pixels");
+            ui.add_space(6.0 * s);
+            text::label_with_glyphs(ui, TypeRole::Ui, "Display", pal.muted)
                 .on_hover_text("Size of the whole display in pixels. Units per row = display width ÷ unit width.");
-            size_combo(ui, "bm_disp_w", &mut bm.display_width, &DISPLAY_SIZES, "Display width in pixels");
-            ui.label("×");
-            size_combo(ui, "bm_disp_h", &mut bm.display_height, &DISPLAY_SIZES, "Display height in pixels");
-            ui.separator();
-            ui.label("Base").on_hover_text("Address of the top-left unit (0, 0).");
+            size_menu(ui, "bm_disp_w", &mut bm.display_width, &DISPLAY_SIZES, "Display width in pixels");
+            text::label_with_glyphs(ui, TypeRole::Ui, "×", pal.muted);
+            size_menu(ui, "bm_disp_h", &mut bm.display_height, &DISPLAY_SIZES, "Display height in pixels");
+            ui.add_space(6.0 * s);
+            text::label_with_glyphs(ui, TypeRole::Ui, "Base", pal.muted)
+                .on_hover_text("Address of the top-left unit (0, 0).");
             // A custom address from the saved settings: show it in the box.
             self.sync_custom(bm);
-            egui::ComboBox::from_id_salt("bm_base")
-                .selected_text(self.base_label(bm))
-                .show_ui(ui, |ui| {
-                    for p in &BASE_PRESETS {
-                        let is = bm.base_address == p.addr && !self.editing_custom;
-                        if ui.selectable_label(is, p.label).on_hover_text(p.help).clicked() {
-                            self.choose_preset(bm, p.addr);
-                        }
+            let label = self.base_label(bm);
+            let editing = self.editing_custom;
+            let (r, picked) = dropdown_chip(ui, "bm_base", &label, |ui| {
+                let mut picked = None;
+                for p in &BASE_PRESETS {
+                    let is = bm.base_address == p.addr && !editing;
+                    if menu::item(ui, MenuItem::new(p.label).check(is).tooltip(p.help)).clicked() {
+                        picked = Some(Some(p.addr));
                     }
-                    if ui
-                        .selectable_label(self.editing_custom, "Custom address…")
-                        .on_hover_text("Type any word-aligned address")
-                        .clicked()
-                    {
-                        self.choose_custom(bm);
-                    }
-                })
-                .response
-                .on_hover_text("Where in memory the display starts");
+                }
+                let custom = MenuItem::new("Custom address…").check(editing).tooltip("Type any word-aligned address");
+                if menu::item(ui, custom).clicked() {
+                    picked = Some(None);
+                }
+                if picked.is_some() {
+                    ui.close();
+                }
+                picked
+            });
+            r.on_hover_text("Where in memory the display starts");
+            match picked.flatten() {
+                Some(Some(addr)) => self.choose_preset(bm, addr),
+                Some(None) => self.choose_custom(bm),
+                None => {}
+            }
             if self.editing_custom {
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.custom_base)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(96.0)
-                        .hint_text("0x10010000"),
-                );
+                let state = if self.custom_error.is_some() { FieldState::Error } else { FieldState::Normal };
+                let field = Field {
+                    text: &mut self.custom_base,
+                    id_salt: egui::Id::new("bm_custom_base"),
+                    width: Some(metrics::text_w(ui, 96.0, true)),
+                    hint: "0x10010000",
+                    state,
+                    role: TypeRole::Values,
+                };
+                let resp = text_field_h(ui, field, 24.0);
                 if resp.changed() {
                     self.custom_error = None;
                 }
                 let entered = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let set = ui.small_button("Set").on_hover_text("Use this base address (or press Enter)").clicked();
+                let set =
+                    small_button(ui, "Set", true).on_hover_text("Use this base address (or press Enter)").clicked();
                 if entered || set {
                     self.submit_custom(bm);
                 }
             }
-            ui.separator();
-            ui.toggle_value(&mut self.show_grid, "Grid")
+            ui.add_space(6.0 * s);
+            toggle_chip(ui, &mut self.show_grid, "Grid")
                 .on_hover_text("Draw lines between units (when they are at least 4 pixels on screen)");
-            if ui
-                .small_button("Defaults")
+            if small_button(ui, "Defaults", true)
                 .on_hover_text("Reset to MARS defaults: 8×8 units, 256×256 display, base 0x10010000")
                 .clicked()
             {
@@ -198,7 +218,7 @@ impl BitmapPanel {
             }
         });
         if let Some(err) = &self.custom_error {
-            ui.label(RichText::new(format!("⚠ {err}")).color(pal.error));
+            text::label_with_glyphs(ui, TypeRole::Ui, &format!("⚠ {err}"), pal.error);
         }
     }
 
@@ -282,7 +302,7 @@ impl BitmapPanel {
 
         let Some(pos) = response.hover_pos() else { return };
         let Some(hp) = hover_info(&cx.machine.mem, geo, rect, pos) else { return };
-        hover_marks(ui, response, rect, geo, hp, pal.pc_marker);
+        hover_marks(ui, response, rect, geo, hp, pal.cur_bar);
     }
 }
 
@@ -796,19 +816,24 @@ fn preset_row(ui: &mut Ui, label: &str, on: bool, role: TypeRole) -> egui::Respo
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// A combo box choosing one of `options` (pixels). Values not in the list
-/// (e.g. from an old settings file) are shown as-is until changed.
-fn size_combo(ui: &mut Ui, id: &str, value: &mut u32, options: &[u32], tooltip: &str) {
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(value.to_string())
-        .width(56.0)
-        .show_ui(ui, |ui| {
-            for &o in options {
-                ui.selectable_value(value, o, o.to_string());
+/// A dropdown chip choosing one of `options` (pixels). Values not in the
+/// list (e.g. from an old settings file) are shown as-is until changed.
+fn size_menu(ui: &mut Ui, id: &str, value: &mut u32, options: &[u32], tooltip: &str) {
+    let current = *value;
+    let (r, picked) = dropdown_chip(ui, id, &current.to_string(), |ui| {
+        let mut picked = None;
+        for &o in options {
+            if menu::item(ui, MenuItem::new(&o.to_string()).check(o == current)).clicked() {
+                picked = Some(o);
+                ui.close();
             }
-        })
-        .response
-        .on_hover_text(tooltip);
+        }
+        picked
+    });
+    r.on_hover_text(tooltip);
+    if let Some(Some(o)) = picked {
+        *value = o;
+    }
 }
 
 /// The collapsible explanation under the display.

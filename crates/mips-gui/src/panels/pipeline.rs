@@ -184,7 +184,10 @@ impl PipelinePanel {
             }
         }
         if ui.available_width() >= SIDE_BY_SIDE_MIN_WIDTH {
-            self.wide(ui, cx);
+            // The docked layout's 14/8 content padding (RC §7.2).
+            let s = metrics(ui).s;
+            let margin = egui::Margin::symmetric((14.0 * s).round() as i8, (8.0 * s).round() as i8);
+            egui::Frame::NONE.inner_margin(margin).show(ui, |ui| self.wide(ui, cx));
         } else {
             self.docked(ui, cx);
         }
@@ -447,24 +450,10 @@ fn pipeline_config(settings: &PipelineSettings, records: &[ExecRecord], delay_sl
     }
 }
 
-/// The toolbar of the wide layout.
+/// The toolbar of the wide layout: the compact layout's kit options row
+/// (RC §7.2 item 1), so both layouts look and behave the same.
 fn toolbar(ui: &mut egui::Ui, s: &mut PipelineSettings, view: &mut ViewState, delay_slots: bool) {
-    ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut s.forwarding, "Forwarding").on_hover_text(FORWARDING_TIP);
-        ui.separator();
-        ui.label("Branches resolve in").on_hover_text(BRANCH_TIP);
-        ui.selectable_value(&mut s.branch_in_id, true, "ID").on_hover_text(BRANCH_ID_TIP);
-        ui.selectable_value(&mut s.branch_in_id, false, "EX").on_hover_text(BRANCH_EX_TIP);
-        ui.separator();
-        ui.label("Rows");
-        ui.add(egui::DragValue::new(&mut s.rows).range(1..=MAX_ROWS).speed(0.25)).on_hover_text(ROWS_TIP);
-        ui.separator();
-        let ds = if delay_slots { "Delay slots: on" } else { "Delay slots: off" };
-        ui.weak(ds).on_hover_text(DELAY_SLOTS_TIP);
-        ui.separator();
-        ui.toggle_value(&mut view.show_legend, "Legend").on_hover_text("Show what the cells, colours and arrows mean.");
-        ui.weak("(?)").on_hover_text(ABOUT);
-    });
+    compact::options_row(ui, s, view, delay_slots, MAX_ROWS);
 }
 
 /// Everything beside / below the diagram.

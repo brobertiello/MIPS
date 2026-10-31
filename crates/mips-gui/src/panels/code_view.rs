@@ -364,14 +364,23 @@ impl CodeViewPanel {
         let fmt = |c: Color32| TextFormat::simple(ui_font.clone(), c);
         let link = edit.map(|_| text::layout_glyphs(ui.ctx(), &[(EDIT_SOURCE, fmt(p.accent))], nowrap.clone()));
         let wide = full.width() >= HEADER_HINT_MIN_PX * s;
-        let hint =
-            (wide && link.is_some()).then(|| text::layout_glyphs(ui.ctx(), &[(GUTTER_HINT, fmt(p.muted))], nowrap));
-        let right_w = hint.as_ref().map_or(0.0, |h| h.size().x) + link.as_ref().map_or(0.0, |l| l.size().x);
+        let mut hint = (wide && link.is_some())
+            .then(|| text::layout_glyphs(ui.ctx(), &[(GUTTER_HINT, fmt(p.muted))], nowrap.clone()));
+        let link_w = link.as_ref().map_or(0.0, |l| l.size().x);
         let line_h = section.size().y.max(ui.ctx().fonts_mut(|f| f.row_height(&ui_font)));
         let rect = Rect::from_min_size(full.min, vec2(full.width(), (line_h + 2.0 * pad.y).round()));
         let cy = rect.center().y;
         let mut x = rect.left() + pad.x;
         let right = rect.right() - pad.x;
+        // The crumb says where the run is; the gutter hint goes first when both do not fit (R51).
+        if let Some(h) = &hint {
+            let crumb_w = text::layout_glyphs(ui.ctx(), &[(crumb, fmt(p.muted))], nowrap).size().x;
+            let room = right - (h.size().x + link_w) - gap - (x + section.size().x + gap);
+            if crumb_w > room {
+                hint = None;
+            }
+        }
+        let right_w = hint.as_ref().map_or(0.0, |h| h.size().x) + link_w;
         let painter = ui.painter_at(rect);
         let put = |g: &GlyphText, x: f32, color: Color32| g.paint(&painter, pos2(x, cy - g.size().y / 2.0), color);
         put(&section, x, p.ink);

@@ -317,3 +317,77 @@ fn the_painted_glyphs_are_in_the_fonts() {
         assert!(icons::glyph_icon(c).is_some(), "{c} is painted");
     }
 }
+
+/// R54: the bracket starts at 30 % of the path row (the boards' `margin: 0 6% 0 30%`),
+/// ends 6 % short of the row when the last box is active, else at the centre of
+/// the last active box; a `jal` (last active box left of Regs) joins the centres.
+#[test]
+fn the_write_back_bracket_follows_the_board_margins() {
+    let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, 40.0));
+    let rects: Vec<Rect> = (0..5).map(|i| Rect::from_min_size(pos2(i as f32 * 104.0, 0.0), vec2(84.0, 40.0))).collect();
+    let (l, r) = write_back_span(row, &rects, 2, 4);
+    assert_eq!((l, r), (150.0, 470.0), "lw: 30 % to 94 %");
+    let (l, r) = write_back_span(row, &rects, 2, 3);
+    assert_eq!((l, r), (150.0, rects[3].center().x), "addi: to the ALU's centre");
+    let (l, r) = write_back_span(row, &rects, 2, 0);
+    assert_eq!((l, r), (rects[0].center().x, rects[2].center().x), "jal: PC to Regs");
+}
+
+/// R54: popped out (a floating window), the boxes keep 120 px and the view
+/// scrolls sideways; docked, the same width shrinks the boxes.
+#[test]
+fn the_popped_out_view_keeps_its_boxes_at_120_px() {
+    let mut h = harness(at_load(), 900.0, 600.0);
+    let mut panel = MachinePanel::new();
+    let ctx = h.ctx.clone();
+    let mut min_w = 0.0;
+    for floating in [true, false] {
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let mut cx = h.t.cx();
+                min_w = popped_min_width(ui);
+                if floating {
+                    egui::Window::new("machine").fixed_size(vec2(400.0, 300.0)).show(ui.ctx(), |ui| {
+                        panel.ui(ui, &mut cx);
+                    });
+                } else {
+                    ui.scope_builder(
+                        UiBuilder::new().max_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))),
+                        |ui| {
+                            panel.ui(ui, &mut cx);
+                        },
+                    );
+                }
+            });
+            out.textures_delta.clear();
+        }
+        let shown = panel.shown.expect("drawn").width();
+        if floating {
+            assert!(shown >= min_w - 0.5, "popped: {shown} ≥ {min_w}");
+            assert!(min_w > 600.0, "five 120 px boxes: {min_w}");
+        } else {
+            assert!(shown <= 400.0, "docked: {shown}");
+        }
+    }
+}
+
+/// R67: in a tall dock the segment strip follows the path and its write-back
+/// loop (at most `BAND_MAX` below), instead of leaving a wide empty band.
+#[test]
+fn a_tall_dock_keeps_the_segments_near_the_path() {
+    for height in [300.0, 520.0] {
+        let mut h = harness(at_load(), 556.0, height);
+        let mut panel = MachinePanel::new();
+        draw(&mut h, &mut panel);
+        let caption = h.text_rect("write back").expect("the write-back caption");
+        let seg = h.exact_text_rect(".text").expect("the .text segment");
+        let band = seg.top() - caption.bottom();
+        assert!(band <= BAND_MAX * 1.2 + 12.0, "{height}: band of {band}");
+        let bus = h.text_rect("Bus:").expect("the bus line");
+        assert!(bus.top() > seg.bottom(), "the bus line stays under the segments");
+    }
+}

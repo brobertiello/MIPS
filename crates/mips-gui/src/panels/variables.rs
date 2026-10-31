@@ -9,6 +9,8 @@
 //! the session.
 
 #[cfg(test)]
+mod narrow_tests;
+#[cfg(test)]
 mod shots;
 #[cfg(test)]
 mod tests;
@@ -67,6 +69,10 @@ const TYPE_W: f32 = 88.0;
 const ADDR_W: f32 = 68.0;
 /// The value column never gets narrower than this (board px).
 const VALUE_MIN_W: f32 = 80.0;
+/// The value column keeps this width while name and type can still shrink (board px).
+const VALUE_PREF_W: f32 = 160.0;
+/// How far name and type shrink before the value gives way.
+const NAME_TYPE_MIN: f32 = 0.6;
 /// Seconds after the double-click delay a waiting click still opens Memory
 /// (a click the tab could not act on in time, because it was hidden, is dropped).
 const STALE_CLICK: f64 = 1.0;
@@ -209,11 +215,20 @@ fn columns(ui: &Ui, rect: Rect) -> [f32; 5] {
     let s = metrics(ui).s;
     let w = |px| text_w(ui, px, true);
     let addr = w(ADDR_W);
-    let value_min = VALUE_MIN_W * s;
     let (mut name, mut ty) = (w(NAME_W), w(TYPE_W));
-    let room = (rect.width() - addr - value_min).max(0.0);
-    if name + ty > room {
-        let k = room / (name + ty);
+    // Name and type give way first (down to NAME_TYPE_MIN of their width) so
+    // the value keeps VALUE_PREF_W; then the value shrinks to VALUE_MIN_W,
+    // and below that name and type shrink further (R67, RB §12).
+    let room = (rect.width() - addr).max(0.0);
+    let pref = VALUE_PREF_W * s;
+    if name + ty + pref > room {
+        let k = ((room - pref) / (name + ty)).clamp(NAME_TYPE_MIN, 1.0);
+        name *= k;
+        ty *= k;
+    }
+    let value_min = VALUE_MIN_W * s;
+    if name + ty + value_min > room {
+        let k = (room - value_min).max(0.0) / (name + ty);
         name *= k;
         ty *= k;
     }

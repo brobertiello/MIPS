@@ -663,6 +663,36 @@ fn every_text_glyph_renders() {
     }
 }
 
+/// R51: at the 1440 board's 820 px dock the handler crumb is drawn in full;
+/// the gutter hint makes way for it. A short crumb keeps the hint.
+#[test]
+fn a_long_crumb_drops_the_gutter_hint_before_it_is_cut() {
+    let long = "traps.asm · ⚡ exception handler (.ktext) ▸ line 70 · from add on line 18 · pass 2";
+    for (crumb, tail, hint_shown) in [(long, "pass 2", false), ("fact.asm · main ▸ line 4", "line 4", true)] {
+        let mut h = assembled(FACT);
+        let mut panel = CodeViewPanel::new();
+        let _ = frame_with(&mut h, &mut panel, vec2(820.0, 400.0), Vec::new(), 1.0);
+        let ctx = h.ctx.clone();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(820.0, 400.0))),
+            time: Some(2.0),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let mut cx = h.t.cx();
+            cx.stage = Stage::Run;
+            let full = ui.max_rect();
+            panel.header(ui, full, Some(SourceLoc::new(0, 4)), crumb, &mut cx);
+        });
+        out.textures_delta.clear();
+        let painted = texts(&out).join("|");
+        assert!(!painted.contains('…'), "{crumb:?} is cut: {painted}");
+        assert!(painted.contains(tail), "{painted}");
+        assert_eq!(painted.contains(GUTTER_HINT.trim_end_matches(" · ")), hint_shown, "{painted}");
+        assert!(painted.contains(EDIT_SOURCE), "the link stays: {painted}");
+    }
+}
+
 // ---- shots (PLAN §0 rule 14)
 
 /// Shots of the WbRun boards, rendered from the real app to `target/shots/r_code/`:

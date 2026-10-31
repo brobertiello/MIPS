@@ -265,12 +265,9 @@ impl InspectorPanel {
         let s = metrics(ui).s;
         let mut seg_h = 0.0;
         let mut wrapped = false;
+        let labels = mode_labels(ui);
         ui.horizontal(|ui| {
-            let modes = [
-                (Mode::Instruction, "Instruction", None),
-                (Mode::Playground, "Decoder playground", None),
-                (Mode::Converter, "Number converter", None),
-            ];
+            let modes = labels;
             let seg = segmented(ui, &mut self.mode, &modes, SegStyle::Ink);
             seg_h = seg.rect.height();
             seg.on_hover_text(
@@ -453,6 +450,39 @@ fn nav_group(ui: &mut egui::Ui, height: f32, buttons: [(Icon, bool, &'static str
     [out[0].clone(), out[1].clone(), out[2].clone()]
 }
 
+/// The mode segments' labels, and their short forms for a narrow row.
+const MODE_LABELS: [(Mode, &str, Option<&str>); 3] = [
+    (Mode::Instruction, "Instruction", None),
+    (Mode::Playground, "Decoder playground", None),
+    (Mode::Converter, "Number converter", None),
+];
+const MODE_LABELS_SHORT: [(Mode, &str, Option<&str>); 3] = [
+    (Mode::Instruction, "Instruction", None),
+    (Mode::Playground, "Decoder", None),
+    (Mode::Converter, "Converter", None),
+];
+
+/// The mode labels for the row's width: the full ones when ◀ ▶ ⌕ and Follow
+/// PC fit beside them; the short ones when that keeps the row on one line
+/// (Phosphor's wider monospace text, R67) or the full ones would not fit at
+/// all; else the full ones, with the controls on a line of their own (the
+/// 400 px merged dock). The same in every mode, so switching never relabels.
+fn mode_labels(ui: &egui::Ui) -> [(Mode, &'static str, Option<&'static str>); 3] {
+    let s = metrics(ui).s;
+    let width = |labels: &[(Mode, &str, Option<&str>)]| labels.iter().map(|(_, l, _)| mode_label_width(ui, l)).sum();
+    let (full, short): (f32, f32) = (width(&MODE_LABELS), width(&MODE_LABELS_SHORT));
+    let nav = nav_controls_width(ui) + 2.0 * s;
+    let room = ui.available_width();
+    if full + nav <= room || (short + nav > room && full <= room) { MODE_LABELS } else { MODE_LABELS_SHORT }
+}
+
+/// The width of one mode segment (`wb::tabs::segmented`, Ink style: Ui text, 10 px padding, 1 px rules).
+fn mode_label_width(ui: &egui::Ui, label: &str) -> f32 {
+    let s = metrics(ui).s;
+    let laid = text::glyph_text(ui, TypeRole::Ui, label, egui::Color32::PLACEHOLDER, TextWrapping::no_max_width());
+    laid.size().x + 2.0 * 10.0 * s + 1.0
+}
+
 /// The width of the mode row's right side in Instruction mode: ◀ ▶ ⌕
 /// ([`nav_group`]), the gaps and `Follow PC` ([`checkbox16`]: 16 px box, 8 px gap, Body text).
 fn nav_controls_width(ui: &egui::Ui) -> f32 {
@@ -524,15 +554,21 @@ fn card_ui(ui: &mut egui::Ui, card: &card::Card, addr: u32, actions: &mut Vec<Ac
         if compact::text_link(ui, "Show in listing", Weight::SemiBold, "Show this word in the listing.").clicked() {
             actions.push(Action::ShowInText(addr));
         }
+        // `machine code 0x…` at the right of the links; only the word when
+        // the label would wrap it onto a line of its own (R67).
         let code = format!("machine code {}", hex32(card.word));
-        let laid = text::glyph_text(ui, TypeRole::Ui, &code, p.muted, TextWrapping::no_max_width());
-        let room = ui.available_width();
+        let mut laid = text::glyph_text(ui, TypeRole::Ui, &code, p.muted, TextWrapping::no_max_width());
+        // What is left of the current row (`available_width` is the whole row in a wrapping layout).
+        if laid.size().x > ui.available_size_before_wrap().x {
+            laid = text::glyph_text(ui, TypeRole::Ui, &hex32(card.word), p.muted, TextWrapping::no_max_width());
+        }
+        let room = ui.available_size_before_wrap().x;
         if room > laid.size().x {
             ui.add_space(room - laid.size().x - 1.0);
         }
         let (r, resp) = ui.allocate_exact_size(laid.size(), egui::Sense::hover());
         laid.paint(ui.painter(), r.min, p.muted);
-        resp.on_hover_text("The 32-bit word stored at this address, in hexadecimal.");
+        resp.on_hover_text("Machine code: the 32-bit word stored at this address, in hexadecimal.");
     });
 }
 
@@ -623,102 +659,108 @@ impl View<'_> {
 
     fn overview(&self, ui: &mut egui::Ui, addr: u32, word: u32, entry: Option<&TextEntry>, instr: Option<Instr>) {
         let pal = self.pal;
-        egui::Grid::new("inspector_overview").num_columns(2).spacing([14.0, 4.0]).striped(true).show(ui, |ui| {
-            ui.weak("Machine code").on_hover_text("The 32-bit word stored at this address, in hexadecimal.");
-            ui.label(RichText::new(hex32(word)).monospace());
-            ui.end_row();
-
-            ui.weak("Binary").on_hover_text("The same word bit by bit, in groups of four (one group per hex digit).");
-            ui.label(RichText::new(bin32(word)).monospace());
-            ui.end_row();
-
-            ui.weak("As a number");
-            ui.label(format!("{word} unsigned, {} signed", word as i32));
-            ui.end_row();
-
-            ui.weak("Where");
-            let mut place = format!("in {}", Segment::of(addr).name());
-            if self.pc == Some(addr) {
-                place.push_str(", where the PC points: it runs on the next step");
-            }
-            ui.label(place);
-            ui.end_row();
-            if self.machine.breakpoints.contains(&addr) {
-                ui.weak("Breakpoint");
-                ui.label(RichText::new("set: running stops before this instruction").color(pal.breakpoint));
+        // The values wrap within the tab (a 400 px merged dock at 1024) instead of running past its edge.
+        let value_w = (ui.available_width() - crate::wb::metrics::text_w(ui, 96.0, false) - 14.0).max(80.0);
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        egui::Grid::new("inspector_overview")
+            .num_columns(2)
+            .spacing([14.0, 4.0])
+            .striped(true)
+            .max_col_width(value_w)
+            .show(ui, |ui| {
+                ui.weak("Machine code").on_hover_text("The 32-bit word stored at this address, in hexadecimal.");
+                ui.label(RichText::new(hex32(word)).monospace());
                 ui.end_row();
-            }
 
-            ui.weak("Instruction");
-            match instr {
-                Some(i) => {
-                    let lookup = |a: u32| self.program.label_at(a).map(str::to_string);
-                    let opts = DisasmOptions { reg_names: self.reg_names, hex_imm: false, symbols: Some(&lookup) };
-                    ui.label(
-                        RichText::new(isa::disassemble(&i, addr, &opts))
-                            .monospace()
-                            .strong()
-                            .color(pal.syn_instruction),
-                    );
-                    ui.end_row();
-                    let info = i.op.info();
-                    ui.weak("Format").on_hover_text(
-                        "R-type: register operands. I-type: a 16-bit immediate. J-type: a 26-bit jump target. \
-                         FR/FI: floating-point register / branch forms.",
-                    );
-                    ui.label(format!("{} · {}", info.format.label(), info.category.label()));
-                }
-                None => {
-                    ui.colored_label(
-                        pal.warning,
-                        "Not a valid MIPS32 instruction: executing it raises a Reserved Instruction exception.",
-                    );
-                }
-            }
-            ui.end_row();
+                ui.weak("Binary")
+                    .on_hover_text("The same word bit by bit, in groups of four (one group per hex digit).");
+                ui.label(RichText::new(bin32(word)).monospace());
+                ui.end_row();
 
-            ui.weak("Source");
-            match entry {
-                Some(e) => {
-                    let loc = model::loc_text(self.program, e.loc);
-                    ui.label(RichText::new(format!("line {loc}: {}", e.source)).monospace());
+                ui.weak("As a number");
+                ui.label(format!("{word} unsigned, {} signed", word as i32));
+                ui.end_row();
+
+                ui.weak("Where");
+                let mut place = format!("in {}", Segment::of(addr).name());
+                if self.pc == Some(addr) {
+                    place.push_str(", where the PC points: it runs on the next step");
+                }
+                ui.label(place);
+                ui.end_row();
+                if self.machine.breakpoints.contains(&addr) {
+                    ui.weak("Breakpoint");
+                    ui.label(RichText::new("set: running stops before this instruction").color(pal.bp));
                     ui.end_row();
-                    let kind = model::source_kind(e, instr.map(|i| i.op));
-                    let expansion = if e.is_expanded() {
-                        Some(format!(
-                            "word {} of {} of a pseudo-instruction expansion",
-                            u32::from(e.expansion_index) + 1,
-                            e.expansion_len
-                        ))
-                    } else {
-                        match kind {
-                            model::SourceKind::Pseudo => {
-                                Some("a pseudo-instruction, assembled as this one real instruction".to_string())
-                            }
-                            model::SourceKind::Directive => Some("a word placed by a data directive".to_string()),
-                            model::SourceKind::Real => None,
-                        }
-                    };
-                    if let Some(text) = expansion {
-                        ui.weak("Expansion");
-                        ui.label(text);
-                        ui.end_row();
-                    }
-                    if e.word != word {
-                        ui.weak("Changed");
-                        ui.colored_label(
-                            pal.changed,
-                            format!("overwritten while running; it was assembled as {}", hex32(e.word)),
+                }
+
+                ui.weak("Instruction");
+                match instr {
+                    Some(i) => {
+                        let lookup = |a: u32| self.program.label_at(a).map(str::to_string);
+                        let opts = DisasmOptions { reg_names: self.reg_names, hex_imm: false, symbols: Some(&lookup) };
+                        ui.label(
+                            RichText::new(isa::disassemble(&i, addr, &opts)).monospace().strong().color(pal.syn.ins),
                         );
                         ui.end_row();
+                        let info = i.op.info();
+                        ui.weak("Format").on_hover_text(
+                            "R-type: register operands. I-type: a 16-bit immediate. J-type: a 26-bit jump target. \
+                         FR/FI: floating-point register / branch forms.",
+                        );
+                        ui.label(format!("{} · {}", info.format.label(), info.category.label()));
+                    }
+                    None => {
+                        ui.colored_label(
+                            pal.warn,
+                            "Not a valid MIPS32 instruction: executing it raises a Reserved Instruction exception.",
+                        );
                     }
                 }
-                None => {
-                    ui.weak("no source line: the assembler did not put an instruction here");
-                    ui.end_row();
+                ui.end_row();
+
+                ui.weak("Source");
+                match entry {
+                    Some(e) => {
+                        let loc = model::loc_text(self.program, e.loc);
+                        ui.label(RichText::new(format!("line {loc}: {}", e.source)).monospace());
+                        ui.end_row();
+                        let kind = model::source_kind(e, instr.map(|i| i.op));
+                        let expansion = if e.is_expanded() {
+                            Some(format!(
+                                "word {} of {} of a pseudo-instruction expansion",
+                                u32::from(e.expansion_index) + 1,
+                                e.expansion_len
+                            ))
+                        } else {
+                            match kind {
+                                model::SourceKind::Pseudo => {
+                                    Some("a pseudo-instruction, assembled as this one real instruction".to_string())
+                                }
+                                model::SourceKind::Directive => Some("a word placed by a data directive".to_string()),
+                                model::SourceKind::Real => None,
+                            }
+                        };
+                        if let Some(text) = expansion {
+                            ui.weak("Expansion");
+                            ui.label(text);
+                            ui.end_row();
+                        }
+                        if e.word != word {
+                            ui.weak("Changed");
+                            ui.colored_label(
+                                pal.hi_ink,
+                                format!("overwritten while running; it was assembled as {}", hex32(e.word)),
+                            );
+                            ui.end_row();
+                        }
+                    }
+                    None => {
+                        ui.weak("no source line: the assembler did not put an instruction here");
+                        ui.end_row();
+                    }
                 }
-            }
-        });
+            });
     }
 
     fn docs(&self, ui: &mut egui::Ui, instr: &Instr, addr: u32, actions: &mut Vec<Action>) {
@@ -735,7 +777,7 @@ impl View<'_> {
             if !rendered.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     ui.weak("Operation:");
-                    let response = ui.label(RichText::new(rendered).monospace().color(self.pal.syn_register));
+                    let response = ui.label(RichText::new(rendered).monospace().color(self.pal.syn.reg));
                     if !doc.operation.is_empty() {
                         response.on_hover_text(format!("General form: {}", doc.operation));
                     }
@@ -746,10 +788,10 @@ impl View<'_> {
                 ui.label(RichText::new(doc.example).monospace());
             }
             if !doc.notes.is_empty() {
-                ui.label(RichText::new(doc.notes).color(self.pal.info));
+                ui.label(RichText::new(doc.notes).color(self.pal.accent));
             }
         }
-        if ui.button(format!("Open {mnemonic} in the Reference")).clicked() {
+        if crate::wb::button::small_button(ui, &format!("Open {mnemonic} in the Reference"), true).clicked() {
             actions.push(Action::ShowReference(RefTarget::Instruction(instr.op)));
         }
     }
@@ -760,7 +802,7 @@ impl View<'_> {
         match &self.machine.status {
             Status::Halted(_) => {
                 ui.colored_label(
-                    pal.warning,
+                    pal.warn,
                     "The program has stopped; these are the final register values. Reset (F12) to run it again.",
                 );
             }
@@ -845,7 +887,7 @@ impl View<'_> {
 
     fn register_cells(&self, ui: &mut egui::Ui, reg: RegRef, cpu: &mips_core::CpuState, dim: bool) {
         let (bits, value) = reg.value(cpu);
-        let name = RichText::new(reg.name(self.reg_names)).monospace().color(self.pal.syn_register);
+        let name = RichText::new(reg.name(self.reg_names)).monospace().color(self.pal.syn.reg);
         ui.label(name);
         let bits = RichText::new(bits).monospace();
         let value = RichText::new(if dim { format!("now {value}") } else { value }).monospace();
@@ -972,13 +1014,13 @@ impl View<'_> {
                 "Branch taken?",
                 "Yes: execution continues at the branch target.",
                 "No: execution continues with the next instruction.",
-                pal.success,
+                pal.ok,
             ),
             CondKind::Move => (
                 "Moves?",
                 "Yes: the destination gets the source value.",
                 "No: the destination keeps its value.",
-                pal.success,
+                pal.ok,
             ),
             CondKind::Trap => ("Traps?", "Yes: a Trap exception would be raised.", "No: nothing happens.", pal.error),
         };
@@ -1088,7 +1130,7 @@ impl View<'_> {
             }
             None => {}
         }
-        if ui.small_button(format!("Reference: syscall {service}")).clicked() {
+        if crate::wb::button::small_button(ui, &format!("Reference: syscall {service}"), true).clicked() {
             actions.push(Action::ShowReference(RefTarget::Syscall(service)));
         }
     }

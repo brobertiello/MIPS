@@ -18,8 +18,15 @@ use mips_core::cpu::cause;
 use mips_core::isa::registers::{CP0_CAUSE, CP0_EPC, CP0_STATUS};
 use mips_core::layout::{EXCEPTION_HANDLER, Segment};
 
-/// Save the window as `{name}.png` and the leaf holding the CP0 tab as `{name}_dock.png`.
+/// Save the window (without toasts, R45) as `{name}.png` and the leaf holding the CP0 tab as `{name}_dock.png`.
 fn save(shot: &mut Shot, name: &str) {
+    // Full-app shots show no toasts (R45).
+    shot.app(|app| {
+        let ids: Vec<u64> = app.shell.notifier.toasts().iter().map(|n| n.id).collect();
+        for id in ids {
+            app.shell.notifier.dismiss(id);
+        }
+    });
     let dir = out_dir("b_cp0");
     shot.save(dir.join(format!("{name}.png")));
     let mut leaf: Option<Rect> = None;

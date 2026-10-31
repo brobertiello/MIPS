@@ -12,7 +12,7 @@ pub mod keys;
 use super::PanelCtx;
 use super::console::lines::{LineIndex, display_row};
 use super::devices::Host;
-use super::reference::widgets::{code_block, copy_button, empty_state};
+use super::reference::widgets::{code_block, empty_state};
 use crate::panels::TabBadge;
 use crate::run_loop::group_thousands;
 use crate::theme::{Palette, palette};
@@ -107,8 +107,13 @@ impl KeyboardPanel {
 
     /// Draw the display output, the key-capture area, the registers and help.
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut PanelCtx) {
-        // Salted by the host, so these ids never meet the Devices tab's.
-        ui.push_id(Host::Standalone, |ui| self.standalone(ui, cx));
+        // Salted by the host, so these ids never meet the Devices tab's; the
+        // dock body's 12/8 padding, as every Run tab.
+        let s = metrics(ui).s;
+        let margin = egui::Margin::symmetric((12.0 * s).round() as i8, (8.0 * s).round() as i8);
+        egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+            ui.push_id(Host::Standalone, |ui| self.standalone(ui, cx));
+        });
     }
 
     fn standalone(&mut self, ui: &mut Ui, cx: &mut PanelCtx) {
@@ -141,15 +146,21 @@ impl KeyboardPanel {
     fn toolbar(&mut self, ui: &mut Ui, cx: &mut PanelCtx, pal: &Palette) {
         ui.horizontal(|ui| {
             let empty = cx.machine.mem.devices.display_text().is_empty();
-            ui.add_enabled_ui(!empty, |ui| {
-                copy_button(ui, cx.machine.mem.devices.display_text(), "Copy the display text to the clipboard");
-                if ui.small_button("Clear display").on_hover_text("Erase the display output").clicked() {
-                    cx.machine.mem.devices.clear_display();
-                }
-            });
+            if crate::wb::button::small_button(ui, "Copy", !empty)
+                .on_hover_text("Copy the display text to the clipboard")
+                .clicked()
+            {
+                ui.ctx().copy_text(cx.machine.mem.devices.display_text().to_string());
+            }
+            if crate::wb::button::small_button(ui, "Clear display", !empty)
+                .on_hover_text("Erase the display output")
+                .clicked()
+            {
+                cx.machine.mem.devices.clear_display();
+            }
             ui.separator();
             let pending = cx.machine.mem.devices.pending_keys();
-            let color = if pending > 0 { pal.info } else { pal.muted };
+            let color = if pending > 0 { pal.accent } else { pal.muted };
             ui.label(RichText::new(format!("Pending keys: {pending}")).color(color)).on_hover_text(
                 "Keys typed but not yet read by the program (including the one waiting in the receiver).",
             );
@@ -198,7 +209,7 @@ impl KeyboardPanel {
 
         let visuals = ui.visuals();
         let stroke = if focused {
-            egui::Stroke::new(2.0, pal.info)
+            egui::Stroke::new(2.0, pal.accent)
         } else if resp.hovered() && loaded {
             visuals.widgets.hovered.bg_stroke
         } else {
@@ -209,7 +220,7 @@ impl KeyboardPanel {
         let (msg, color) = if !loaded {
             (IDLE_MESSAGE, pal.muted)
         } else if focused {
-            (FOCUSED_MESSAGE, pal.info)
+            (FOCUSED_MESSAGE, pal.accent)
         } else {
             (CLICK_MESSAGE, visuals.text_color())
         };
@@ -428,7 +439,9 @@ impl KeyboardPanel {
             if extras {
                 chip_with(ui, &labels.queued, ChipKind::Neutral, true)
                     .on_hover_text("Keys typed but not yet in the receiver: the device hands them over one at a time.");
-                clear = link_chip(ui, "Clear display", !empty).on_hover_text("Erase the display output").clicked();
+                clear = chip_with(ui, "Clear display", ChipKind::Link, !empty)
+                    .on_hover_text("Erase the display output")
+                    .clicked();
             }
         });
         if clear {
@@ -529,29 +542,6 @@ pub fn chip_labels(devices: &Devices, setting: Option<usize>) -> ChipLabels {
     ChipLabels { status: vec![rx, (ie.to_owned(), ChipKind::Neutral), (tx.to_owned(), ChipKind::Neutral)], queued }
 }
 
-/// The `Clear display` link chip: `accent`, regular weight and no border
-/// (RC §7.3, board DockRunTopDevices), the height of the other chips.
-fn link_chip(ui: &mut Ui, label: &str, enabled: bool) -> Response {
-    let p = palette(ui);
-    let s = metrics(ui).s;
-    let font = text::font_weighted(ui, TypeRole::Caption, Weight::Regular);
-    let format = TextFormat { font_id: font, color: Color32::PLACEHOLDER, ..Default::default() };
-    let laid = text::layout_glyphs(ui.ctx(), &[(label, format)], TextWrapping::no_max_width());
-    let size = laid.size() + 2.0 * vec2(7.0 * s, 2.0 * s) + vec2(4.0, 4.0);
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, response) = ui.allocate_exact_size(size, sense);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
-    let color = if enabled { p.accent } else { p.disabled };
-    let pos = rect.center() - laid.size() / 2.0;
-    laid.paint(ui.painter(), pos, color);
-    if enabled && response.hovered() {
-        let y = pos.y + laid.size().y - 1.0;
-        ui.painter().hline(pos.x..=pos.x + laid.size().x, y, Stroke::new(1.0, color));
-    }
-    crate::wb::focus::ring(ui, &response);
-    if enabled { response.on_hover_cursor(CursorIcon::PointingHand) } else { response }
-}
-
 /// The last `rows` display rows of `text` (at most about `max_chars`
 /// characters from the end), joined with newlines, control characters removed.
 fn tail_rows(lines: &LineIndex, text: &str, rows: usize, max_chars: usize) -> String {
@@ -584,7 +574,7 @@ fn registers(ui: &mut Ui, mem: &Memory, pal: &Palette) {
 
     ui.label(RichText::new("Device registers").strong());
     let bit = |ui: &mut Ui, on: bool, name: &str, tip: &str| {
-        let (text, color) = if on { (format!("● {name}"), pal.success) } else { (format!("○ {name}"), pal.muted) };
+        let (text, color) = if on { (format!("● {name}"), pal.ok) } else { (format!("○ {name}"), pal.muted) };
         ui.label(RichText::new(text).monospace().color(color)).on_hover_text(tip);
     };
     egui::Grid::new("mmio_registers").num_columns(4).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
