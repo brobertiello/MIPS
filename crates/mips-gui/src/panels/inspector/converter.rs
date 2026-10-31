@@ -779,7 +779,13 @@ impl Converter {
 /// A rows grid: 128 px labels (Caption 11.5 `muted`), Mono 11.5 values cut with `…`.
 fn grid_rows(ui: &mut egui::Ui, rows: &[(&str, String, Option<&str>)]) {
     let p = crate::theme::palette(ui);
-    let label_w = crate::wb::metrics::text_w(ui, 128.0, false);
+    let s = metrics(ui).s;
+    // 128 px, or wider when a label needs it (Phosphor's monospace labels).
+    let widest = rows
+        .iter()
+        .map(|(label, _, _)| one_line(ui, label, text::format(ui, TypeRole::Caption, p.muted)).size().x)
+        .fold(0.0, f32::max);
+    let label_w = crate::wb::metrics::text_w(ui, 128.0, false).max(widest + 10.0 * s).min(ui.available_width() * 0.5);
     let line_h = 16.0 * text::font(ui, TypeRole::Caption).size / 11.5;
     for (label, value, hint) in rows {
         let width = ui.available_width();

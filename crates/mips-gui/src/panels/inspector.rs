@@ -262,8 +262,9 @@ impl InspectorPanel {
     /// converter`, and at the right ◀ ▶ ⌕ with Follow PC (Instruction) or
     /// `works without a program`.
     fn mode_row(&mut self, ui: &mut egui::Ui, program: Option<&Program>, target: Option<u32>) {
-        let pal = theme::palette(ui);
         let s = metrics(ui).s;
+        let mut seg_h = 0.0;
+        let mut wrapped = false;
         ui.horizontal(|ui| {
             let modes = [
                 (Mode::Instruction, "Instruction", None),
@@ -271,63 +272,95 @@ impl InspectorPanel {
                 (Mode::Converter, "Number converter", None),
             ];
             let seg = segmented(ui, &mut self.mode, &modes, SegStyle::Ink);
-            let seg_h = seg.rect.height();
+            seg_h = seg.rect.height();
             seg.on_hover_text(
                 "Instruction: the selected instruction, or the one at the PC. Decoder playground: decode any \
                  machine word, or assemble one line. Number converter: any number as signed, unsigned, hex, \
                  binary, characters, float and double.",
             );
+            // ◀ ▶ ⌕ and Follow PC go to a line of their own when they do not
+            // fit beside the segments (Phosphor's wider monospace text).
+            if self.mode == Mode::Instruction && ui.available_width() < nav_controls_width(ui) + 2.0 * s {
+                wrapped = true;
+                return;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0 * s;
-                if self.mode != Mode::Instruction {
-                    ui.label(text::rich(ui, TypeRole::Caption, "works without a program").color(pal.muted));
-                    return;
-                }
-                let follow = checkbox16(ui, &mut self.follow_pc, "Follow PC").on_hover_text(
-                    "Always show the next instruction to execute. \
-                     Turn it off to keep showing the instruction you picked.",
-                );
-                if follow.changed() {
-                    if self.follow_pc {
-                        self.note = None;
-                    } else {
-                        self.pinned = target;
-                    }
-                }
-                ui.add_space(4.0 * s);
-                let text: &[TextEntry] = program.map(|p| p.text.as_slice()).unwrap_or(&[]);
-                let prev = target.and_then(|a| model::adjacent_entry(text, a, false));
-                let next = target.and_then(|a| model::adjacent_entry(text, a, true));
-                let [prev_b, next_b, find] = nav_group(
-                    ui,
-                    seg_h,
-                    [
-                        (Icon::Back, prev.is_some(), "Inspect the previous instruction."),
-                        (Icon::Play, next.is_some(), "Inspect the next instruction."),
-                        (Icon::Search, true, "Inspect the word at an address or a label."),
-                    ],
-                );
-                #[cfg(test)]
-                {
-                    self.nav_rects = [prev_b.rect, next_b.rect, find.rect];
-                }
-                if prev_b.clicked()
-                    && let Some(a) = prev
-                {
-                    self.pin(a);
-                } else if next_b.clicked()
-                    && let Some(a) = next
-                {
-                    self.pin(a);
-                }
-                if find.clicked() {
-                    self.addr_open = !self.addr_open;
-                }
-                if self.addr_open {
-                    self.address_box(ui, find.rect, program);
-                }
+                self.mode_row_right(ui, program, target, seg_h);
             });
         });
+        if wrapped {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.mode_row_right(ui, program, target, seg_h);
+                });
+            });
+        }
+    }
+
+    /// The right side of the mode row, laid out right to left: Follow PC
+    /// and ◀ ▶ ⌕ (Instruction), or `works without a program`, cut to the room left.
+    fn mode_row_right(&mut self, ui: &mut egui::Ui, program: Option<&Program>, target: Option<u32>, seg_h: f32) {
+        let pal = theme::palette(ui);
+        let s = metrics(ui).s;
+        ui.spacing_mut().item_spacing.x = 4.0 * s;
+        if self.mode != Mode::Instruction {
+            let caption = "works without a program";
+            let room = ui.available_width() - 8.0 * s;
+            if room >= 40.0 * s {
+                let mut wrap = TextWrapping::truncate_at_width(room);
+                wrap.max_rows = 1;
+                let laid = text::glyph_text(ui, TypeRole::Caption, caption, pal.muted, wrap);
+                let (r, resp) = ui.allocate_exact_size(laid.size(), egui::Sense::hover());
+                laid.paint(ui.painter(), r.min, pal.muted);
+                if laid.galley.elided {
+                    resp.on_hover_text(caption);
+                }
+            }
+            return;
+        }
+        let follow = checkbox16(ui, &mut self.follow_pc, "Follow PC").on_hover_text(
+            "Always show the next instruction to execute. \
+             Turn it off to keep showing the instruction you picked.",
+        );
+        if follow.changed() {
+            if self.follow_pc {
+                self.note = None;
+            } else {
+                self.pinned = target;
+            }
+        }
+        ui.add_space(4.0 * s);
+        let text: &[TextEntry] = program.map(|p| p.text.as_slice()).unwrap_or(&[]);
+        let prev = target.and_then(|a| model::adjacent_entry(text, a, false));
+        let next = target.and_then(|a| model::adjacent_entry(text, a, true));
+        let [prev_b, next_b, find] = nav_group(
+            ui,
+            seg_h,
+            [
+                (Icon::Back, prev.is_some(), "Inspect the previous instruction."),
+                (Icon::Play, next.is_some(), "Inspect the next instruction."),
+                (Icon::Search, true, "Inspect the word at an address or a label."),
+            ],
+        );
+        #[cfg(test)]
+        {
+            self.nav_rects = [prev_b.rect, next_b.rect, find.rect];
+        }
+        if prev_b.clicked()
+            && let Some(a) = prev
+        {
+            self.pin(a);
+        } else if next_b.clicked()
+            && let Some(a) = next
+        {
+            self.pin(a);
+        }
+        if find.clicked() {
+            self.addr_open = !self.addr_open;
+        }
+        if self.addr_open {
+            self.address_box(ui, find.rect, program);
+        }
     }
 
     /// The ⌕ popup: an address or label, resolved on Enter.
@@ -418,6 +451,15 @@ fn nav_group(ui: &mut egui::Ui, height: f32, buttons: [(Icon, bool, &'static str
         out.push(response.on_hover_text(tip));
     }
     [out[0].clone(), out[1].clone(), out[2].clone()]
+}
+
+/// The width of the mode row's right side in Instruction mode: ◀ ▶ ⌕
+/// ([`nav_group`]), the gaps and `Follow PC` ([`checkbox16`]: 16 px box, 8 px gap, Body text).
+fn nav_controls_width(ui: &egui::Ui) -> f32 {
+    let s = metrics(ui).s;
+    let label =
+        text::glyph_text(ui, TypeRole::Body, "Follow PC", egui::Color32::PLACEHOLDER, TextWrapping::no_max_width());
+    (3.0 * 20.0 * s - 2.0) + 3.0 * 4.0 * s + 16.0 * s + 8.0 * s + label.size().x
 }
 
 /// Paint the instruction card (RC §7.4): title and meta, the field grid, the

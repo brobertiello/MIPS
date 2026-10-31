@@ -139,6 +139,20 @@ fn show_in_pipeline_selects_the_newest_row_with_that_pc() {
     draw(&mut h, &mut panel);
     assert_eq!(panel.view.selected_seq, Some(newest));
     assert!(h.actions.iter().any(|a| matches!(a, Action::Note(_, t) if t.contains("not in the pipeline timeline"))));
+    // Older than the rows the grid shows: selected, and a note says how to see it.
+    h.settings.pipeline.rows = 4;
+    draw(&mut h, &mut panel);
+    let main = program.text[0].addr;
+    h.nav.pipeline_select = Some(main);
+    draw(&mut h, &mut panel);
+    let t = &panel.cache.as_ref().unwrap().timeline;
+    let first = t.entries.iter().rev().find(|e| e.pc == main).unwrap().seq;
+    assert_eq!(panel.view.selected_seq, Some(first));
+    assert!(
+        h.actions.iter().any(|a| matches!(a, Action::Note(_, t) if t.contains("before the 4 rows the grid shows"))),
+        "{:?}",
+        h.actions
+    );
 }
 
 #[test]

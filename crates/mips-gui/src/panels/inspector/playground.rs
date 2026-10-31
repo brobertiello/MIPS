@@ -15,7 +15,7 @@ use super::fields::card_fields;
 use crate::format::{bin32, hex32, parse_address};
 use crate::settings::Settings;
 use crate::theme::Palette;
-use crate::wb::button::{WbButton, small_button};
+use crate::wb::button::small_button;
 use crate::wb::input::{Field, FieldState, text_field_h};
 use crate::wb::text::{self, Weight};
 use crate::wb::{Icon, TypeRole, icons, metrics};
@@ -496,9 +496,25 @@ fn word_row(ui: &mut egui::Ui, k: usize, addr: u32, word: u32, asm: &str, open: 
     let width = ui.available_width();
     let mono = text::format(ui, TypeRole::MonoSmall, pal.ink);
     let row_h = 20.0 * text::font(ui, TypeRole::MonoSmall).size / 11.5 + 2.0 * s;
-    let button = WbButton::new("Decode this word above").size(crate::wb::button::ButtonSize::Mini);
-    let button_w = button.measure(ui);
     let (rect, response) = ui.allocate_exact_size(vec2(width, row_h), Sense::click());
+    // The button first, at the right: the instruction text is cut where it starts.
+    let button_area = Rect::from_min_size(
+        pos2(rect.left(), rect.center().y - ui.spacing().interact_size.y.min(row_h) / 2.0),
+        vec2(width, row_h),
+    );
+    let button = ui
+        .scope_builder(
+            UiBuilder::new()
+                .max_rect(button_area)
+                .layout(egui::Layout::right_to_left(egui::Align::Min))
+                .id_salt(("playground_decode_button", k)),
+            |ui| {
+                small_button(ui, "Decode this word above", true)
+                    .on_hover_text("Copy this machine word into the decoder at the top.")
+            },
+        )
+        .inner;
+    let decode = button.clicked();
     let painter = ui.painter_at(rect);
     crate::wb::table::dashed_rule(&painter, rect.top() + 0.5, rect.x_range(), pal.cell_border);
     let gap = 4.0 * s;
@@ -510,7 +526,7 @@ fn word_row(ui: &mut egui::Ui, k: usize, addr: u32, word: u32, asm: &str, open: 
     let x0 = caret.right() + gap;
     let x1 = x0 + col(86.0) + gap;
     let x2 = x1 + col(86.0) + gap;
-    let asm_w = (rect.right() - x2 - button_w - gap).max(20.0);
+    let asm_w = (button.rect.left() - x2 - 2.0 * gap).max(20.0);
     let cell = |text: &str, x: f32, w: f32, color: Color32| {
         let format = TextFormat { color, ..mono.clone() };
         let laid = one_line(ui, &[(text, format)], w);
@@ -519,17 +535,6 @@ fn word_row(ui: &mut egui::Ui, k: usize, addr: u32, word: u32, asm: &str, open: 
     cell(&hex32(addr), x0, col(86.0), pal.muted);
     cell(&hex32(word), x1, col(86.0), pal.ink);
     cell(asm, x2, asm_w, pal.accent);
-    let button_rect = Rect::from_min_size(
-        pos2(rect.right() - button_w, rect.center().y - ui.spacing().interact_size.y.min(row_h) / 2.0),
-        vec2(button_w, row_h),
-    );
-    let decode = ui
-        .scope_builder(UiBuilder::new().max_rect(button_rect).id_salt(("playground_decode_button", k)), |ui| {
-            small_button(ui, "Decode this word above", true)
-                .on_hover_text("Copy this machine word into the decoder at the top.")
-                .clicked()
-        })
-        .inner;
     let clicked = response.clicked() && !decode;
     (clicked, decode)
 }

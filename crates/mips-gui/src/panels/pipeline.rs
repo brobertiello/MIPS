@@ -26,6 +26,7 @@ mod ui_tests;
 use super::code_view::story::{self, StoryCtx};
 use super::{Action, PanelCtx, Tab};
 use crate::panels::TabBadge;
+use crate::run_loop::group_thousands;
 use crate::settings::PipelineSettings;
 use crate::status_bar::NoteKind;
 use crate::theme::palette;
@@ -192,11 +193,28 @@ impl PipelinePanel {
     /// Select the newest timeline row that ran `pc` and bring it into view
     /// (`Show in Pipeline`, D27).
     fn select_pc(&mut self, pc: u32, cx: &mut PanelCtx) {
-        let found = self.cache.as_ref().and_then(|c| c.timeline.entries.iter().rev().find(|e| e.pc == pc));
+        let rows = cx.settings.pipeline.rows.clamp(1, MAX_ROWS);
+        let found = self.cache.as_ref().and_then(|c| {
+            let entries = &c.timeline.entries;
+            let i = entries.iter().rposition(|e| e.pc == pc)?;
+            // Instructions that ran after it: it is shown only within the newest `Rows`.
+            Some((entries[i].seq, entries.len() - 1 - i))
+        });
         match found {
-            Some(e) => {
-                self.view.selected_seq = Some(e.seq);
-                self.grid.reveal_seq = Some(e.seq);
+            Some((seq, after)) => {
+                self.view.selected_seq = Some(seq);
+                self.grid.reveal_seq = Some(seq);
+                if after >= rows {
+                    let what = if after == 1 { "instruction" } else { "instructions" };
+                    cx.note(
+                        NoteKind::Info,
+                        format!(
+                            "0x{pc:08x} last ran {} {what} ago, before the {rows} rows the grid shows: raise Rows to \
+                             see it.",
+                            group_thousands(after as u64)
+                        ),
+                    );
+                }
             }
             None => cx.note(
                 NoteKind::Info,

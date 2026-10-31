@@ -261,6 +261,45 @@ fn audit_three_themes(machine: impl Fn() -> Machine, mode: Mode, word: &str, wid
     }
 }
 
+/// In Phosphor (monospace everywhere) the docked mode row is too narrow for
+/// the segments and ◀ ▶ ⌕ + Follow PC: the controls move to their own line
+/// instead of covering `Number converter`.
+#[test]
+fn the_mode_row_never_overlaps_in_phosphor() {
+    for theme in [ThemeChoice::Light, ThemeChoice::Phosphor] {
+        let mut h = harness(at_load(), 560.0, 294.0);
+        let defaults = Settings::default();
+        crate::appearance::apply(
+            &h.ctx,
+            crate::appearance::StyleKey { theme, body: defaults.font_size, mono: defaults.code_font_size },
+        );
+        let mut panel = InspectorPanel::new();
+        draw(&mut h, &mut panel);
+        let seg = h.exact_text_rect("Number converter").expect("the converter segment");
+        let follow = h.exact_text_rect("Follow PC").expect("Follow PC");
+        for r in panel.nav_rects.iter().chain([&follow]) {
+            assert!(!r.intersects(seg), "{theme:?}: {r:?} covers the segment {seg:?}");
+            assert!(r.right() <= 560.0 + 0.5, "{theme:?}: {r:?} past the edge");
+        }
+        if theme == ThemeChoice::Light {
+            assert!((follow.center().y - seg.center().y).abs() < 4.0, "one line in Light");
+        }
+        // Playground: the caption is cut, never drawn over the segments.
+        panel.mode = Mode::Playground;
+        panel.playground.asm_input = "blt $a0, $t0, main".to_string();
+        h = h.with_screen_size(560.0, 600.0);
+        draw(&mut h, &mut panel);
+        let seg = h.exact_text_rect("Number converter").expect("the converter segment");
+        if let Some(r) = h.text_rect("works without") {
+            assert!(!r.intersects(seg), "{theme:?}: caption {r:?} covers {seg:?}");
+        }
+        // The assembled word's text stops before its Decode button.
+        let slt = h.text_rect("slt $at").expect("the first expanded word");
+        let button = h.text_rect("Decode this word above").expect("its button");
+        assert!(slt.right() <= button.left(), "{theme:?}: {slt:?} runs into {button:?}");
+    }
+}
+
 #[test]
 fn every_mode_reads_in_three_themes() {
     let invalid = || {
