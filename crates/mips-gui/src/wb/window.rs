@@ -64,8 +64,10 @@ pub struct ModalSpec<'a> {
     pub auto_height: bool,
 }
 
-/// The default layer of a modal: above the toast layer (`Order::Foreground`),
-/// so modals cover the cards (WN §4.2, R43, R72).
+/// The default layer of a modal: above the toast layer (`toasts::LAYER_ORDER`,
+/// `Order::Middle`), so modals cover the cards (WN §4.2, R43, R72). It is
+/// also above egui's popups (`Order::Foreground`): a modal that opens popups
+/// (dropdowns, menus) sets `Order::Foreground` instead, as Settings does.
 pub const MODAL_ORDER: egui::Order = egui::Order::Tooltip;
 
 /// Title bar height of a modal when the spec gives none (px).

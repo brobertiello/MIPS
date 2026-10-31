@@ -854,7 +854,12 @@ impl MipsApp {
             let s = if outcome.errors == 1 { "" } else { "s" };
             let text = format!("Assembly failed: {} error{s} {SEE_MESSAGES}", outcome.errors);
             let now = ctx.input(|i| i.time);
-            self.shell.asm_failed_notice = Some(self.shell.notifier.note(now, NoticeKind::Error, &text));
+            let id = self.shell.notifier.note(now, NoticeKind::Error, &text);
+            // One failure card: a failure with another error count replaces
+            // the previous card (an equal one was restarted in place).
+            if let Some(old) = self.shell.asm_failed_notice.replace(id).filter(|&old| old != id) {
+                self.shell.notifier.dismiss(old);
+            }
         }
         match (outcome.explicit, outcome.ok) {
             (true, true) => {

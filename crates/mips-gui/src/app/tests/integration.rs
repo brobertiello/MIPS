@@ -205,6 +205,12 @@ fn the_assembly_failed_card_goes_on_success_or_another_document() {
     let mut h = Harness::with_source("main:   bogus\n");
     h.act(Action::Assemble);
     assert!(failed(&h));
+    // A failure with another error count replaces the card: never two of them.
+    h.app.doc.text = "main:   bogus\n        bogus\n".to_string();
+    h.app.doc.mark_edited();
+    h.act(Action::Assemble);
+    let shown: Vec<String> = cards(&h).into_iter().map(|c| c.1).filter(|t| t.starts_with("Assembly failed")).collect();
+    assert_eq!(shown, ["Assembly failed: 2 errors (see Messages)"]);
     h.app.doc.text = FACT.to_string();
     h.app.doc.mark_edited();
     h.act(Action::Assemble);
