@@ -6,6 +6,8 @@ members = ["crates/mips-core", "crates/mips-cli", "crates/mips-gui"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+authors = ["Brandon Robertiello"]
+repository = "https://github.com/brobertiello/MIPS"
 rust-version = "1.95"
 
 [workspace.dependencies]

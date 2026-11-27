@@ -5,7 +5,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-# Sets cfg(mips_plex_fonts) when the IBM Plex TTFs are in assets/fonts (src/fonts.rs).
+authors.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["mips", "assembler", "simulator", "egui", "education"]
+publish = false
+# Sets cfg(mips_plex_fonts) when the IBM Plex TTFs are in assets/fonts (src/fonts.rs),
+# and on Windows embeds the icon and version information in mips-sim.exe.
 build = "build.rs"
 
 [lib]
@@ -28,6 +34,10 @@ rfd = "0.17"
 # Local time of day (PLAN D2) and find/replace regexes (PLAN D20).
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 regex-lite = "=0.1.9"
+
+# Windows exe resources: icon and file version information (build.rs).
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 # Headless rendering for the shots harness (src/shots.rs, PLAN §0 rule 14).
 [dev-dependencies]

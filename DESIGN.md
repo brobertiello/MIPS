@@ -5,69 +5,55 @@ A teaching-oriented MIPS32 simulator written in Rust: an IDE-style desktop app
 with a built-in reference. Syntax, memory map and syscalls follow **MARS**
 (the simulator most courses use) so existing course material works unchanged.
 
-This document is the contract between modules. Where it specifies behaviour,
-implement exactly that; where it is silent, follow MARS, then the MIPS32
-architecture manual, and note the choice in a comment.
+This document is the architecture and exact-semantics reference for the
+simulator. Where it specifies behaviour, the code does exactly that; where it
+is silent, the code follows MARS, then the MIPS32 architecture manual, and
+notes the choice in a comment.
 
 ---
 
-## 1. Workspace layout and ownership
+## 1. Workspace layout
 
 ```
-Cargo.toml                    workspace (shared)
-DESIGN.md, README.md          shared
-examples/*.asm                example programs ................ EXAMPLES agent
+Cargo.toml                    workspace manifest
+DESIGN.md, README.md          architecture reference, user-facing overview
+CHANGELOG.md, LICENSE         release notes, MIT license
+examples/*.asm                example programs
 crates/mips-core/             engine, no GUI deps
-  src/lib.rs                  shared
-  src/isa/{mod,codec,disasm,registers}.rs   shared (real, done)
-  src/isa/usage.rs            register read/write sets ........ PIPELINE agent
+  src/lib.rs                  crate root and re-exports
+  src/isa/{mod,codec,disasm,registers}.rs   instruction set: encode, decode, disassemble
+  src/isa/usage.rs            register read/write sets
   src/layout.rs, exceptions.rs, program.rs, trace.rs,
-  src/config.rs, memory.rs, io.rs           shared (real, done)
-  src/cpu/mod.rs              shared (CpuState — real, done; EXEC agent may add methods)
-  src/cpu/exec.rs (+ new files under src/cpu/) ................. EXEC agent
-  src/machine.rs, src/history.rs ............................... EXEC agent
-  src/syscalls/** , src/mmio.rs ................................ SYSCALL agent
-  src/assembler/** ............................................. ASSEMBLER agent
-  src/docs/** .................................................. DOCS agent
-  src/pipeline/** .............................................. PIPELINE agent
-  tests/** (integration tests) ................................. EXAMPLES agent
-crates/mips-cli/** ............................................. EXAMPLES agent
-crates/mips-gui/             the Workbench app: module map in §9.2
-design/                      boards, mockups, specs and PLAN.md (§9)
-docs/screenshots/            README screenshots (rendered by src/docs_shots.rs)
+  src/config.rs, memory.rs, io.rs           memory map, exceptions, program image, config
+  src/cpu/mod.rs, src/cpu/**  CPU state and instruction execution (§4)
+  src/machine.rs, src/history.rs            Machine driver and step-back history
+  src/syscalls/**, src/mmio.rs              syscalls and memory-mapped devices (§6)
+  src/assembler/**            assembler (§5)
+  src/docs/**                 built-in reference content (§7)
+  src/pipeline/**             pipeline model (§8)
+  tests/**                    integration tests
+crates/mips-cli/              command-line runner (§10)
+crates/mips-gui/              the Workbench app (binary mips-sim): module map in §9.2
+design/                       boards, mockups, specs and PLAN.md (§9)
+docs/screenshots/             README screenshots (rendered by src/docs_shots.rs)
+packaging/windows/            Inno Setup installer script and build-installer.ps1
 ```
 
-The agent names above are those of the first build. The GUI was rebuilt in
-the Workbench overhaul (`design/spec/PLAN.md`, waves 0–11); its ownership
-was per package and is recorded in the plan (§3 "Module ownership", §5).
+**Conventions**
 
-**Rules for every implementer**
-
-1. Only create/modify files you own. You may add new files inside directories
-   you own (declare them from a file you own). Shared files are read-only to
-   you: if one has a bug or lacks something you need, work around it and list
-   the change you need in your final report (`shared_change_requests`).
-2. Keep every public signature in the stubs you replace (other modules compile
-   against them). You may add items.
-3. No new crate dependencies (Cargo.toml files are shared). Available: `serde`
-   everywhere; `eframe`/`egui` 0.36.2, `egui_extras` 0.36.2, `egui_dock` 0.21.1,
-   `rfd` 0.17 in mips-gui. Use std for everything else (e.g. write your own
-   tiny PRNG).
-4. Everything must build with `cargo build --workspace` and pass
-   `cargo test --workspace` with zero errors. Avoid warnings in your files.
-5. Write unit tests for non-GUI logic.
-6. Code style: rustfmt with the repo's `rustfmt.toml`. Run `rustfmt` only on
-   your own files (`rustfmt --edition 2024 <file>`), never `cargo fmt` on the
-   workspace.
-7. **egui 0.36 API differs from older versions you may remember.** Verify every
-   API against the sources in
-   `C:\Users\brand\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\egui-0.36.2\`
-   (also `eframe-0.36.2`, `egui_extras-0.36.2`, `egui_dock-0.21.1`, `epaint-0.36.2`).
-   Known differences: `eframe::App` has `fn ui(&mut self, ui: &mut egui::Ui, frame)`
-   (not `update(ctx)`); panels are `egui::Panel::top/bottom/left/right(id).show(ui, ..)`
-   and `egui::CentralPanel::default().show(ui, ..)`; menus use
-   `egui::MenuBar::new().ui(ui, ..)`; `ctx.global_style()`. Grep before you guess.
-8. Commit your work in your worktree when done.
+1. Code style: rustfmt with the repo's `rustfmt.toml` (`cargo fmt --all`).
+2. The gate: `cargo build --workspace`, `cargo test --workspace`,
+   `cargo clippy --workspace --all-targets -- -D warnings` and
+   `cargo fmt --all -- --check` all pass with zero errors or warnings.
+3. Non-GUI logic gets unit tests.
+4. The egui stack is pinned to 0.36.2 (`eframe`, `egui`, `egui_extras`,
+   `epaint`) because `egui_dock` 0.21.1 needs it. **egui 0.36 API differs
+   from older versions.** Known differences: `eframe::App` has
+   `fn ui(&mut self, ui: &mut egui::Ui, frame)` (not `update(ctx)`); panels are
+   `egui::Panel::top/bottom/left/right(id).show(ui, ..)` and
+   `egui::CentralPanel::default().show(ui, ..)`; menus use
+   `egui::MenuBar::new().ui(ui, ..)`; `ctx.global_style()`. Check the crate
+   sources before assuming an API.
 
 ---
 
@@ -134,7 +120,7 @@ CLI uses flags):
 
 ---
 
-## 4. CPU semantics (EXEC agent)
+## 4. CPU semantics
 
 ### 4.1 State and reset
 `CpuState::reset(entry)`: all GPRs 0 except `$sp=0x7fffeffc`, `$gp=0x10008000`;
@@ -415,7 +401,7 @@ returns `ExceptionTaken(Interrupt)`. Without a handler interrupts are ignored.
 
 ---
 
-## 5. Assembler (ASSEMBLER agent)
+## 5. Assembler
 
 Public API is in `assembler/mod.rs` (`assemble`, `AsmOptions`,
 `pseudo_mnemonics`, `directive_names`). Two passes: pass 1 parses, expands
@@ -714,7 +700,7 @@ assembly failed (then the addresses are provisional), so front ends can name
 
 ---
 
-## 6. Syscalls (SYSCALL agent)
+## 6. Syscalls
 
 Service in `$v0`. Unless stated, results go in `$v0`. Console output via
 `m.console` (call `rec.note_console(m.console.len())` first). Consumed input
@@ -849,7 +835,7 @@ zero-length answer only; an answer of blanks gives −1.
 
 ---
 
-## 7. Docs (DOCS agent)
+## 7. Docs
 
 Fill every function in `docs/mod.rs`. Required coverage (unit-test it):
 * `instr_doc(op)` for **every** `Op` (`doc.op == op`), with all fields filled.
@@ -888,7 +874,7 @@ Fill every function in `docs/mod.rs`. Required coverage (unit-test it):
 
 ---
 
-## 8. Pipeline model (PIPELINE agent)
+## 8. Pipeline model
 
 `isa/usage.rs`: `reg_usage(&Instr) -> RegUsage { reads, writes }` over a `Reg`
 enum (`Gpr`, `Fpr`, `Hi`, `Lo`, `Fcc`); `$zero` is never a dependency. The
@@ -1544,7 +1530,7 @@ changing execution results or the CLI's output (details in §4.7, §5.6, §6):
 
 ---
 
-## 10. Examples, tests, CLI (EXAMPLES agent)
+## 10. Examples, tests, CLI
 
 * `examples/*.asm`: well-commented programs (header comment explaining what
   it teaches and what to watch in the simulator): hello, arithmetic,

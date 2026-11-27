@@ -6,7 +6,7 @@
 //! `shots_<package>_…` that render their boards to [`out_dir`], and compare
 //! the PNGs with `design/screens/<page>/<Board>.png`. Run them with
 //! `cargo test -p mips-gui -- --ignored shots_`; the normal test run skips
-//! them. The API of this module is frozen after wave 0.
+//! them.
 
 use crate::app::MipsApp;
 use crate::commands::Command;

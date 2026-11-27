@@ -157,7 +157,28 @@ and the console as a drawer under the code):
 
 ![Run stage at 1024 × 768](docs/screenshots/run-light-1024.png)
 
+## Install
+
+On Windows, download `MIPS-Assembly-Simulator-<version>-setup.exe` from the
+[GitHub Releases page](https://github.com/brobertiello/MIPS/releases) and run
+it. It installs per user, without admin rights, into
+`%LOCALAPPDATA%\Programs\MIPS Assembly Simulator`, with a Start menu
+shortcut, an optional desktop shortcut, the command-line runner `mips-cli.exe`
+and the example programs. Uninstall it from **Settings ▸ Apps**. Your settings
+are kept in `%APPDATA%\mips-assembly-simulator`.
+
+To build the installer yourself, install [Inno Setup 6](https://jrsoftware.org/isinfo.php),
+then run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging/windows/build-installer.ps1
+```
+
+The installer is written to `target/installer/`.
+
 ## Getting started
+
+### Build from source
 
 You need Rust 1.95 or newer (`rustup` from <https://rustup.rs>).
 
@@ -230,7 +251,10 @@ crates/mips-cli    command-line runner, binary "mips-cli"
 examples/          example programs (also available from File ▸ Examples)
 docs/screenshots/  the screenshots above
 design/            the workbench design: boards, mockups, specs and the plan
+packaging/windows/ Inno Setup installer script and build-installer.ps1
 DESIGN.md          architecture and exact semantics
+CHANGELOG.md       release notes
+LICENSE            MIT license
 ```
 
 ## Compatibility notes
@@ -248,3 +272,8 @@ DESIGN.md          architecture and exact semantics
 - Labels may be named after instructions (`b:`, `div:`), as in MARS. A label
   used where a number is expected (`li $t0, label`) is an error that points
   to `la`.
+
+## License
+
+MIT; see [LICENSE](LICENSE). The bundled IBM Plex fonts are under the SIL Open
+Font License 1.1 ([crates/mips-gui/assets/fonts/OFL.txt](crates/mips-gui/assets/fonts/OFL.txt)).

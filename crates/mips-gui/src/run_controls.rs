@@ -1,8 +1,8 @@
 //! The Run stage's controls (RC §4): what each header button shows, whether
 //! it is enabled and what it does. The header renders them.
 //!
-//! The output of [`run_controls`] is frozen from the wave-2 merge on: the
-//! header (SHELL-HEADER) and the run model (RUN-MODEL) rely on it. Labels
+//! The output of [`run_controls`] is a stable contract: the header
+//! (SHELL-HEADER) and the run model (RUN-MODEL) rely on it. Labels
 //! carry the design's glyphs (`◀ Back`, `▶ Run`, `❚❚ Pause`, `↻ Run again`,
 //! `Speed 30/s ▾`); the header draws them with `wb::text::label_with_glyphs`,
 //! which paints the glyphs egui's fonts lack.

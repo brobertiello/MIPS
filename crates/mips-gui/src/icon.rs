@@ -1,5 +1,8 @@
-//! The window icon, drawn procedurally (a processor chip on a blue tile) so
-//! no image files are needed.
+//! The app icon, drawn procedurally (a processor chip on a blue tile).
+//!
+//! The window icon is drawn at run time. The Windows exe and installer use
+//! `assets/icon/mips-sim.ico`, rendered from the same drawing; a test keeps
+//! it current (`MIPS_WRITE_ICO=1 cargo test -p mips-gui --lib icon` rewrites it).
 
 use eframe::egui::IconData;
 
@@ -55,9 +58,88 @@ pub fn app_icon() -> IconData {
     IconData { rgba, width: SIZE, height: SIZE }
 }
 
+/// The icon at `size` × `size` pixels, 4 × 4 supersampled from the 64 px drawing.
+pub fn render(size: u32) -> Vec<u8> {
+    const SUB: u32 = 4;
+    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let mut sum = [0u32; 4];
+            for sy in 0..SUB {
+                for sx in 0..SUB {
+                    let map = |v: u32, s: u32| ((v * SUB + s) * SIZE / (size * SUB)).min(SIZE - 1);
+                    let p = pixel(map(x, sx), map(y, sy));
+                    let a = u32::from(p[3]);
+                    for c in 0..3 {
+                        sum[c] += u32::from(p[c]) * a;
+                    }
+                    sum[3] += a;
+                }
+            }
+            let n = SUB * SUB;
+            let a = sum[3];
+            let px = match std::num::NonZeroU32::new(a) {
+                None => [0, 0, 0, 0],
+                Some(nz) => [(sum[0] / nz) as u8, (sum[1] / nz) as u8, (sum[2] / nz) as u8, (a / n) as u8],
+            };
+            rgba.extend_from_slice(&px);
+        }
+    }
+    rgba
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sizes in the .ico file.
+    const ICO_SIZES: [u32; 6] = [16, 24, 32, 48, 64, 256];
+
+    /// A .ico with one PNG image per size in [`ICO_SIZES`].
+    fn ico_bytes() -> Vec<u8> {
+        let pngs: Vec<Vec<u8>> = ICO_SIZES
+            .iter()
+            .map(|&size| {
+                let image = image::RgbaImage::from_raw(size, size, render(size)).expect("buffer size");
+                let mut png = Vec::new();
+                image.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).expect("png");
+                png
+            })
+            .collect();
+        let count = ICO_SIZES.len() as u16;
+        let mut out = Vec::new();
+        out.extend_from_slice(&[0, 0, 1, 0]);
+        out.extend_from_slice(&count.to_le_bytes());
+        let mut offset = 6 + 16 * u32::from(count);
+        for (&size, png) in ICO_SIZES.iter().zip(&pngs) {
+            let edge = if size >= 256 { 0 } else { size as u8 };
+            out.extend_from_slice(&[edge, edge, 0, 0, 1, 0, 32, 0]);
+            out.extend_from_slice(&(png.len() as u32).to_le_bytes());
+            out.extend_from_slice(&offset.to_le_bytes());
+            offset += png.len() as u32;
+        }
+        for png in &pngs {
+            out.extend_from_slice(png);
+        }
+        out
+    }
+
+    #[test]
+    fn committed_ico_is_current() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icon/mips-sim.ico");
+        let fresh = ico_bytes();
+        if std::env::var_os("MIPS_WRITE_ICO").is_some() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &fresh).unwrap();
+        }
+        let committed = std::fs::read(&path).unwrap_or_default();
+        assert!(committed == fresh, "{} is out of date: rerun with MIPS_WRITE_ICO=1", path.display());
+    }
+
+    #[test]
+    fn render_matches_the_drawing_at_64_px() {
+        assert_eq!(render(SIZE), app_icon().rgba);
+    }
 
     #[test]
     fn icon_has_expected_shape() {

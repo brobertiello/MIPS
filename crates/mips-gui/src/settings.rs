@@ -1,8 +1,8 @@
 //! Persisted user preferences.
 //!
-//! OWNED BY: GUI shell agent, who may ADD fields (with `#[serde(default)]`
-//! defaults) and the settings window, but must not rename or remove the
-//! fields below — other panels read them.
+//! New fields are added with `#[serde(default)]` defaults so older settings
+//! files still load. Existing fields are not renamed or removed: other panels
+//! read them, and renaming would drop the stored value.
 
 use crate::format::NumFormat;
 use mips_core::MachineConfig;
